@@ -35,6 +35,16 @@ export async function parseBody<T extends z.ZodType>(req: Request, schema: T): P
 }
 
 /**
+ * Like parseBody, but accepts an empty request body (for POSTs whose body is optional).
+ * Returns null when there is no body.
+ */
+export async function parseOptionalBody<T extends z.ZodType>(req: Request, schema: T): Promise<z.infer<T> | null> {
+	const text = await req.clone().text();
+	if (!text.trim()) return null;
+	return parseBody(req, schema);
+}
+
+/**
  * Per-user budgets from the Workers rate limiting binding. They're counted per Cloudflare
  * location and are approximate: a guard against runaway clients and scripts, not a quota.
  */

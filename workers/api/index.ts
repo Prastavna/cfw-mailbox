@@ -25,7 +25,7 @@ import { authenticate } from "../auth/access";
 import { exportMbox } from "../email/export";
 import { extensionRoutes, mailboxAiRoutes } from "../extensions/ai/routes";
 import { HttpError } from "../lib/http";
-import { type AppEnv, parseBody, rateLimit } from "./common";
+import { type AppEnv, parseBody, parseOptionalBody, rateLimit } from "./common";
 import { parseVCards, toVCards } from "../../shared/vcard";
 import { pushRoutes } from "./push";
 import { MAX_QUERY_LENGTH } from "../../shared/search";
@@ -104,6 +104,8 @@ const CreateDraftBody = DraftFieldsBody.extend({
 	parent: z.object({ messageId: Id, kind: z.enum(["reply", "forward"]) }).optional(),
 });
 const Timestamp = z.number().int().min(0).max(8.64e15);
+/** `at` schedules the send for that time; without it the undo-send delay applies. */
+const SendBody = z.object({ at: Timestamp.optional() });
 const VacationBody = z
 	.object({
 		enabled: z.boolean(),
@@ -520,7 +522,8 @@ mailbox.delete("/drafts/:draftId/attachments/:attachmentId", async (c) => {
 
 mailbox.post("/drafts/:draftId/send", async (c) => {
 	await heavy(c);
-	return c.json<SendResult>(unwrap(await mailboxStub(c).sendDraft(c.req.param("draftId"))));
+	const body = await parseOptionalBody(c.req.raw, SendBody);
+	return c.json<SendResult>(unwrap(await mailboxStub(c).sendDraft(c.req.param("draftId"), body?.at)));
 });
 mailbox.post("/drafts/:draftId/cancel-send", async (c) => {
 	return c.json<DraftDetail>(unwrap(await mailboxStub(c).cancelSend(c.req.param("draftId"))));

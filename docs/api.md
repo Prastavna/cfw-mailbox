@@ -35,8 +35,8 @@
 | POST | `/api/mailboxes/:id/drafts` `{to, cc, bcc, subject, html, parent?: {messageId, kind: "reply"\|"forward"}}` | mailbox member |
 | GET/PUT/DELETE | `/api/mailboxes/:id/drafts/:draftId` | mailbox member (open, save, discard) |
 | POST/DELETE | `/api/mailboxes/:id/drafts/:draftId/attachments[/:attachmentId]` | mailbox member (upload: raw body, `?filename=`) |
-| POST | `/api/mailboxes/:id/drafts/:draftId/send` | mailbox member |
-| POST | `/api/mailboxes/:id/drafts/:draftId/cancel-send` | mailbox member (undo send) |
+| POST | `/api/mailboxes/:id/drafts/:draftId/send` `{at?}` | mailbox member (`at` schedules the send; without it the undo-send delay applies) |
+| POST | `/api/mailboxes/:id/drafts/:draftId/cancel-send` | mailbox member (undo send, or cancel a schedule) |
 | GET | `/api/extensions` | signed in (extensions and whether each is on) |
 | GET/PUT | `/api/extensions/ai` `{enabled, provider, model, baseUrl, apiKey}` | signed in (own settings; the key is write-only) |
 | GET | `/api/extensions/ai/models` | signed in (models from the provider) |

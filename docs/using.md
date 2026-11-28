@@ -22,6 +22,10 @@ Each mailbox keeps an SQLite FTS5 index (subject, sender, recipients, body text,
 
 The search box has an options panel that builds these for you.
 
+## Writing
+
+Compose like Gmail: rich text, attachments, a signature, and drafts that save themselves. **Send** goes out at once (or after the undo-send delay set in Settings). The arrow beside it opens **Schedule send**: pick tomorrow morning, tomorrow afternoon, Monday morning or any date and time. A scheduled message waits under **Scheduled** in the sidebar and goes out through the mailbox's alarm. Open it to edit: the schedule is cancelled and it becomes a draft again. **Undo** in the toast cancels the schedule.
+
 ## Organising
 
 - **Snooze** hides a conversation from the Inbox until a time you pick (presets or any date and time) and shows it under **Snoozed**. When the time comes, the mailbox's Durable Object alarm puts it back at the top of the Inbox, unread. A new message in the conversation, or moving it to the Inbox, Trash or Spam, ends the snooze early.

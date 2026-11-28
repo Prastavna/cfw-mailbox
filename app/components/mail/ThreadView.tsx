@@ -228,7 +228,13 @@ export function ThreadView({ mailboxId, mailboxAddress, threadId, backHref, curr
 							);
 						})}
 						{unsent.map((m) => (
-							<DraftCard key={m.id} mailboxId={mailboxId} message={m} composer={composer} />
+							<DraftCard
+								key={m.id}
+								mailboxId={mailboxId}
+								message={m}
+								composer={composer}
+								scheduled={data.thread.scheduledFor !== null && m.labelIds.includes("OUTBOX")}
+							/>
 						))}
 						{lastMessage && (
 							<div className="flex flex-wrap gap-2 px-4 pt-2 sm:pl-[72px]">
@@ -387,14 +393,23 @@ function MessageCard({ mailboxId, me, message, expanded, isLast, onToggle, onTog
 }
 
 /** An unsent reply in the conversation: open it in the composer or throw it away. */
-function DraftCard({ mailboxId, message, composer }: { mailboxId: string; message: MessageDetail; composer: Composer }) {
-	const sending = message.labelIds.includes("OUTBOX");
+function DraftCard({ mailboxId, message, composer, scheduled }: { mailboxId: string; message: MessageDetail; composer: Composer; scheduled: boolean }) {
+	const sending = message.labelIds.includes("OUTBOX") && !scheduled;
 	const discard = async () => {
 		try {
 			await draftsApi.discard(mailboxId, message.id);
 			toast("Draft discarded.");
 		} catch (err) {
 			toast.error(`Couldn't discard the draft: ${(err as Error).message}`);
+		}
+	};
+	const edit = async () => {
+		try {
+			const draft = scheduled ? await draftsApi.cancelSend(mailboxId, message.id) : null;
+			if (scheduled) toast("Schedule cancelled. The message is a draft again.");
+			composer.openDraft(draft?.id ?? message.id, draft?.subject || message.subject);
+		} catch (err) {
+			toast.error(`Couldn't open the draft: ${(err as Error).message}`);
 		}
 	};
 	return (
@@ -405,12 +420,14 @@ function DraftCard({ mailboxId, message, composer }: { mailboxId: string; messag
 				</AvatarFallback>
 			</Avatar>
 			<div className="min-w-0 flex-1">
-				<span className={cn("font-medium", sending ? "text-muted-foreground" : "text-destructive")}>{sending ? "Sending…" : "Draft"}</span>
+				<span className={cn("font-medium", sending ? "text-muted-foreground" : "text-destructive")}>
+					{sending ? "Sending…" : scheduled ? "Scheduled" : "Draft"}
+				</span>
 				<span className="ml-3 truncate text-muted-foreground">{message.snippet || "(no text)"}</span>
 			</div>
 			{!sending && (
 				<>
-					<Button variant="ghost" size="sm" className="rounded-full" onClick={() => composer.openDraft(message.id, message.subject)}>
+					<Button variant="ghost" size="sm" className="rounded-full" onClick={() => void edit()}>
 						<Pencil aria-hidden /> Edit
 					</Button>
 					<Button variant="ghost" size="icon-sm" className="rounded-full" onClick={() => void discard()} aria-label="Discard draft">

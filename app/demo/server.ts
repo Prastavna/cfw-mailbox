@@ -127,7 +127,10 @@ export function createDemoServer(world: DemoWorld) {
 		return mb(params[0]).addDraftAttachment(params[1]!, { filename, mimeType, dataUrl: await blobToDataUrl(blob) });
 	}, 201);
 	on("DELETE", "/mailboxes/:id/drafts/:draft/attachments/:att", ({ params }) => void mb(params[0]).removeDraftAttachment(params[1]!, params[2]!));
-	on("POST", "/mailboxes/:id/drafts/:draft/send", ({ params }) => mb(params[0]).sendDraft(params[1]!));
+	on("POST", "/mailboxes/:id/drafts/:draft/send", async ({ params, body }) => {
+		const payload = await body().catch(() => null);
+		return mb(params[0]).sendDraft(params[1]!, payload?.at);
+	});
 	on("POST", "/mailboxes/:id/drafts/:draft/cancel-send", ({ params }) => mb(params[0]).cancelSend(params[1]!));
 
 	// Mailbox: AI Assistant

@@ -1,5 +1,5 @@
 import type { Editor } from "@tiptap/react";
-import { AlertCircle, Ellipsis, Loader2, Maximize2, Minimize2, Minus, Paperclip, Sparkles, Trash2, Type, X } from "lucide-react";
+import { AlertCircle, CalendarClock, ChevronDown, Ellipsis, Loader2, Maximize2, Minimize2, Minus, Paperclip, Sparkles, Trash2, Type, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { toast } from "sonner";
@@ -7,6 +7,7 @@ import { isValidAddress } from "../../../../shared/address";
 import type { AttachmentInfo, CreateDraftRequest, DraftDetail, DraftFields, EmailAddress, MailboxAccess, SendResult } from "../../../../shared/api";
 import { SEND_LIMITS } from "../../../../shared/api";
 import { Button } from "~/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "~/components/ui/dropdown-menu";
 import { Skeleton } from "~/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
 import { useMediaQuery } from "~/hooks/use-media-query";
@@ -16,11 +17,15 @@ import { type ComposeWindow, draftsApi, useComposer, useComposeStore } from "~/l
 import { renderEmailHtml } from "~/lib/email-html";
 import { useAiReady } from "~/lib/extensions";
 import { formatSize } from "~/lib/format";
+import { presetTime, snoozeLabel } from "~/lib/snooze";
+import { schedulePresets } from "~/lib/schedule";
 import { ComposeAssist } from "~/components/extensions/ai/ComposeAssist";
 import { cn } from "~/lib/utils";
 import { RenderBoundary } from "~/components/mail/EmailBody";
 import { FormattingToolbar, RichEditor } from "./RichEditor";
 import { RecipientInput, type RecipientInputHandle } from "./RecipientInput";
+
+import { SchedulePicker } from "./SchedulePicker";
 
 /** Bottom-right stack of compose windows for the open mailbox. */
 export function ComposeDock({ mailbox }: { mailbox: MailboxAccess }) {
@@ -67,9 +72,14 @@ function ComposeFrame({ win, mailbox }: { win: ComposeWindow; mailbox: MailboxAc
 		if (initial || !win.draftId) return;
 		let cancelled = false;
 		draftsApi.get(mailbox.id, win.draftId).then(
-			(d) => {
+			async (d) => {
 				if (cancelled) return;
-				if (d.sendAt !== null) {
+				if (d.scheduled) {
+					// Editing a scheduled message cancels the schedule, as in Gmail.
+					d = await draftsApi.cancelSend(mailbox.id, d.id);
+					if (cancelled) return;
+					toast("Schedule cancelled. The message is a draft again.");
+				} else if (d.sendAt !== null) {
 					toast("This message is being sent.");
 					close(win.key);
 					return;
@@ -190,6 +200,7 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 	const [showToolbar, setShowToolbar] = useState(true);
 	const [status, setStatus] = useState<"idle" | "saving" | "saved" | "error">(win.draftId ? "saved" : "idle");
 	const [sending, setSending] = useState(false);
+	const [picking, setPicking] = useState(false);
 	const [editor, setEditor] = useState<Editor | null>(null);
 	const aiReady = useAiReady();
 	const [assistOpen, setAssistOpen] = useState(false);
@@ -283,7 +294,7 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 		toast("Draft discarded.");
 	};
 
-	const send = async () => {
+	const send = async (at?: number) => {
 		if (sending) return;
 		const lists = {
 			to: toRef.current?.commit() ?? to,
@@ -317,7 +328,7 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 		clearTimeout(timer.current);
 		try {
 			const id = await persist(true);
-			const result = await draftsApi.send(mailbox.id, id);
+			const result = await draftsApi.send(mailbox.id, id, at);
 			dirty.current = false;
 			close(win.key);
 			announceSent(result);
@@ -328,25 +339,33 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 	};
 
 	const announceSent = (result: SendResult) => {
-		const view = { label: "View message", onClick: () => navigate(`/mail/${mailbox.id}/sent/${result.threadId}`) };
+		const view = {
+			label: "View message",
+			onClick: () => navigate(`/mail/${mailbox.id}/${result.status === "scheduled" ? "scheduled" : "sent"}/${result.threadId}`),
+		};
+		const undo = {
+			label: "Undo",
+			onClick: async () => {
+				try {
+					const draft = await draftsApi.cancelSend(mailbox.id, result.draftId);
+					composer.openDraft(draft.id, draft.subject || "New Message");
+					toast(result.status === "scheduled" ? "Schedule cancelled." : "Sending undone.");
+				} catch (err) {
+					toast.error((err as Error).message);
+				}
+			},
+		};
 		if (result.status === "sent") {
 			toast("Message sent.", { action: view });
 			return;
 		}
+		if (result.status === "scheduled") {
+			toast(`Message scheduled for ${snoozeLabel(result.sendAt)}.`, { action: undo, cancel: view, duration: 8000 });
+			return;
+		}
 		toast("Message sent.", {
 			duration: Math.max(4000, result.sendAt - Date.now()),
-			action: {
-				label: "Undo",
-				onClick: async () => {
-					try {
-						const draft = await draftsApi.cancelSend(mailbox.id, result.draftId);
-						composer.openDraft(draft.id, draft.subject || "New Message");
-						toast("Sending undone.");
-					} catch (err) {
-						toast.error((err as Error).message);
-					}
-				},
-			},
+			action: undo,
 			cancel: view,
 		});
 	};
@@ -535,10 +554,36 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 			)}
 			{showToolbar && <FormattingToolbar editor={editor} />}
 			<footer className="flex shrink-0 items-center gap-1 px-3 pt-1 pb-3">
-				<Button className="h-9 rounded-full px-6 font-medium" onClick={() => void send()} disabled={sending}>
-					{sending && <Loader2 className="animate-spin" aria-hidden />}
-					Send
-				</Button>
+				<div className="flex items-center overflow-hidden rounded-full bg-primary text-primary-foreground">
+					<Button className="h-9 rounded-none px-6 font-medium hover:bg-primary/90" onClick={() => void send()} disabled={sending}>
+						{sending && <Loader2 className="animate-spin" aria-hidden />}
+						Send
+					</Button>
+					<DropdownMenu>
+						<DropdownMenuTrigger asChild>
+							<Button
+								className="h-9 rounded-none border-l border-primary-foreground/25 px-1.5 hover:bg-primary/90"
+								disabled={sending}
+								aria-label="Schedule send"
+							>
+								<ChevronDown className="size-4" />
+							</Button>
+						</DropdownMenuTrigger>
+						<DropdownMenuContent align="start" className="w-64">
+							<DropdownMenuLabel>Schedule send</DropdownMenuLabel>
+							{schedulePresets().map((p) => (
+								<DropdownMenuItem key={p.label} onSelect={() => void send(p.at.getTime())}>
+									<span className="flex-1">{p.label}</span>
+									<span className="text-xs text-muted-foreground">{presetTime(p.at)}</span>
+								</DropdownMenuItem>
+							))}
+							<DropdownMenuSeparator />
+							<DropdownMenuItem onSelect={() => setPicking(true)}>
+								<CalendarClock className="size-4" /> Pick date &amp; time
+							</DropdownMenuItem>
+						</DropdownMenuContent>
+					</DropdownMenu>
+				</div>
 				<ToolTipButton label="Formatting options" pressed={showToolbar} onClick={() => setShowToolbar((v) => !v)}>
 					<Type />
 				</ToolTipButton>
@@ -568,6 +613,7 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 					<Trash2 />
 				</ToolTipButton>
 			</footer>
+			<SchedulePicker open={picking} onOpenChange={setPicking} onSchedule={(at) => void send(at)} />
 		</div>
 	);
 }

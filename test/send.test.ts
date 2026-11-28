@@ -159,6 +159,40 @@ describe("sending", () => {
 		expect((await send(`${api}/drafts/${draft.id}/cancel-send`, {})).status).toBe(409);
 	});
 
+	it("can be scheduled for a future time and edited back into a draft", async () => {
+		const { mb, api, list, createDraft } = await setup(10);
+		const draft = await createDraft({ to: [{ name: "", address: "bob@else.test" }], subject: "Scheduled", html: "<p>x</p>" });
+		const at = Date.now() + 86_400_000;
+		const res = await send(`${api}/drafts/${draft.id}/send`, { at });
+		expect(res.status).toBe(200);
+		expect(await res.json<SendResult>()).toMatchObject({ status: "scheduled", sendAt: at });
+		expect(outbox).toHaveLength(0);
+
+		const scheduled = await list("OUTBOX");
+		expect(scheduled.map((t) => t.subject)).toEqual(["Scheduled"]);
+		expect(scheduled[0]!.scheduledFor).toBe(at);
+		const detail = await (await call(`${api}/drafts/${draft.id}`)).json<DraftDetail>();
+		expect(detail).toMatchObject({ scheduled: true, sendAt: at });
+
+		// Editing it (the UI cancels the schedule first) makes it a Draft again.
+		const cancelled = await (await send(`${api}/drafts/${draft.id}/cancel-send`, {})).json<DraftDetail>();
+		expect(cancelled).toMatchObject({ scheduled: false, sendAt: null });
+		expect(await list("DRAFT")).toHaveLength(1);
+		expect(await list("OUTBOX")).toEqual([]);
+
+		// Past times are refused.
+		const other = await createDraft({ to: [{ name: "", address: "bob@else.test" }], subject: "Past", html: "<p>x</p>" });
+		expect((await send(`${api}/drafts/${other.id}/send`, { at: Date.now() - 1000 })).status).toBe(400);
+
+		// It goes out when the alarm reaches the scheduled time.
+		await send(`${api}/drafts/${draft.id}/send`, { at });
+		const stub = getMailbox(env, mb.id);
+		await runInMailbox(stub, (sql) => sql.exec("UPDATE messages SET send_at = 0 WHERE id = ?", draft.id));
+		expect(await runDurableObjectAlarm(stub)).toBe(true);
+		expect(outbox).toHaveLength(1);
+		expect((await list("SENT")).map((t) => t.subject)).toEqual(["Scheduled"]);
+	});
+
 	it("replies in the thread with In-Reply-To and References", async () => {
 		const { mb, api, list, createDraft } = await setup(0);
 		await deliver(mb, { subject: "Plans", messageId: "p1@x.test", text: "first" });

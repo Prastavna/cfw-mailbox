@@ -16,6 +16,7 @@ import { useSwipe } from "~/hooks/use-swipe";
 import { Actions, type MailActions } from "~/lib/actions";
 import { apiFetch, queryKeys, useThreads } from "~/lib/api";
 import type { Composer } from "~/lib/compose-store";
+import { draftsApi } from "~/lib/compose-store";
 import { visibleLabelChips } from "~/lib/folders";
 import { formatListDate, participantsLabel } from "~/lib/format";
 import { cn } from "~/lib/utils";
@@ -47,7 +48,7 @@ export function ThreadList({ mailboxId, mailboxAddress, folderSegment, labelId, 
 	const hrefSuffix = search !== undefined ? `?q=${encodeURIComponent(search)}` : "";
 	const queryClient = useQueryClient();
 
-	// A conversation that is only a draft opens in a compose window, like Gmail.
+	// A conversation that is only a draft or a scheduled message opens in a compose window, like Gmail.
 	const openDraft = async (thread: ThreadSummary) => {
 		try {
 			const detail = await queryClient.fetchQuery({
@@ -55,7 +56,17 @@ export function ThreadList({ mailboxId, mailboxAddress, folderSegment, labelId, 
 				queryFn: () => apiFetch<ThreadDetail>(`/mailboxes/${mailboxId}/threads/${thread.id}`),
 			});
 			const draft = detail.messages.find((m) => m.labelIds.includes("DRAFT"));
-			if (draft) composer.openDraft(draft.id, draft.subject || "New Message");
+			if (draft) {
+				composer.openDraft(draft.id, draft.subject || "New Message");
+				return;
+			}
+			const scheduled = detail.messages.find((m) => m.labelIds.includes("OUTBOX"));
+			if (scheduled) {
+				// Editing a scheduled message cancels the schedule, as in Gmail.
+				const unscheduled = await draftsApi.cancelSend(mailboxId, scheduled.id);
+				composer.openDraft(unscheduled.id, unscheduled.subject || "New Message");
+				toast("Schedule cancelled. The message is a draft again.");
+			}
 		} catch (err) {
 			toast.error(`Couldn't open the draft: ${(err as Error).message}`);
 		}
@@ -110,7 +121,7 @@ export function ThreadList({ mailboxId, mailboxAddress, folderSegment, labelId, 
 	const at = Math.min(cursor, threads.length - 1);
 	const cursorThread = at >= 0 ? threads[at] : undefined;
 	const hrefFor = (t: ThreadSummary) => `/mail/${mailboxId}/${folderSegment}/${t.id}${hrefSuffix}`;
-	const isDraftOnly = (t: ThreadSummary) => t.messageCount === 1 && t.labelIds.includes("DRAFT");
+	const isDraftOnly = (t: ThreadSummary) => t.messageCount === 1 && (t.labelIds.includes("DRAFT") || t.scheduledFor !== null);
 
 	const move = (step: number) => {
 		if (!threads.length) return;
@@ -355,6 +366,7 @@ function ThreadRow({ thread, href, me, chips, selected, onSelect, labelId, actio
 	const starred = thread.labelIds.includes("STARRED");
 	const hasDraft = thread.labelIds.includes("DRAFT");
 	const sending = thread.labelIds.includes("OUTBOX");
+	const scheduled = thread.scheduledFor;
 	const draftOnly = !!onOpenDraft;
 	const sender = draftOnly ? "" : participantsLabel(thread.participants, me);
 	const senderCell = (
@@ -362,11 +374,16 @@ function ThreadRow({ thread, href, me, chips, selected, onSelect, labelId, actio
 			{sender}
 			{!draftOnly && thread.messageCount > 1 && <span className="ml-1 text-xs font-normal text-muted-foreground">{thread.messageCount}</span>}
 			{hasDraft && <span className={cn("font-normal text-destructive", !draftOnly && "ml-1")}>{draftOnly ? "Draft" : ", Draft"}</span>}
-			{sending && <span className="ml-1 font-normal text-muted-foreground">Sending…</span>}
+			{scheduled !== null && <span className={cn("font-normal text-muted-foreground", !draftOnly && "ml-1")}>{draftOnly ? "Scheduled" : ", Scheduled"}</span>}
+			{sending && scheduled === null && <span className="ml-1 font-normal text-muted-foreground">Sending…</span>}
 		</>
 	);
 	const snoozed = thread.snoozedUntil !== null;
-	const date = snoozed ? formatSnoozeTime(thread.snoozedUntil!) : formatListDate(thread.lastMessageAt);
+	const date = snoozed
+		? formatSnoozeTime(thread.snoozedUntil!)
+		: scheduled !== null
+			? formatSnoozeTime(scheduled)
+			: formatListDate(thread.lastMessageAt);
 	const subject = thread.subject || "(no subject)";
 	const inTrashOrSpam = labelId === "TRASH" || labelId === "SPAM";
 	const ids = [thread.id];
@@ -438,7 +455,7 @@ function ThreadRow({ thread, href, me, chips, selected, onSelect, labelId, actio
 						onOpenDraft();
 					}}
 					className="flex h-full min-w-0 flex-1 items-center gap-3 pr-4 pl-2 outline-none focus-visible:bg-mail-active/50"
-					aria-label={`${thread.unread ? "Unread, " : ""}${draftOnly ? "Draft" : sender}${hasDraft && !draftOnly ? ", Draft" : ""}, ${subject}, ${date}`}
+					aria-label={`${thread.unread ? "Unread, " : ""}${draftOnly ? (scheduled !== null ? "Scheduled" : "Draft") : sender}${hasDraft && !draftOnly ? ", Draft" : ""}, ${subject}, ${date}`}
 				>
 					{/* Desktop: one line, Gmail style. */}
 					<span className="hidden w-[180px] shrink-0 truncate md:block">{senderCell}</span>

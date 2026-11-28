@@ -90,7 +90,8 @@ export const draftsApi = {
 	update: (mailboxId: string, id: string, fields: DraftFields) =>
 		apiFetch<DraftDetail>(`/mailboxes/${mailboxId}/drafts/${id}`, json("PUT", fields)),
 	discard: (mailboxId: string, id: string) => apiFetch<null>(`/mailboxes/${mailboxId}/drafts/${id}`, { method: "DELETE" }),
-	send: (mailboxId: string, id: string) => apiFetch<SendResult>(`/mailboxes/${mailboxId}/drafts/${id}/send`, json("POST", {})),
+	send: (mailboxId: string, id: string, at?: number) =>
+		apiFetch<SendResult>(`/mailboxes/${mailboxId}/drafts/${id}/send`, json("POST", at === undefined ? {} : { at })),
 	cancelSend: (mailboxId: string, id: string) =>
 		apiFetch<DraftDetail>(`/mailboxes/${mailboxId}/drafts/${id}/cancel-send`, json("POST", {})),
 	removeAttachment: (mailboxId: string, id: string, attachmentId: string) =>

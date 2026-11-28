@@ -2,6 +2,8 @@ import { DurableObject } from "cloudflare:workers";
 import {
 	ALL_MAIL,
 	MANAGED_LABELS,
+	MAX_SCHEDULE_MS,
+	SCHEDULE_MARGIN_MS,
 	SEND_LIMITS,
 	type Contact,
 	type CreateDraftRequest,
@@ -122,6 +124,7 @@ type ThreadRow = {
 	last_message_at: number;
 	label_ids: string | null;
 	snoozed_until: number | null;
+	outbox_send_at: number | null;
 };
 
 type MessageRow = {
@@ -158,7 +161,9 @@ type AttachmentRow = {
 
 const THREAD_COLUMNS = `t.id, t.subject, t.snippet, t.participants, t.message_count, t.has_attachments, t.last_message_at,
 	(SELECT group_concat(label_id) FROM thread_labels WHERE thread_id = t.id) AS label_ids,
-	(SELECT until FROM snoozes WHERE thread_id = t.id) AS snoozed_until`;
+	(SELECT until FROM snoozes WHERE thread_id = t.id) AS snoozed_until,
+	(SELECT MIN(m.send_at) FROM messages m JOIN message_labels ml ON ml.message_id = m.id AND ml.label_id = 'OUTBOX'
+	  WHERE m.thread_id = t.id) AS outbox_send_at`;
 
 function toThreadSummary(row: ThreadRow): ThreadSummary {
 	const labelIds = row.label_ids ? row.label_ids.split(",").sort() : [];
@@ -173,6 +178,7 @@ function toThreadSummary(row: ThreadRow): ThreadSummary {
 		labelIds,
 		unread: labelIds.includes(SystemLabel.UNREAD),
 		snoozedUntil: row.snoozed_until,
+		scheduledFor: row.outbox_send_at !== null && row.outbox_send_at > Date.now() + SCHEDULE_MARGIN_MS ? row.outbox_send_at : null,
 	};
 }
 
@@ -1120,6 +1126,8 @@ export class MailboxDO extends DurableObject<Env> {
 		const row = this.draftRow(id);
 		const labels = row?.label_ids?.split(",") ?? [];
 		if (!row || !(labels.includes(SystemLabel.DRAFT) || labels.includes(SystemLabel.OUTBOX))) return null;
+		const outbox = labels.includes(SystemLabel.OUTBOX);
+		const sendAt = outbox ? row.send_at : null;
 		return {
 			id: row.id,
 			threadId: row.thread_id,
@@ -1129,7 +1137,8 @@ export class MailboxDO extends DurableObject<Env> {
 			subject: row.subject,
 			html: row.html_body ?? "",
 			attachments: this.attachmentsOf(id),
-			sendAt: labels.includes(SystemLabel.OUTBOX) ? row.send_at : null,
+			sendAt,
+			scheduled: sendAt !== null && sendAt > Date.now() + SCHEDULE_MARGIN_MS,
 			sendError: row.send_error,
 			updatedAt: row.received_at,
 		};
@@ -1289,18 +1298,23 @@ export class MailboxDO extends DurableObject<Env> {
 
 	/**
 	 * Moves a draft to the Outbox. It goes out after the mailbox's undo-send
-	 * delay (via the alarm), or right away when the delay is 0.
+	 * delay (via the alarm), or at `at` when the user scheduled it.
 	 */
-	async sendDraft(id: string): Promise<Result<SendResult>> {
+	async sendDraft(id: string, at?: number): Promise<Result<SendResult>> {
 		const problem = this.draftProblem(id);
 		if (problem) return problem;
 		const row = this.draftRow(id)!;
 		const recipients = [...JSON.parse(row.to), ...JSON.parse(row.cc), ...JSON.parse(row.bcc)] as EmailAddress[];
 		if (!recipients.length) return fail("invalid", "Add at least one recipient");
 		if (recipients.length > SEND_LIMITS.recipients) return fail("invalid", `At most ${SEND_LIMITS.recipients} recipients per message`);
+		if (at !== undefined) {
+			const now = Date.now();
+			if (at <= now) return fail("invalid", "Pick a time in the future");
+			if (at > now + MAX_SCHEDULE_MS) return fail("invalid", "Messages can be scheduled at most a year ahead");
+		}
 
 		const { undoSendSeconds } = await this.getSettings();
-		const sendAt = Date.now() + undoSendSeconds * 1000;
+		const sendAt = at ?? Date.now() + undoSendSeconds * 1000;
 		this.ctx.storage.transactionSync(() => {
 			this.sql.exec("DELETE FROM message_labels WHERE message_id = ? AND label_id = 'DRAFT'", id);
 			this.sql.exec("INSERT OR IGNORE INTO message_labels (message_id, label_id) VALUES (?, 'OUTBOX')", id);
@@ -1309,13 +1323,13 @@ export class MailboxDO extends DurableObject<Env> {
 		});
 		this.broadcast({ type: "threads.changed", threadIds: [row.thread_id] });
 
-		if (undoSendSeconds === 0) {
+		if (at === undefined && undoSendSeconds === 0) {
 			const result = await this.deliver(id);
 			await this.scheduleAlarm();
 			return result;
 		}
 		await this.scheduleAlarm();
-		return ok({ status: "queued", draftId: id, threadId: row.thread_id, sendAt });
+		return ok({ status: at === undefined ? "queued" : "scheduled", draftId: id, threadId: row.thread_id, sendAt });
 	}
 
 	/** Undo send: returns a queued message to Drafts, unless it's already on its way. */

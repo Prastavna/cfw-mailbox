@@ -15,6 +15,8 @@ import {
 	type FilterActions,
 	type Label,
 	MANAGED_LABELS,
+	MAX_SCHEDULE_MS,
+	SCHEDULE_MARGIN_MS,
 	type MailboxEvent,
 	type MailboxSettings,
 	type MailboxUsage,
@@ -155,6 +157,9 @@ export class DemoMailbox {
 		const participants: EmailAddress[] = [];
 		for (const m of messages) if (!participants.some((p) => p.address === m.from.address)) participants.push(m.from);
 		const labelIds = [...this.threadLabels(threadId)].sort();
+		const outboxSends = messages.filter((m) => m.labels.has("OUTBOX") && m.sendAt !== null).map((m) => m.sendAt!);
+		const scheduledFor = outboxSends.length ? Math.min(...outboxSends) : null;
+		const scheduled = scheduledFor !== null && scheduledFor > Date.now() + SCHEDULE_MARGIN_MS ? scheduledFor : null;
 		return {
 			id: threadId,
 			subject: first.subject,
@@ -166,6 +171,7 @@ export class DemoMailbox {
 			labelIds,
 			unread: labelIds.includes("UNREAD"),
 			snoozedUntil: thread.snoozedUntil,
+			scheduledFor: scheduled,
 		};
 	}
 
@@ -658,6 +664,7 @@ export class DemoMailbox {
 	getDraft(id: string): DraftDetail | null {
 		const m = this.messages.get(id);
 		if (!m || !(m.labels.has("DRAFT") || m.labels.has("OUTBOX"))) return null;
+		const sendAt = m.labels.has("OUTBOX") ? m.sendAt : null;
 		return {
 			id: m.id,
 			threadId: m.threadId,
@@ -667,7 +674,8 @@ export class DemoMailbox {
 			subject: m.subject,
 			html: m.html ?? "",
 			attachments: m.attachments.map(({ dataUrl: _, ...a }) => a),
-			sendAt: m.labels.has("OUTBOX") ? m.sendAt : null,
+			sendAt,
+			scheduled: sendAt !== null && sendAt > Date.now() + SCHEDULE_MARGIN_MS,
 			sendError: m.sendError,
 			updatedAt: m.receivedAt,
 		};
@@ -723,20 +731,24 @@ export class DemoMailbox {
 		this.changed([m.threadId]);
 	}
 
-	sendDraft(id: string): SendResult {
+	sendDraft(id: string, at?: number): SendResult {
 		const m = this.draft(id);
 		const recipients = [...m.to, ...m.cc, ...m.bcc];
 		if (!recipients.length) throw new HttpError(400, "Add at least one recipient");
 		if (recipients.length > SEND_LIMITS.recipients) throw new HttpError(400, `At most ${SEND_LIMITS.recipients} recipients per message`);
-		const delay = this.settings.undoSendSeconds * 1000;
+		if (at !== undefined) {
+			if (at <= Date.now()) throw new HttpError(400, "Pick a time in the future");
+			if (at > Date.now() + MAX_SCHEDULE_MS) throw new HttpError(400, "Messages can be scheduled at most a year ahead");
+		}
+		const delay = at === undefined ? this.settings.undoSendSeconds * 1000 : at - Date.now();
 		m.labels.delete("DRAFT");
 		m.labels.add("OUTBOX");
-		m.sendAt = Date.now() + delay;
+		m.sendAt = at ?? Date.now() + delay;
 		m.sendError = null;
 		this.changed([m.threadId]);
-		if (delay === 0) return this.deliver(id);
+		if (at === undefined && delay === 0) return this.deliver(id);
 		this.sendTimers.set(id, setTimeout(() => this.deliver(id), delay));
-		return { status: "queued", draftId: id, threadId: m.threadId, sendAt: m.sendAt };
+		return { status: at === undefined ? "queued" : "scheduled", draftId: id, threadId: m.threadId, sendAt: m.sendAt };
 	}
 
 	cancelSend(id: string): DraftDetail {

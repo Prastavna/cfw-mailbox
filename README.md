@@ -14,7 +14,7 @@ Self-hosted, Gmail-style webmail that runs entirely on your own Cloudflare accou
 ## Features
 
 - Threaded mail with archive, delete, spam, read/unread, stars and labels, all undoable
-- Gmail-style compose: rich text, attachments, auto-saved drafts, signature, undo send
+- Gmail-style compose: rich text, attachments, auto-saved drafts, signature, undo send and schedule send
 - Search with Gmail's operators, snooze, filters, vacation responder, keyboard shortcuts
 - Address book with vCard import and export, and recipient suggestions from your contacts and mail history
 - Trash and Spam empty themselves after 30 days; download any mailbox as mbox

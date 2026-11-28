@@ -69,6 +69,8 @@ export interface ThreadSummary {
 	unread: boolean;
 	/** When a snoozed conversation comes back to the inbox (ms since epoch). */
 	snoozedUntil: number | null;
+	/** When the message in this conversation is due to go out, if it was scheduled (ms since epoch). */
+	scheduledFor: number | null;
 }
 
 export interface ThreadPage {
@@ -192,18 +194,20 @@ export interface DraftDetail extends DraftFields {
 	id: string;
 	threadId: string;
 	attachments: AttachmentInfo[];
-	/** Set while the message waits out the undo-send delay. */
+	/** Set while the message waits out the undo-send delay or its schedule. */
 	sendAt: number | null;
+	/** True when `sendAt` is a scheduled time rather than the undo-send window. */
+	scheduled: boolean;
 	/** Why the last send attempt failed, if it did. */
 	sendError: string | null;
 	updatedAt: number;
 }
 
 export interface SendResult {
-	status: "queued" | "sent";
+	status: "queued" | "scheduled" | "sent";
 	draftId: string;
 	threadId: string;
-	/** When a queued message goes out (ms since epoch). */
+	/** When a queued or scheduled message goes out (ms since epoch). */
 	sendAt: number;
 }
 
@@ -288,6 +292,14 @@ export interface CreateFilterRequest {
 }
 
 export const UNDO_SEND_CHOICES = [0, 5, 10, 20, 30] as const;
+
+/**
+ * A send time this far ahead is a scheduled message rather than the undo-send
+ * window (which is at most 30 seconds). Shared by the server and the UI.
+ */
+export const SCHEDULE_MARGIN_MS = 60_000;
+/** Scheduled mail can go out at most a year ahead. */
+export const MAX_SCHEDULE_MS = 365 * 24 * 60 * 60 * 1000;
 
 /** Limits from Cloudflare Email Service. */
 export const SEND_LIMITS = {
