@@ -21,7 +21,7 @@ type Editing = { contact?: SavedContact; seed?: Partial<SavedContactInput> } | n
 
 /** The mailbox's address book: saved contacts, and people from your mail who aren't saved yet. */
 export default function ContactsRoute() {
-	const { mailbox, composer } = useMailboxContext();
+	const { mailbox, composer, readOnly } = useMailboxContext();
 	const navigate = useNavigate();
 	const saved = useSavedContacts(mailbox.id);
 	const [tab, setTab] = useState<"saved" | "other">("saved");
@@ -70,9 +70,11 @@ export default function ContactsRoute() {
 					<Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
 					<Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search contacts" aria-label="Search contacts" className="pl-8" />
 				</div>
-				<Button onClick={() => setEditing({})}>
-					<UserPlus aria-hidden /> Create contact
-				</Button>
+				{!readOnly && (
+					<Button onClick={() => setEditing({})}>
+						<UserPlus aria-hidden /> Create contact
+					</Button>
+				)}
 				<DropdownMenu>
 					<DropdownMenuTrigger asChild>
 						<Button variant="ghost" size="icon" aria-label="Import and export">
@@ -80,9 +82,11 @@ export default function ContactsRoute() {
 						</Button>
 					</DropdownMenuTrigger>
 					<DropdownMenuContent align="end">
-						<DropdownMenuItem onSelect={() => fileInput.current?.click()}>
-							<Upload className="size-4" /> Import (.vcf)
-						</DropdownMenuItem>
+						{!readOnly && (
+							<DropdownMenuItem onSelect={() => fileInput.current?.click()}>
+								<Upload className="size-4" /> Import (.vcf)
+							</DropdownMenuItem>
+						)}
 						<DropdownMenuItem asChild disabled={!saved.data?.length}>
 							<a href={exportUrl} download>
 								<Download className="size-4" /> Export (.vcf)
@@ -110,7 +114,7 @@ export default function ContactsRoute() {
 						<TabsTrigger value="saved">Contacts</TabsTrigger>
 						<TabsTrigger value="other">Other contacts</TabsTrigger>
 					</TabsList>
-					{tab === "saved" && selectedContacts.length > 0 && (
+					{tab === "saved" && !readOnly && selectedContacts.length > 0 && (
 						<Button variant="ghost" size="sm" className="ml-auto" onClick={() => setDeleting(selectedContacts)}>
 							<Trash2 aria-hidden /> Delete {selectedContacts.length}
 						</Button>
@@ -124,6 +128,8 @@ export default function ContactsRoute() {
 						<Empty>
 							{query ? (
 								"No contacts match your search."
+							) : readOnly ? (
+								"There are no saved contacts in this mailbox."
 							) : (
 								<>
 									No contacts yet. Create one, import a .vcf file, or add people from{" "}
@@ -140,6 +146,7 @@ export default function ContactsRoute() {
 								<SavedRow
 									key={c.id}
 									contact={c}
+									readOnly={readOnly}
 									selected={selected.has(c.id)}
 									onSelect={(on) =>
 										setSelected((s) => {
@@ -171,6 +178,7 @@ export default function ContactsRoute() {
 								<OtherRow
 									key={o.address}
 									person={o}
+									readOnly={readOnly}
 									onAdd={() => setEditing({ seed: { name: o.name, emails: [o.address] } })}
 									onEmail={() => email(o.name, o.address)}
 								/>
@@ -220,6 +228,7 @@ function ContactAvatar({ name, address }: { name: string; address: string }) {
 
 interface SavedRowProps {
 	contact: SavedContact;
+	readOnly: boolean;
 	selected: boolean;
 	onSelect: (on: boolean) => void;
 	onEdit: () => void;
@@ -228,25 +237,34 @@ interface SavedRowProps {
 	onDelete: () => void;
 }
 
-function SavedRow({ contact: c, selected, onSelect, onEdit, onEmail, onConversations, onDelete }: SavedRowProps) {
+function SavedRow({ contact: c, readOnly, selected, onSelect, onEdit, onEmail, onConversations, onDelete }: SavedRowProps) {
 	const label = c.name || c.emails[0] || "(no name)";
+	const details = (
+		<>
+			<ContactAvatar name={c.name} address={c.emails[0] ?? c.name} />
+			<span className="min-w-0 flex-1 sm:grid sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_minmax(0,0.8fr)_minmax(0,0.8fr)] sm:gap-4">
+				<span className="block truncate font-medium">{c.name || <span className="text-muted-foreground">(no name)</span>}</span>
+				<span className="block truncate text-muted-foreground sm:text-foreground">
+					{c.emails[0]}
+					{c.emails.length > 1 && <span className="text-muted-foreground"> +{c.emails.length - 1}</span>}
+				</span>
+				<span className="hidden truncate sm:block">{c.phone}</span>
+				<span className="hidden truncate sm:block">{c.company}</span>
+			</span>
+		</>
+	);
 	return (
 		<li className="group flex items-center gap-3 px-4 py-2 hover:bg-mail-hover" aria-label={label}>
-			<Checkbox checked={selected} onCheckedChange={(v) => onSelect(v === true)} aria-label={`Select ${label}`} />
-			<button type="button" onClick={onEdit} className="flex min-w-0 flex-1 items-center gap-3 text-left text-sm" aria-label={`Edit ${label}`}>
-				<ContactAvatar name={c.name} address={c.emails[0] ?? c.name} />
-				<span className="min-w-0 flex-1 sm:grid sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_minmax(0,0.8fr)_minmax(0,0.8fr)] sm:gap-4">
-					<span className="block truncate font-medium">{c.name || <span className="text-muted-foreground">(no name)</span>}</span>
-					<span className="block truncate text-muted-foreground sm:text-foreground">
-						{c.emails[0]}
-						{c.emails.length > 1 && <span className="text-muted-foreground"> +{c.emails.length - 1}</span>}
-					</span>
-					<span className="hidden truncate sm:block">{c.phone}</span>
-					<span className="hidden truncate sm:block">{c.company}</span>
-				</span>
-			</button>
+			{!readOnly && <Checkbox checked={selected} onCheckedChange={(v) => onSelect(v === true)} aria-label={`Select ${label}`} />}
+			{readOnly ? (
+				<span className="flex min-w-0 flex-1 items-center gap-3 text-sm">{details}</span>
+			) : (
+				<button type="button" onClick={onEdit} className="flex min-w-0 flex-1 items-center gap-3 text-left text-sm" aria-label={`Edit ${label}`}>
+					{details}
+				</button>
+			)}
 			<div className="flex shrink-0 items-center opacity-100 sm:opacity-0 sm:group-focus-within:opacity-100 sm:group-hover:opacity-100">
-				{c.emails.length > 0 && (
+				{!readOnly && c.emails.length > 0 && (
 					<Button variant="ghost" size="icon-sm" className="rounded-full" onClick={onEmail} aria-label={`Email ${label}`}>
 						<Mail className="size-4" />
 					</Button>
@@ -258,17 +276,21 @@ function SavedRow({ contact: c, selected, onSelect, onEdit, onEmail, onConversat
 						</Button>
 					</DropdownMenuTrigger>
 					<DropdownMenuContent align="end">
-						<DropdownMenuItem onSelect={onEdit}>
-							<Pencil className="size-4" /> Edit
-						</DropdownMenuItem>
+						{!readOnly && (
+							<DropdownMenuItem onSelect={onEdit}>
+								<Pencil className="size-4" /> Edit
+							</DropdownMenuItem>
+						)}
 						{c.emails.length > 0 && (
 							<DropdownMenuItem onSelect={onConversations}>
 								<MessagesSquare className="size-4" /> View conversations
 							</DropdownMenuItem>
 						)}
-						<DropdownMenuItem variant="destructive" onSelect={onDelete}>
-							<Trash2 className="size-4" /> Delete
-						</DropdownMenuItem>
+						{!readOnly && (
+							<DropdownMenuItem variant="destructive" onSelect={onDelete}>
+								<Trash2 className="size-4" /> Delete
+							</DropdownMenuItem>
+						)}
 					</DropdownMenuContent>
 				</DropdownMenu>
 			</div>
@@ -276,7 +298,7 @@ function SavedRow({ contact: c, selected, onSelect, onEdit, onEmail, onConversat
 	);
 }
 
-function OtherRow({ person: o, onAdd, onEmail }: { person: OtherContact; onAdd: () => void; onEmail: () => void }) {
+function OtherRow({ person: o, readOnly, onAdd, onEmail }: { person: OtherContact; readOnly: boolean; onAdd: () => void; onEmail: () => void }) {
 	return (
 		<li className="flex items-center gap-3 px-4 py-2 text-sm" aria-label={o.name || o.address}>
 			<ContactAvatar name={o.name} address={o.address} />
@@ -287,12 +309,16 @@ function OtherRow({ person: o, onAdd, onEmail }: { person: OtherContact; onAdd: 
 			<span className="hidden shrink-0 text-xs text-muted-foreground sm:block" title="Last message">
 				{formatListDate(o.lastContacted)}
 			</span>
-			<Button variant="ghost" size="icon-sm" className="rounded-full" onClick={onEmail} aria-label={`Email ${o.name || o.address}`}>
-				<Mail className="size-4" />
-			</Button>
-			<Button variant="outline" size="sm" onClick={onAdd} aria-label={`Add ${o.name || o.address} to contacts`}>
-				<UserPlus aria-hidden /> <span className="hidden sm:inline">Add to contacts</span>
-			</Button>
+			{!readOnly && (
+				<>
+					<Button variant="ghost" size="icon-sm" className="rounded-full" onClick={onEmail} aria-label={`Email ${o.name || o.address}`}>
+						<Mail className="size-4" />
+					</Button>
+					<Button variant="outline" size="sm" onClick={onAdd} aria-label={`Add ${o.name || o.address} to contacts`}>
+						<UserPlus aria-hidden /> <span className="hidden sm:inline">Add to contacts</span>
+					</Button>
+				</>
+			)}
 		</li>
 	);
 }

@@ -327,6 +327,7 @@ function Members({ mailbox }: { mailbox: Mailbox }) {
 						>
 							<option value="member">Member</option>
 							<option value="owner">Owner</option>
+							<option value="viewer">Viewer (read-only)</option>
 						</select>
 						<Button variant="ghost" size="icon-xs" onClick={() => remove.mutate(m.userEmail)} aria-label={`Remove ${m.userEmail}`}>
 							<Trash2 className="size-3.5" />
@@ -357,6 +358,7 @@ function Members({ mailbox }: { mailbox: Mailbox }) {
 				>
 					<option value="member">Member</option>
 					<option value="owner">Owner</option>
+					<option value="viewer">Viewer (read-only)</option>
 				</select>
 				<Button type="submit" size="sm" disabled={!email.trim() || save.isPending}>
 					<UserPlus className="size-3.5" /> Add

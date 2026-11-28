@@ -1,4 +1,4 @@
-import type { Domain, EmailAddress, Mailbox, MailboxAccess, Member } from "../../shared/api";
+import type { Domain, EmailAddress, Mailbox, MailboxAccess, MailboxRole, Member } from "../../shared/api";
 import { AI_PROVIDERS, type AiSettings } from "../../shared/extensions";
 import { seedAttachmentFile } from "./files";
 import { DEMO_DOMAINS, DEMO_USER, EXTRA_MEMBERS, LIVE_MAIL, type Person, SEED_MAILBOXES, type SeedMailbox } from "./seed";
@@ -90,7 +90,7 @@ export class DemoWorld {
 		return this.members.filter((m) => m.mailboxId === mailboxId).sort((a, b) => a.userEmail.localeCompare(b.userEmail));
 	}
 
-	setMember(mailboxId: string, email: string, role: "owner" | "member"): Member {
+	setMember(mailboxId: string, email: string, role: MailboxRole): Member {
 		this.mailbox(mailboxId);
 		const userEmail = email.trim().toLowerCase();
 		const existing = this.members.find((m) => m.mailboxId === mailboxId && m.userEmail === userEmail);

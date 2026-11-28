@@ -7,7 +7,7 @@ import { useMailboxContext } from "~/lib/mailbox-context";
 export default function FolderRoute() {
 	const { folder = "" } = useParams();
 	const [params] = useSearchParams();
-	const { mailbox, labels, actions, composer } = useMailboxContext();
+	const { mailbox, labels, actions, composer, readOnly } = useMailboxContext();
 	const query = folder === SEARCH_SEGMENT ? (params.get("q") ?? "") : undefined;
 	// Search results behave like All Mail for actions and label chips.
 	const resolved = query !== undefined ? { labelId: "ALL", name: "Search results" } : resolveFolder(folder, labels);
@@ -33,6 +33,7 @@ export default function FolderRoute() {
 			labels={labels}
 			actions={actions}
 			composer={composer}
+			readOnly={readOnly}
 			query={query}
 		/>
 	);

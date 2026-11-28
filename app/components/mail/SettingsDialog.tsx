@@ -37,6 +37,8 @@ interface SettingsDialogProps {
 	tab?: SettingsTab;
 	/** Prefills the new-filter form (from "Create filter" in search). */
 	filterQuery?: string;
+	/** A read-only delegate sees only their own device settings. */
+	readOnly?: boolean;
 }
 
 const textareaClass =
@@ -55,7 +57,7 @@ const dayEnd = (day: string) => (day ? new Date(`${day}T23:59:59.999`).getTime()
 const filtersKey = (mailboxId: string) => [...queryKeys.mailbox(mailboxId), "filters"] as const;
 
 /** Per-mailbox settings: writing, the vacation responder and filters. */
-export function SettingsDialog({ mailboxId, address, labels, open, onOpenChange, tab = "general", filterQuery }: SettingsDialogProps) {
+export function SettingsDialog({ mailboxId, address, labels, open, onOpenChange, tab = "general", filterQuery, readOnly = false }: SettingsDialogProps) {
 	const { data } = useSettings(mailboxId);
 	const queryClient = useQueryClient();
 	const [current, setCurrent] = useState<SettingsTab>(tab);
@@ -67,8 +69,8 @@ export function SettingsDialog({ mailboxId, address, labels, open, onOpenChange,
 	const [saving, setSaving] = useState(false);
 
 	useEffect(() => {
-		if (open) setCurrent(tab);
-	}, [open, tab]);
+		if (open) setCurrent(readOnly ? "device" : tab);
+	}, [open, tab, readOnly]);
 
 	useEffect(() => {
 		if (!open || !data) return;
@@ -119,14 +121,16 @@ export function SettingsDialog({ mailboxId, address, labels, open, onOpenChange,
 					<DialogDescription>
 						{current === "device"
 							? `For ${address}, in this browser only.`
-							: `For ${address}. Everyone with access to this mailbox shares them.`}
+							: readOnly
+								? `For ${address}. This mailbox is read-only for you.`
+								: `For ${address}. Everyone with access to this mailbox shares them.`}
 					</DialogDescription>
 				</DialogHeader>
 				<Tabs value={current} onValueChange={(v) => setCurrent(v as SettingsTab)}>
 					<TabsList>
-						<TabsTrigger value="general">General</TabsTrigger>
-						<TabsTrigger value="vacation">Vacation</TabsTrigger>
-						<TabsTrigger value="filters">Filters</TabsTrigger>
+						{!readOnly && <TabsTrigger value="general">General</TabsTrigger>}
+						{!readOnly && <TabsTrigger value="vacation">Vacation</TabsTrigger>}
+						{!readOnly && <TabsTrigger value="filters">Filters</TabsTrigger>}
 						{showDevice && <TabsTrigger value="device">This device</TabsTrigger>}
 					</TabsList>
 

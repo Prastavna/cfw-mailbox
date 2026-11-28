@@ -7,7 +7,7 @@ import { useMailboxContext } from "~/lib/mailbox-context";
 export default function ThreadRoute() {
 	const { folder = "", threadId = "" } = useParams();
 	const [params] = useSearchParams();
-	const { mailbox, labels, actions, composer } = useMailboxContext();
+	const { mailbox, labels, actions, composer, readOnly } = useMailboxContext();
 	const search = folder === SEARCH_SEGMENT;
 	const suffix = search ? `?q=${encodeURIComponent(params.get("q") ?? "")}` : "";
 	const labelId = search ? "ALL" : (resolveFolder(folder, labels)?.labelId ?? "");
@@ -23,6 +23,7 @@ export default function ThreadRoute() {
 			labels={labels}
 			actions={actions}
 			composer={composer}
+			readOnly={readOnly}
 		/>
 	);
 }

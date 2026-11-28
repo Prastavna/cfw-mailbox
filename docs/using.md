@@ -39,6 +39,10 @@ The printer button in a conversation's toolbar prints the whole thread: headers,
 - **Contacts** (in the sidebar) is the mailbox's address book, shared by everyone who can open the mailbox. Save people with a name, several email addresses, a phone number, a company and notes. You can save a sender from a message's **More** menu, or from **Other contacts**, which lists everyone you've written to or heard from who isn't saved yet. Import and export use vCard (`.vcf`) files, so contacts move to and from Google Contacts, Apple Contacts and Outlook. On import, a card that shares an address with a saved contact fills in that contact's blanks instead of making a duplicate. When you write, the To/Cc/Bcc boxes suggest saved contacts first, under their saved names, then the people you write to most. A vacation responder limited to contacts answers saved contacts as well as people you've written to.
 - **Trash and Spam** are emptied automatically: a message is deleted for good, with its files in R2, 30 days after it was moved there.
 
+## Shared mailboxes
+
+An admin can give someone access to a mailbox as **Owner**, **Member** or **Viewer**. Owners and members can send, change labels and edit the mailbox's settings. A **Viewer** is a read-only delegate: they can open and search mail, preview attachments, use the read-only AI assistant and change their own device settings (notifications, offline mail), but every change to the mailbox itself — sending, archiving, starring, labels, filters, contacts, settings — is refused by the server, not just hidden in the interface.
+
 ## On your phone and desktop
 
 Mail is an installable web app. Chrome and Edge offer **Install** in the address bar (or Settings → This device → **Install**); on iPhone and iPad use Share → **Add to Home Screen**. Installed, it opens in its own window, and on phones you can swipe a conversation sideways to archive it (or, outside the Inbox, to delete it).

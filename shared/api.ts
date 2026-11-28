@@ -1,6 +1,11 @@
 /** Request/response shapes for the HTTP API, shared by the Worker and the browser. */
 
-export type MailboxRole = "owner" | "member";
+/**
+ * `owner` and `member` can read and change the mailbox. `viewer` is a
+ * read-only delegate: it can open and search mail, and use the read-only AI
+ * assistant, but cannot send, change labels, or edit mailbox settings.
+ */
+export type MailboxRole = "owner" | "member" | "viewer";
 
 export interface Mailbox {
 	id: string;

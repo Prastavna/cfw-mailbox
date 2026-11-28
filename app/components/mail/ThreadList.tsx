@@ -36,6 +36,8 @@ interface ThreadListProps {
 	composer: Composer;
 	/** Show search results for this query instead of the label's threads. */
 	query?: string;
+	/** A read-only delegate: no selection, actions, swipes or composer. */
+	readOnly?: boolean;
 }
 
 const ROW_HEIGHT = 40;
@@ -43,7 +45,7 @@ const ROW_HEIGHT_MOBILE = 76;
 
 type SelectPreset = "all" | "none" | "read" | "unread" | "starred" | "unstarred";
 
-export function ThreadList({ mailboxId, mailboxAddress, folderSegment, labelId, folderName, labels, actions, composer, query: search }: ThreadListProps) {
+export function ThreadList({ mailboxId, mailboxAddress, folderSegment, labelId, folderName, labels, actions, composer, query: search, readOnly = false }: ThreadListProps) {
 	const query = useThreads(mailboxId, labelId, search);
 	const hrefSuffix = search !== undefined ? `?q=${encodeURIComponent(search)}` : "";
 	const queryClient = useQueryClient();
@@ -161,27 +163,29 @@ export function ThreadList({ mailboxId, mailboxAddress, folderSegment, labelId, 
 			o: open,
 			Enter: open,
 			x: () => {
-				if (!cursorThread) return;
+				if (readOnly || !cursorThread) return;
 				setCursorShown(true);
 				toggle(cursorThread.id, !selected.has(cursorThread.id));
 			},
 			s: () => {
+				if (readOnly) return;
 				const targets = keyTargets();
 				if (targets.length) act(targets.every((t) => t.labelIds.includes("STARRED")) ? Actions.unstar : Actions.star, "");
 			},
-			e: () => !inTrashOrSpam && act(Actions.archive, "archived"),
-			"#": () => labelId !== "TRASH" && act(Actions.trash, "moved to Trash"),
-			"!": () => labelId !== "SPAM" && act(Actions.spam, "marked as spam"),
-			I: () => act(Actions.markRead, ""),
-			U: () => act(Actions.markUnread, ""),
+			e: () => !readOnly && !inTrashOrSpam && act(Actions.archive, "archived"),
+			"#": () => !readOnly && labelId !== "TRASH" && act(Actions.trash, "moved to Trash"),
+			"!": () => !readOnly && labelId !== "SPAM" && act(Actions.spam, "marked as spam"),
+			I: () => !readOnly && act(Actions.markRead, ""),
+			U: () => !readOnly && act(Actions.markUnread, ""),
 			m: () => {
+				if (readOnly) return;
 				const targets = keyTargets();
 				if (!targets.length) return;
 				if (targets.every((t) => t.labelIds.includes("MUTED"))) act(Actions.unmute, "unmuted");
 				else act(Actions.mute, "muted");
 			},
 			b: () => {
-				if (inTrashOrSpam) return;
+				if (readOnly || inTrashOrSpam) return;
 				if (selected.size) setBarSnoozeOpen(true);
 				else if (cursorThread && cursorShown) {
 					setCursorShown(true);
@@ -218,30 +222,32 @@ export function ThreadList({ mailboxId, mailboxAddress, folderSegment, labelId, 
 	return (
 		<div className="flex h-full min-h-0 flex-col">
 			<div className="flex h-12 shrink-0 items-center gap-1 border-b px-2">
-				<div className="flex items-center rounded-md pl-2 hover:bg-mail-hover">
-					<Checkbox
-						checked={allSelected ? true : selectedThreads.length ? "indeterminate" : false}
-						onCheckedChange={(c) => select(c === true ? "all" : "none")}
-						aria-label={allSelected ? "Deselect all" : "Select all"}
-						disabled={threads.length === 0}
-					/>
-					<DropdownMenu>
-						<DropdownMenuTrigger asChild>
-							<Button variant="ghost" size="icon-xs" aria-label="Select…" disabled={threads.length === 0}>
-								<ChevronDown className="size-3" />
-							</Button>
-						</DropdownMenuTrigger>
-						<DropdownMenuContent align="start">
-							{(["all", "none", "read", "unread", "starred", "unstarred"] as const).map((p) => (
-								<DropdownMenuItem key={p} onSelect={() => select(p)} className="capitalize">
-									{p}
-								</DropdownMenuItem>
-							))}
-						</DropdownMenuContent>
-					</DropdownMenu>
-				</div>
+				{!readOnly && (
+					<div className="flex items-center rounded-md pl-2 hover:bg-mail-hover">
+						<Checkbox
+							checked={allSelected ? true : selectedThreads.length ? "indeterminate" : false}
+							onCheckedChange={(c) => select(c === true ? "all" : "none")}
+							aria-label={allSelected ? "Deselect all" : "Select all"}
+							disabled={threads.length === 0}
+						/>
+						<DropdownMenu>
+							<DropdownMenuTrigger asChild>
+								<Button variant="ghost" size="icon-xs" aria-label="Select…" disabled={threads.length === 0}>
+									<ChevronDown className="size-3" />
+								</Button>
+							</DropdownMenuTrigger>
+							<DropdownMenuContent align="start">
+								{(["all", "none", "read", "unread", "starred", "unstarred"] as const).map((p) => (
+									<DropdownMenuItem key={p} onSelect={() => select(p)} className="capitalize">
+										{p}
+									</DropdownMenuItem>
+								))}
+							</DropdownMenuContent>
+						</DropdownMenu>
+					</div>
+				)}
 
-				{selectedThreads.length > 0 ? (
+				{!readOnly && selectedThreads.length > 0 ? (
 					<ActionBar
 						targets={selectedThreads}
 						currentLabelId={labelId}
@@ -314,8 +320,9 @@ export function ThreadList({ mailboxId, mailboxAddress, folderSegment, labelId, 
 										selected={selected.has(thread.id)}
 										onSelect={(on) => toggle(thread.id, on)}
 										labelId={labelId}
+										readOnly={readOnly}
 										actions={actions}
-										onOpenDraft={isDraftOnly(thread) ? () => void openDraft(thread) : undefined}
+										onOpenDraft={!readOnly && isDraftOnly(thread) ? () => void openDraft(thread) : undefined}
 									/>
 								</div>
 							);
@@ -336,6 +343,7 @@ interface RowProps {
 	selected: boolean;
 	onSelect: (selected: boolean) => void;
 	labelId: string;
+	readOnly: boolean;
 	actions: MailActions;
 	/** Set for draft-only conversations: clicking opens the composer instead of the thread. */
 	onOpenDraft?: () => void;
@@ -368,7 +376,7 @@ function RowIconButton({ label, onClick, children }: { label: string; onClick: (
 	);
 }
 
-function ThreadRow({ thread, href, me, chips, selected, onSelect, labelId, actions, onOpenDraft, cursor, snoozeOpen, onSnoozeOpenChange, onOpen }: RowProps) {
+function ThreadRow({ thread, href, me, chips, selected, onSelect, labelId, readOnly, actions, onOpenDraft, cursor, snoozeOpen, onSnoozeOpenChange, onOpen }: RowProps) {
 	const starred = thread.labelIds.includes("STARRED");
 	const hasDraft = thread.labelIds.includes("DRAFT");
 	const sending = thread.labelIds.includes("OUTBOX");
@@ -395,14 +403,18 @@ function ThreadRow({ thread, href, me, chips, selected, onSelect, labelId, actio
 	const inTrashOrSpam = labelId === "TRASH" || labelId === "SPAM";
 	const ids = [thread.id];
 	// Touch swipe: archive from the Inbox, otherwise delete (as Gmail's app does by default).
-	const swipeAction = draftOnly || inTrashOrSpam ? null : thread.labelIds.includes("INBOX") ? "archive" : "trash";
+	const swipeAction = readOnly || draftOnly || inTrashOrSpam ? null : thread.labelIds.includes("INBOX") ? "archive" : "trash";
 	const swipe = useSwipe(!!swipeAction, () =>
 		swipeAction === "archive"
 			? actions.modify(ids, Actions.archive, { message: "Conversation archived." })
 			: actions.modify(ids, Actions.trash, { message: "Conversation moved to Trash." }),
 	);
 
-	const star = (
+	const star = readOnly ? (
+		<span className="flex size-6 shrink-0 items-center justify-center" aria-label={starred ? "Starred" : "Not starred"}>
+			<Star className={cn("size-4", starred ? "fill-amber-400 text-amber-400" : "text-muted-foreground/40")} />
+		</span>
+	) : (
 		<button
 			type="button"
 			onClick={(e) => {
@@ -444,12 +456,14 @@ function ThreadRow({ thread, href, me, chips, selected, onSelect, labelId, actio
 			>
 				{cursor && <span aria-hidden className="absolute inset-y-0 left-0 w-[3px] bg-primary" />}
 				<div className="flex shrink-0 items-center gap-1 pl-2">
-					<Checkbox
-						checked={selected}
-						onCheckedChange={(c) => onSelect(c === true)}
-						aria-label={`Select conversation: ${subject}`}
-						className="mx-1.5"
-					/>
+					{!readOnly && (
+						<Checkbox
+							checked={selected}
+							onCheckedChange={(c) => onSelect(c === true)}
+							aria-label={`Select conversation: ${subject}`}
+							className="mx-1.5"
+						/>
+					)}
 					<span className="hidden md:block">{star}</span>
 				</div>
 
@@ -511,40 +525,42 @@ function ThreadRow({ thread, href, me, chips, selected, onSelect, labelId, actio
 				<span className="pr-2 md:hidden">{star}</span>
 
 				{/* Gmail's hover actions replace the date. */}
-				<div className={cn("absolute top-0 right-2 hidden h-full items-center bg-inherit md:group-hover:flex", snoozeOpen && "md:flex")}>
-					{!inTrashOrSpam &&
-						(thread.labelIds.includes("INBOX") ? (
-							<RowIconButton label="Archive" onClick={() => actions.modify(ids, Actions.archive, { message: "Conversation archived." })}>
-								<Archive className="size-4" />
+				{!readOnly && (
+					<div className={cn("absolute top-0 right-2 hidden h-full items-center bg-inherit md:group-hover:flex", snoozeOpen && "md:flex")}>
+						{!inTrashOrSpam &&
+							(thread.labelIds.includes("INBOX") ? (
+								<RowIconButton label="Archive" onClick={() => actions.modify(ids, Actions.archive, { message: "Conversation archived." })}>
+									<Archive className="size-4" />
+								</RowIconButton>
+							) : (
+								<RowIconButton label="Move to Inbox" onClick={() => actions.modify(ids, Actions.moveToInbox, { message: "Conversation moved to Inbox." })}>
+									<Inbox className="size-4" />
+								</RowIconButton>
+							))}
+						{!inTrashOrSpam && (
+							<RowIconButton label="Delete" onClick={() => actions.modify(ids, Actions.trash, { message: "Conversation moved to Trash." })}>
+								<Trash2 className="size-4" />
+							</RowIconButton>
+						)}
+						{!inTrashOrSpam && (
+							<SnoozeMenu
+								compact
+								open={snoozeOpen}
+								onOpenChange={onSnoozeOpenChange}
+								onSnooze={(until, label) => void actions.snooze(ids, until, label)}
+							/>
+						)}
+						{thread.unread ? (
+							<RowIconButton label="Mark as read" onClick={() => actions.modify(ids, Actions.markRead)}>
+								<MailOpen className="size-4" />
 							</RowIconButton>
 						) : (
-							<RowIconButton label="Move to Inbox" onClick={() => actions.modify(ids, Actions.moveToInbox, { message: "Conversation moved to Inbox." })}>
-								<Inbox className="size-4" />
+							<RowIconButton label="Mark as unread" onClick={() => actions.modify(ids, Actions.markUnread)}>
+								<Mail className="size-4" />
 							</RowIconButton>
-						))}
-					{!inTrashOrSpam && (
-						<RowIconButton label="Delete" onClick={() => actions.modify(ids, Actions.trash, { message: "Conversation moved to Trash." })}>
-							<Trash2 className="size-4" />
-						</RowIconButton>
-					)}
-					{!inTrashOrSpam && (
-						<SnoozeMenu
-							compact
-							open={snoozeOpen}
-							onOpenChange={onSnoozeOpenChange}
-							onSnooze={(until, label) => void actions.snooze(ids, until, label)}
-						/>
-					)}
-					{thread.unread ? (
-						<RowIconButton label="Mark as read" onClick={() => actions.modify(ids, Actions.markRead)}>
-							<MailOpen className="size-4" />
-						</RowIconButton>
-					) : (
-						<RowIconButton label="Mark as unread" onClick={() => actions.modify(ids, Actions.markUnread)}>
-							<Mail className="size-4" />
-						</RowIconButton>
-					)}
-				</div>
+						)}
+					</div>
+				)}
 			</div>
 		</div>
 	);

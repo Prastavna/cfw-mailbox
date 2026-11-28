@@ -10,6 +10,8 @@ export interface MailboxContext {
 	labels: Label[] | undefined;
 	actions: MailActions;
 	composer: Composer;
+	/** The user is a read-only delegate: no sending, changing or settings. */
+	readOnly: boolean;
 }
 
 export const useMailboxContext = () => useOutletContext<MailboxContext>();

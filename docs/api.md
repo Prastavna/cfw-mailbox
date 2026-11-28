@@ -1,5 +1,7 @@
 # API
 
+Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (read-only delegate) may only use `GET`/`HEAD` and the read-only AI routes under `/ai`; anything that changes the mailbox answers `403`.
+
 | Method | Path | Who |
 |---|---|---|
 | GET | `/api/health` | anyone |

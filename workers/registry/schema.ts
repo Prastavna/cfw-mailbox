@@ -25,7 +25,7 @@ export const mailboxMembers = sqliteTable(
 			.notNull()
 			.references(() => mailboxes.id, { onDelete: "cascade" }),
 		userEmail: text("user_email").notNull(),
-		role: text("role", { enum: ["owner", "member"] }).notNull(),
+		role: text("role", { enum: ["owner", "member", "viewer"] }).notNull(),
 		createdAt: integer("created_at").notNull(),
 	},
 	(t) => [primaryKey({ columns: [t.mailboxId, t.userEmail] }), index("idx_members_user").on(t.userEmail)],
@@ -131,6 +131,25 @@ export const REGISTRY_MIGRATIONS: readonly Migration[] = [
 				value TEXT NOT NULL,
 				created_at INTEGER NOT NULL
 			);
+		`,
+	},
+	{
+		version: 4,
+		name: "read-only delegates",
+		// SQLite can't alter a CHECK constraint, so rebuild the table with "viewer" allowed.
+		sql: `
+			CREATE TABLE mailbox_members_new (
+				mailbox_id TEXT NOT NULL REFERENCES mailboxes(id) ON DELETE CASCADE,
+				user_email TEXT NOT NULL,
+				role TEXT NOT NULL CHECK (role IN ('owner', 'member', 'viewer')),
+				created_at INTEGER NOT NULL,
+				PRIMARY KEY (mailbox_id, user_email)
+			);
+			INSERT INTO mailbox_members_new (mailbox_id, user_email, role, created_at)
+				SELECT mailbox_id, user_email, role, created_at FROM mailbox_members;
+			DROP TABLE mailbox_members;
+			ALTER TABLE mailbox_members_new RENAME TO mailbox_members;
+			CREATE INDEX idx_members_user ON mailbox_members(user_email);
 		`,
 	},
 ];

@@ -68,6 +68,8 @@ interface ThreadViewProps {
 	/** The list this conversation was opened from, for j/k. */
 	listKey: string;
 	hrefFor: (threadId: string) => string;
+	/** A read-only delegate: no replies, stars, actions or drafts editing. */
+	readOnly?: boolean;
 }
 
 const isUnsent = (m: MessageDetail) => m.labelIds.includes("DRAFT") || m.labelIds.includes("OUTBOX");
@@ -75,7 +77,7 @@ const isUnsent = (m: MessageDetail) => m.labelIds.includes("DRAFT") || m.labelId
 /** How many collapsed messages in the middle of a thread before they fold into "N older messages". */
 const FOLD_THRESHOLD = 3;
 
-export function ThreadView({ mailboxId, mailboxAddress, threadId, backHref, currentLabelId, labels, actions, composer, listKey, hrefFor }: ThreadViewProps) {
+export function ThreadView({ mailboxId, mailboxAddress, threadId, backHref, currentLabelId, labels, actions, composer, listKey, hrefFor, readOnly = false }: ThreadViewProps) {
 	const { data, isPending, isError, error } = useThread(mailboxId, threadId);
 	const all = data?.messages ?? [];
 	// Drafts (and messages waiting to send) sit below the conversation, like Gmail.
@@ -111,23 +113,24 @@ export function ThreadView({ mailboxId, mailboxAddress, threadId, backHref, curr
 			u: () => navigate(backHref),
 			j: () => step(1),
 			k: () => step(-1),
-			r: () => lastMessage && void composer.reply(lastMessage),
-			a: () => lastMessage && void composer.reply(lastMessage, canReplyAll),
-			f: () => lastMessage && void composer.forward(lastMessage),
-			e: () => !inTrashOrSpam && void actions.modify([threadId], Actions.archive, { message: "Conversation archived." }).then(back),
-			"#": () => currentLabelId !== "TRASH" && void actions.modify([threadId], Actions.trash, { message: "Conversation moved to Trash." }).then(back),
-			"!": () => currentLabelId !== "SPAM" && void actions.modify([threadId], Actions.spam, { message: "Conversation marked as spam." }).then(back),
-			s: () => data && void actions.modify([threadId], data.thread.labelIds.includes("STARRED") ? Actions.unstar : Actions.star),
-			U: () => void actions.modify([threadId], Actions.markUnread).then(back),
-			I: () => void actions.modify([threadId], Actions.markRead),
+			r: () => !readOnly && lastMessage && void composer.reply(lastMessage),
+			a: () => !readOnly && lastMessage && void composer.reply(lastMessage, canReplyAll),
+			f: () => !readOnly && lastMessage && void composer.forward(lastMessage),
+			e: () => !readOnly && !inTrashOrSpam && void actions.modify([threadId], Actions.archive, { message: "Conversation archived." }).then(back),
+			"#": () => !readOnly && currentLabelId !== "TRASH" && void actions.modify([threadId], Actions.trash, { message: "Conversation moved to Trash." }).then(back),
+			"!": () => !readOnly && currentLabelId !== "SPAM" && void actions.modify([threadId], Actions.spam, { message: "Conversation marked as spam." }).then(back),
+			s: () => !readOnly && data && void actions.modify([threadId], data.thread.labelIds.includes("STARRED") ? Actions.unstar : Actions.star),
+			U: () => !readOnly && void actions.modify([threadId], Actions.markUnread).then(back),
+			I: () => !readOnly && void actions.modify([threadId], Actions.markRead),
 			m: () =>
+				!readOnly &&
 				data &&
 				void actions.modify(
 					[threadId],
 					data.thread.labelIds.includes("MUTED") ? Actions.unmute : Actions.mute,
 					data.thread.labelIds.includes("MUTED") ? { message: "Conversation unmuted." } : { message: "Conversation muted." },
 				),
-			b: () => !inTrashOrSpam && setSnoozeOpen(true),
+			b: () => !readOnly && !inTrashOrSpam && setSnoozeOpen(true),
 		},
 		1,
 	);
@@ -141,8 +144,8 @@ export function ThreadView({ mailboxId, mailboxAddress, threadId, backHref, curr
 		if (last) ids.add(last.id);
 		setExpanded(ids);
 		setUnfolded(false);
-		if (data.thread.unread) actions.modify([threadId], Actions.markRead);
-	}, [data, threadId, actions]);
+		if (data.thread.unread && !readOnly) actions.modify([threadId], Actions.markRead);
+	}, [data, threadId, actions, readOnly]);
 
 	useEffect(() => {
 		if (data) document.title = `${data.thread.subject || "(no subject)"} - ${mailboxAddress} - Mail`;
@@ -181,7 +184,7 @@ export function ThreadView({ mailboxId, mailboxAddress, threadId, backHref, curr
 						<Printer className="size-4" />
 					</Button>
 				)}
-				{data && (
+				{data && !readOnly && (
 					<ActionBar
 						targets={[data.thread]}
 						currentLabelId={currentLabelId}
@@ -237,6 +240,7 @@ export function ThreadView({ mailboxId, mailboxAddress, threadId, backHref, curr
 									mailboxId={mailboxId}
 									me={mailboxAddress}
 									message={m}
+									readOnly={readOnly}
 									expanded={expanded.has(m.id)}
 									onToggle={() => toggle(m.id)}
 									onToggleStar={() =>
@@ -255,9 +259,10 @@ export function ThreadView({ mailboxId, mailboxAddress, threadId, backHref, curr
 								message={m}
 								composer={composer}
 								scheduled={data.thread.scheduledFor !== null && m.labelIds.includes("OUTBOX")}
+								readOnly={readOnly}
 							/>
 						))}
-						{lastMessage && (
+						{lastMessage && !readOnly && (
 							<div className="flex flex-wrap gap-2 px-4 pt-2 sm:pl-[72px]">
 								<Button variant="outline" className="rounded-full px-5" onClick={() => void composer.reply(lastMessage)}>
 									<Reply aria-hidden /> Reply
@@ -283,6 +288,7 @@ interface MessageCardProps {
 	mailboxId: string;
 	me: string;
 	message: MessageDetail;
+	readOnly: boolean;
 	expanded: boolean;
 	isLast: boolean;
 	onToggle: () => void;
@@ -291,7 +297,7 @@ interface MessageCardProps {
 	onForward: () => void;
 }
 
-function MessageCard({ mailboxId, me, message, expanded, isLast, onToggle, onToggleStar, onReply, onForward }: MessageCardProps) {
+function MessageCard({ mailboxId, me, message, readOnly, expanded, isLast, onToggle, onToggleStar, onReply, onForward }: MessageCardProps) {
 	const [showDetails, setShowDetails] = useState(false);
 	const [contactOpen, setContactOpen] = useState(false);
 	const contact = useContactFor(mailboxId, message.from.address);
@@ -339,19 +345,27 @@ function MessageCard({ mailboxId, me, message, expanded, isLast, onToggle, onTog
 						<span className="text-muted-foreground hidden shrink-0 text-xs sm:inline" title={formatFullDate(message.sentAt)}>
 							{formatMessageDate(message.sentAt)}
 						</span>
-						<Button
-							variant="ghost"
-							size="icon-sm"
-							className="-mt-1 rounded-full"
-							onClick={onToggleStar}
-							aria-label={starred ? "Starred" : "Not starred"}
-							aria-pressed={starred}
-						>
-							<Star className={cn("size-4", starred ? "fill-amber-400 text-amber-400" : "text-muted-foreground")} />
-						</Button>
-						<Button variant="ghost" size="icon-sm" className="-mt-1 rounded-full" onClick={() => onReply(false)} aria-label="Reply">
-							<Reply className="size-4" />
-						</Button>
+						{readOnly ? (
+							<span className="-mt-1 flex size-8 items-center justify-center" aria-label={starred ? "Starred" : "Not starred"}>
+								<Star className={cn("size-4", starred ? "fill-amber-400 text-amber-400" : "text-muted-foreground/40")} />
+							</span>
+						) : (
+							<Button
+								variant="ghost"
+								size="icon-sm"
+								className="-mt-1 rounded-full"
+								onClick={onToggleStar}
+								aria-label={starred ? "Starred" : "Not starred"}
+								aria-pressed={starred}
+							>
+								<Star className={cn("size-4", starred ? "fill-amber-400 text-amber-400" : "text-muted-foreground")} />
+							</Button>
+						)}
+						{!readOnly && (
+							<Button variant="ghost" size="icon-sm" className="-mt-1 rounded-full" onClick={() => onReply(false)} aria-label="Reply">
+								<Reply className="size-4" />
+							</Button>
+						)}
 						<DropdownMenu>
 							<DropdownMenuTrigger asChild>
 								<Button variant="ghost" size="icon-sm" className="-mt-1 rounded-full" aria-label="More">
@@ -359,15 +373,19 @@ function MessageCard({ mailboxId, me, message, expanded, isLast, onToggle, onTog
 								</Button>
 							</DropdownMenuTrigger>
 							<DropdownMenuContent align="end">
-								<DropdownMenuItem onSelect={() => onReply(false)}>
-									<Reply className="size-4" /> Reply
-								</DropdownMenuItem>
-								<DropdownMenuItem onSelect={() => onReply(true)}>
-									<ReplyAll className="size-4" /> Reply all
-								</DropdownMenuItem>
-								<DropdownMenuItem onSelect={onForward}>
-									<Forward className="size-4" /> Forward
-								</DropdownMenuItem>
+								{!readOnly && (
+									<>
+										<DropdownMenuItem onSelect={() => onReply(false)}>
+											<Reply className="size-4" /> Reply
+										</DropdownMenuItem>
+										<DropdownMenuItem onSelect={() => onReply(true)}>
+											<ReplyAll className="size-4" /> Reply all
+										</DropdownMenuItem>
+										<DropdownMenuItem onSelect={onForward}>
+											<Forward className="size-4" /> Forward
+										</DropdownMenuItem>
+									</>
+								)}
 								{message.hasRaw && (
 									<DropdownMenuItem asChild>
 										<a href={rawMessageUrl(mailboxId, message.id)} target="_blank" rel="noopener noreferrer">
@@ -375,7 +393,7 @@ function MessageCard({ mailboxId, me, message, expanded, isLast, onToggle, onTog
 										</a>
 									</DropdownMenuItem>
 								)}
-								{!fromMe && message.from.address && (
+								{!readOnly && !fromMe && message.from.address && (
 									<DropdownMenuItem onSelect={() => setContactOpen(true)}>
 										{contact ? <UserPen className="size-4" /> : <UserPlus className="size-4" />}
 										{contact ? "Edit contact" : `Add ${message.from.name || message.from.address} to contacts`}
@@ -414,7 +432,19 @@ function MessageCard({ mailboxId, me, message, expanded, isLast, onToggle, onTog
 }
 
 /** An unsent reply in the conversation: open it in the composer or throw it away. */
-function DraftCard({ mailboxId, message, composer, scheduled }: { mailboxId: string; message: MessageDetail; composer: Composer; scheduled: boolean }) {
+function DraftCard({
+	mailboxId,
+	message,
+	composer,
+	scheduled,
+	readOnly,
+}: {
+	mailboxId: string;
+	message: MessageDetail;
+	composer: Composer;
+	scheduled: boolean;
+	readOnly: boolean;
+}) {
 	const sending = message.labelIds.includes("OUTBOX") && !scheduled;
 	const discard = async () => {
 		try {
@@ -446,7 +476,7 @@ function DraftCard({ mailboxId, message, composer, scheduled }: { mailboxId: str
 				</span>
 				<span className="ml-3 truncate text-muted-foreground">{message.snippet || "(no text)"}</span>
 			</div>
-			{!sending && (
+			{!sending && !readOnly && (
 				<>
 					<Button variant="ghost" size="sm" className="rounded-full" onClick={() => void edit()}>
 						<Pencil aria-hidden /> Edit

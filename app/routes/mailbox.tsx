@@ -57,6 +57,7 @@ export default function MailboxLayout() {
 }
 
 function MailboxFrame({ me, mailbox }: { me: Me; mailbox: MailboxAccess }) {
+	const readOnly = mailbox.role === "viewer";
 	const { data: labels } = useLabels(mailbox.id);
 	const actions = useMailActions(mailbox.id);
 	const composer = useComposer(mailbox);
@@ -75,7 +76,7 @@ function MailboxFrame({ me, mailbox }: { me: Me; mailbox: MailboxAccess }) {
 	const navigate = useNavigate();
 	const go = (slug: string) => () => navigate(`/mail/${mailbox.id}/${slug}`);
 	useShortcuts({
-		c: () => composer.compose(),
+		c: () => !readOnly && composer.compose(),
 		"/": () => document.querySelector<HTMLInputElement>('input[aria-label="Search mail"]')?.focus(),
 		"?": () => setHelpOpen(true),
 		"g i": go("inbox"),
@@ -124,7 +125,7 @@ function MailboxFrame({ me, mailbox }: { me: Me; mailbox: MailboxAccess }) {
 				<VacationBanner mailboxId={mailbox.id} onOpenSettings={() => openSettings("vacation")} />
 				<div className="flex min-h-0 flex-1">
 					<aside className={cn("hidden shrink-0 overflow-y-auto md:block", collapsed ? "w-[72px]" : "w-64")}>
-						<Sidebar mailboxId={mailbox.id} labels={labels} collapsed={collapsed} actions={actions} onCompose={() => composer.compose()} />
+						<Sidebar mailboxId={mailbox.id} labels={labels} collapsed={collapsed} actions={actions} readOnly={readOnly} onCompose={readOnly ? undefined : () => composer.compose()} />
 					</aside>
 					<Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
 						<SheetContent side="left" className="w-72 bg-mail-canvas p-0 pt-4">
@@ -134,26 +135,33 @@ function MailboxFrame({ me, mailbox }: { me: Me; mailbox: MailboxAccess }) {
 								labels={labels}
 								collapsed={false}
 								actions={actions}
+								readOnly={readOnly}
 								onNavigate={() => setMobileOpen(false)}
-								onCompose={() => {
-									setMobileOpen(false);
-									composer.compose();
-								}}
+								onCompose={
+									readOnly
+										? undefined
+										: () => {
+												setMobileOpen(false);
+												composer.compose();
+											}
+								}
 							/>
 						</SheetContent>
 					</Sheet>
 					<main className="mb-0 min-w-0 flex-1 overflow-hidden bg-mail-surface md:mr-4 md:mb-4 md:rounded-2xl">
-						<Outlet context={{ me, mailbox, labels, actions, composer } satisfies MailboxContext} />
+						<Outlet context={{ me, mailbox, labels, actions, composer, readOnly } satisfies MailboxContext} />
 					</main>
 				</div>
 				{/* Phones have no sidebar on screen; Compose floats over the list, as in Gmail's app. */}
-				<Button
-					className="fixed right-[calc(1rem+env(safe-area-inset-right))] bottom-[calc(1.25rem+env(safe-area-inset-bottom))] z-20 h-14 rounded-2xl bg-mail-compose px-5 text-mail-active-foreground shadow-lg hover:bg-mail-compose/90 md:hidden"
-					onClick={() => composer.compose()}
-				>
-					<Pencil aria-hidden /> Compose
-				</Button>
-				<ComposeDock mailbox={mailbox} />
+				{!readOnly && (
+					<Button
+						className="fixed right-[calc(1rem+env(safe-area-inset-right))] bottom-[calc(1.25rem+env(safe-area-inset-bottom))] z-20 h-14 rounded-2xl bg-mail-compose px-5 text-mail-active-foreground shadow-lg hover:bg-mail-compose/90 md:hidden"
+						onClick={() => composer.compose()}
+					>
+						<Pencil aria-hidden /> Compose
+					</Button>
+				)}
+				{!readOnly && <ComposeDock mailbox={mailbox} />}
 				<ShortcutsHelp open={helpOpen} onOpenChange={setHelpOpen} />
 				<AiSettingsDialog open={aiSettingsOpen} onOpenChange={setAiSettingsOpen} />
 				{aiReady && <AskInbox mailboxId={mailbox.id} open={askOpen} onOpenChange={setAskOpen} />}
@@ -164,6 +172,7 @@ function MailboxFrame({ me, mailbox }: { me: Me; mailbox: MailboxAccess }) {
 					open={settings.open}
 					tab={settings.tab}
 					filterQuery={settings.filterQuery}
+					readOnly={readOnly}
 					onOpenChange={(open) => setSettings((s) => ({ ...s, open }))}
 				/>
 			</div>

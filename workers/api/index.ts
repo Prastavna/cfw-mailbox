@@ -43,7 +43,7 @@ const CreateMailboxBody = z.object({
 	displayName: z.string().trim().min(1).max(100),
 	ownerEmail: addressSchema.optional(),
 });
-const SetMemberBody = z.object({ email: addressSchema, role: z.enum(["owner", "member"]) });
+const SetMemberBody = z.object({ email: addressSchema, role: z.enum(["owner", "member", "viewer"]) });
 const ListThreadsQuery = z.object({
 	label: z.string().min(1).max(100).default("INBOX"),
 	/** A Gmail-style search; when present, `label` is ignored. */
@@ -320,6 +320,10 @@ mailbox.use("*", async (c, next) => {
 	// 404 rather than 403, so mailbox IDs can't be probed.
 	if (!role) throw new HttpError(404, "Mailbox not found");
 	c.set("role", role);
+	// Read-only delegates may read, search and use the (read-only) AI assistant, nothing else.
+	const changes = c.req.method !== "GET" && c.req.method !== "HEAD";
+	const ai = /^\/api\/mailboxes\/[^/]+\/ai\//.test(c.req.path);
+	if (role === "viewer" && changes && !ai) throw new HttpError(403, "This mailbox is read-only for you");
 	await next();
 });
 

@@ -17,7 +17,9 @@ interface SidebarProps {
 	collapsed: boolean;
 	actions: MailActions;
 	onNavigate?: () => void;
-	onCompose: () => void;
+	onCompose?: () => void;
+	/** A read-only delegate: no Compose button and no label editing. */
+	readOnly?: boolean;
 }
 
 function countFor(label: Label | undefined, mode: "unread" | "total" | "none"): number {
@@ -25,7 +27,7 @@ function countFor(label: Label | undefined, mode: "unread" | "total" | "none"): 
 	return mode === "unread" ? label.unread : label.total;
 }
 
-export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onCompose }: SidebarProps) {
+export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onCompose, readOnly = false }: SidebarProps) {
 	const userLabels = labels?.filter((l) => l.type === "user") ?? [];
 	const [dialog, setDialog] = useState<{ mode: "create" } | { mode: "edit"; label: Label } | null>(null);
 	const [removing, setRemoving] = useState<Label | null>(null);
@@ -103,17 +105,19 @@ export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onC
 	return (
 		<nav aria-label="Folders" className={cn("flex h-full flex-col gap-1 py-2", collapsed ? "items-center px-2" : "pr-3")}>
 			<div className={cn("mb-3", collapsed ? "" : "pl-2")}>
-				<Button
-					onClick={onCompose}
-					aria-label="Compose"
-					className={cn(
-						"h-14 rounded-2xl bg-mail-compose text-mail-active-foreground shadow-none hover:bg-mail-compose/80 hover:shadow-md",
-						collapsed ? "w-14 px-0" : "gap-3 px-5 text-sm",
-					)}
-				>
-					<Pencil className="size-5" aria-hidden />
-					{!collapsed && "Compose"}
-				</Button>
+				{onCompose && (
+					<Button
+						onClick={onCompose}
+						aria-label="Compose"
+						className={cn(
+							"h-14 rounded-2xl bg-mail-compose text-mail-active-foreground shadow-none hover:bg-mail-compose/80 hover:shadow-md",
+							collapsed ? "w-14 px-0" : "gap-3 px-5 text-sm",
+						)}
+					>
+						<Pencil className="size-5" aria-hidden />
+						{!collapsed && "Compose"}
+					</Button>
+				)}
 			</div>
 
 			{SYSTEM_FOLDERS.map((f) =>
@@ -123,18 +127,20 @@ export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onC
 			{!collapsed && (
 				<div className="mt-4 mb-1 flex items-center justify-between pr-1 pl-6">
 					<h2 className="text-sm font-medium">Labels</h2>
-					<Tooltip>
-						<TooltipTrigger asChild>
-							<Button variant="ghost" size="icon-sm" className="rounded-full" onClick={() => setDialog({ mode: "create" })} aria-label="Create new label">
-								<Plus className="size-4" />
-							</Button>
-						</TooltipTrigger>
-						<TooltipContent>Create new label</TooltipContent>
-					</Tooltip>
+					{!readOnly && (
+						<Tooltip>
+							<TooltipTrigger asChild>
+								<Button variant="ghost" size="icon-sm" className="rounded-full" onClick={() => setDialog({ mode: "create" })} aria-label="Create new label">
+									<Plus className="size-4" />
+								</Button>
+							</TooltipTrigger>
+							<TooltipContent>Create new label</TooltipContent>
+						</Tooltip>
+					)}
 				</div>
 			)}
 			{userLabels.map((l) =>
-				item(`/mail/${mailboxId}/${l.id}`, l.name, UserLabelIcon, l.unread, { color: l.color, menu: labelMenu(l) }),
+				item(`/mail/${mailboxId}/${l.id}`, l.name, UserLabelIcon, l.unread, { color: l.color, menu: readOnly ? undefined : labelMenu(l) }),
 			)}
 
 			<div className={cn("mt-4 border-t pt-3", collapsed && "w-12")}>{item(`/mail/${mailboxId}/contacts`, "Contacts", BookUser, 0)}</div>
