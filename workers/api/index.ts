@@ -23,6 +23,7 @@ import {
 import { domainOf, isValidAddress, isValidDomain, normalizeAddress } from "../../shared/address";
 import { authenticate } from "../auth/access";
 import { exportMbox } from "../email/export";
+import { createZip, uniqueNames, type ZipEntry } from "../email/zip";
 import { extensionRoutes, mailboxAiRoutes } from "../extensions/ai/routes";
 import { HttpError } from "../lib/http";
 import { type AppEnv, parseBody, parseOptionalBody, rateLimit } from "./common";
@@ -174,6 +175,34 @@ const UNTRUSTED_CONTENT_HEADERS = {
 	"Cache-Control": "private, max-age=3600",
 };
 const SAFE_INLINE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/avif"]);
+
+/**
+ * Types the browser may preview. HTML, SVG and anything scriptable are left
+ * out: serving them inline on our origin would be a cross-site scripting risk.
+ * Text is always labelled text/plain, whatever the sender called it.
+ */
+const PREVIEW_TEXT_TYPES = new Set([
+	"text/plain",
+	"text/csv",
+	"text/markdown",
+	"text/calendar",
+	"text/xml",
+	"application/json",
+	"application/xml",
+]);
+
+function previewType(mimeType: string): string | null {
+	if (SAFE_INLINE_TYPES.has(mimeType)) return mimeType;
+	if (mimeType === "application/pdf") return "application/pdf";
+	if (PREVIEW_TEXT_TYPES.has(mimeType)) return "text/plain; charset=utf-8";
+	return null;
+}
+
+/** A filename that is safe inside a ZIP entry. */
+function zipSafeName(name: string): string {
+	const clean = name.replace(/[\u0000-\u001f/\\]+/g, "_").trim().slice(0, 200);
+	return clean && clean !== "." && clean !== ".." ? clean : "attachment";
+}
 
 function contentDisposition(type: "inline" | "attachment", filename: string): string {
 	const ascii = filename.replace(/[^\x20-\x7e]|["\\]/g, "_");
@@ -345,13 +374,39 @@ mailbox.get("/messages/:messageId/attachments/:attachmentId", async (c) => {
 	const object = meta && (await c.env.BUCKET.get(meta.r2Key));
 	if (!meta || !object) throw new HttpError(404, "Attachment not found");
 	// Only images may render in the page (for inline cid: images); everything else downloads.
-	const inline = c.req.query("inline") === "1" && SAFE_INLINE_TYPES.has(meta.mimeType);
+	const inlineImage = c.req.query("inline") === "1" && SAFE_INLINE_TYPES.has(meta.mimeType);
+	// `preview=1` lets the attachment viewer show images, PDFs and text without downloading first.
+	const preview = c.req.query("preview") === "1" ? previewType(meta.mimeType) : null;
+	const inline = inlineImage || preview !== null;
 	return new Response(object.body, {
 		headers: {
-			"Content-Type": inline ? meta.mimeType : "application/octet-stream",
+			"Content-Type": inline ? (preview ?? meta.mimeType) : "application/octet-stream",
 			"Content-Length": String(object.size),
 			"Content-Disposition": contentDisposition(inline ? "inline" : "attachment", meta.filename),
 			...UNTRUSTED_CONTENT_HEADERS,
+		},
+	});
+});
+
+/** Every attachment of a message, as one ZIP (download all). */
+mailbox.get("/messages/:messageId/attachments.zip", async (c) => {
+	await heavy(c);
+	const attachments = await mailboxStub(c).listAttachments(c.req.param("messageId"));
+	if (!attachments.length) throw new HttpError(404, "No attachments");
+	const names = uniqueNames(attachments.map((a) => zipSafeName(a.filename)));
+	const entries: ZipEntry[] = [];
+	for (let i = 0; i < attachments.length; i++) {
+		const object = await c.env.BUCKET.get(attachments[i]!.r2Key);
+		if (!object) continue;
+		entries.push({ name: names[i]!, data: new Uint8Array(await object.arrayBuffer()) });
+	}
+	if (!entries.length) throw new HttpError(404, "No attachments");
+	return new Response(createZip(entries).buffer as ArrayBuffer, {
+		headers: {
+			...UNTRUSTED_CONTENT_HEADERS,
+			"Content-Type": "application/zip",
+			"Content-Disposition": contentDisposition("attachment", "attachments.zip"),
+			"Cache-Control": "no-store",
 		},
 	});
 });

@@ -90,6 +90,14 @@ export function useThread(mailboxId: string, threadId: string) {
 export const attachmentUrl = (mailboxId: string, messageId: string, attachmentId: string, inline = false) =>
 	apiFileUrl(`/mailboxes/${mailboxId}/messages/${messageId}/attachments/${attachmentId}${inline ? "?inline=1" : ""}`);
 
+/** The attachment served inline for the preview dialog (images, PDFs and plain text only). */
+export const previewAttachmentUrl = (mailboxId: string, messageId: string, attachmentId: string) =>
+	apiFileUrl(`/mailboxes/${mailboxId}/messages/${messageId}/attachments/${attachmentId}?preview=1`);
+
+/** Every attachment of a message, zipped (the static demo has no server to build it). */
+export const attachmentsZipUrl = (mailboxId: string, messageId: string) =>
+	apiFileUrl(`/mailboxes/${mailboxId}/messages/${messageId}/attachments.zip`);
+
 export const rawMessageUrl = (mailboxId: string, messageId: string) => apiFileUrl(`/mailboxes/${mailboxId}/messages/${messageId}/raw`);
 
 export type LiveStatus = "connecting" | "live" | "offline";

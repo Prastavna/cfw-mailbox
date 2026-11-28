@@ -740,6 +740,21 @@ export class MailboxDO extends DurableObject<Env> {
 		return row ? { filename: row.filename, mimeType: row.mime_type, disposition: row.disposition, r2Key: row.r2_key } : null;
 	}
 
+	/** A message's attachments with their R2 keys, for "Download all". */
+	async listAttachments(messageId: string): Promise<(StoredAttachment & { id: string; size: number })[]> {
+		return this.sql
+			.exec<AttachmentRow>("SELECT * FROM attachments WHERE message_id = ? ORDER BY rowid", messageId)
+			.toArray()
+			.map((row) => ({
+				id: row.id,
+				filename: row.filename,
+				mimeType: row.mime_type,
+				size: row.size,
+				disposition: row.disposition,
+				r2Key: row.r2_key,
+			}));
+	}
+
 	async getRawKey(messageId: string): Promise<string | null> {
 		return (
 			this.sql.exec<{ raw_key: string | null }>("SELECT raw_key FROM messages WHERE id = ?", messageId).toArray()[0]?.raw_key ??
