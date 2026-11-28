@@ -281,9 +281,9 @@ describe("sending", () => {
 describe("settings", () => {
 	it("stores a signature and the undo-send delay", async () => {
 		const { api } = await setup(5);
-		expect(await get<MailboxSettings>(`${api}/settings`)).toEqual({ signature: "", undoSendSeconds: 5, vacation: DEFAULT_VACATION });
+		expect(await get<MailboxSettings>(`${api}/settings`)).toEqual({ signature: "", undoSendSeconds: 5, spamFilter: true, vacation: DEFAULT_VACATION });
 		const res = await send(`${api}/settings`, { signature: "Me\nCEO" }, "PATCH");
-		expect(await res.json()).toEqual({ signature: "Me\nCEO", undoSendSeconds: 5, vacation: DEFAULT_VACATION });
+		expect(await res.json()).toEqual({ signature: "Me\nCEO", undoSendSeconds: 5, spamFilter: true, vacation: DEFAULT_VACATION });
 		expect((await send(`${api}/settings`, { undoSendSeconds: 7 }, "PATCH")).status).toBe(400);
 	});
 });

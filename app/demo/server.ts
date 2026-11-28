@@ -89,6 +89,9 @@ export function createDemoServer(world: DemoWorld) {
 	});
 	on("POST", "/mailboxes/:id/threads/unsnooze", async ({ params, body }) => mb(params[0]).unsnoozeThreads((await body()).threadIds));
 	on("GET", "/mailboxes/:id/contacts", ({ params, url }) => mb(params[0]).listContacts(url.searchParams.get("q") ?? "", Number(url.searchParams.get("limit") ?? 8)));
+	on("GET", "/mailboxes/:id/blocked-senders", ({ params }) => mb(params[0]).blockedSenders);
+	on("POST", "/mailboxes/:id/blocked-senders", async ({ params, body }) => mb(params[0]).blockSender((await body()).value), 201);
+	on("DELETE", "/mailboxes/:id/blocked-senders/:blocked", ({ params }) => void mb(params[0]).unblockSender(params[1]!));
 	on("GET", "/mailboxes/:id/address-book", ({ params }) => mb(params[0]).listSavedContacts());
 	on("GET", "/mailboxes/:id/address-book/other", ({ params }) => mb(params[0]).listOtherContacts());
 	on("POST", "/mailboxes/:id/address-book", async ({ params, body }) => mb(params[0]).saveContact(null, await body()), 201);

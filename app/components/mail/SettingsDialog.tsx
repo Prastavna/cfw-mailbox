@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, Trash2 } from "lucide-react";
+import { Download, ShieldAlert, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import {
+	type BlockedSender,
 	type FilterActions,
 	type Label,
 	type MailboxSettings,
@@ -63,6 +64,7 @@ export function SettingsDialog({ mailboxId, address, labels, open, onOpenChange,
 	const [current, setCurrent] = useState<SettingsTab>(tab);
 	const [signature, setSignature] = useState("");
 	const [undoSendSeconds, setUndoSendSeconds] = useState(5);
+	const [spamFilter, setSpamFilter] = useState(true);
 	const [vacation, setVacation] = useState<VacationSettings | null>(null);
 	const [firstDay, setFirstDay] = useState("");
 	const [lastDay, setLastDay] = useState("");
@@ -76,6 +78,7 @@ export function SettingsDialog({ mailboxId, address, labels, open, onOpenChange,
 		if (!open || !data) return;
 		setSignature(data.signature);
 		setUndoSendSeconds(data.undoSendSeconds);
+		setSpamFilter(data.spamFilter ?? true);
 		setVacation(data.vacation);
 		setFirstDay(toDay(data.vacation.startAt));
 		setLastDay(toDay(data.vacation.endAt));
@@ -98,6 +101,7 @@ export function SettingsDialog({ mailboxId, address, labels, open, onOpenChange,
 				body: JSON.stringify({
 					signature,
 					undoSendSeconds,
+					spamFilter,
 					vacation: { ...vacation, startAt: dayStart(firstDay), endAt: dayEnd(lastDay) },
 				}),
 			});
@@ -168,6 +172,7 @@ export function SettingsDialog({ mailboxId, address, labels, open, onOpenChange,
 										</select>
 									</div>
 								</div>
+								<SpamSection mailboxId={mailboxId} enabled={spamFilter} onEnabledChange={setSpamFilter} />
 								<StorageSection mailboxId={mailboxId} />
 							</TabsContent>
 
@@ -269,6 +274,95 @@ function formatBytes(n: number): string {
 		i++;
 	}
 	return `${i === 0 ? n : n.toFixed(n < 10 ? 1 : 0)} ${units[i]}`;
+}
+
+/** Spam filtering and the senders this mailbox blocks. */
+function SpamSection({ mailboxId, enabled, onEnabledChange }: { mailboxId: string; enabled: boolean; onEnabledChange: (on: boolean) => void }) {
+	const queryClient = useQueryClient();
+	const key = [...queryKeys.mailbox(mailboxId), "blocked-senders"] as const;
+	const blocked = useQuery({
+		queryKey: key,
+		queryFn: () => apiFetch<BlockedSender[]>(`/mailboxes/${mailboxId}/blocked-senders`),
+	});
+	const [value, setValue] = useState("");
+	const add = useMutation({
+		mutationFn: (v: string) =>
+			apiFetch<BlockedSender>(`/mailboxes/${mailboxId}/blocked-senders`, { method: "POST", body: JSON.stringify({ value: v }) }),
+		onSuccess: (sender) => {
+			toast(`${sender.value} blocked.`);
+			setValue("");
+			void queryClient.invalidateQueries({ queryKey: key });
+		},
+		onError: (err) => toast.error(`Couldn't block the sender: ${err.message}`),
+	});
+	const remove = useMutation({
+		mutationFn: (id: string) => apiFetch<void>(`/mailboxes/${mailboxId}/blocked-senders/${id}`, { method: "DELETE" }),
+		onSuccess: () => {
+			toast("Sender unblocked.");
+			void queryClient.invalidateQueries({ queryKey: key });
+		},
+		onError: (err) => toast.error(`Couldn't unblock the sender: ${err.message}`),
+	});
+
+	return (
+		<section className="grid gap-3" aria-labelledby="spam-heading">
+			<h3 id="spam-heading" className="text-sm font-medium">
+				Spam
+			</h3>
+			<label className="flex items-center justify-between gap-4 text-sm">
+				<span>
+					<span className="font-medium">Move suspicious mail to Spam</span>
+					<span className="block text-xs text-muted-foreground">
+						Mail from senders that fail SPF, DKIM and DMARC checks goes to Spam instead of the Inbox.
+					</span>
+				</span>
+				<Switch checked={enabled} onCheckedChange={onEnabledChange} aria-label="Move suspicious mail to Spam" />
+			</label>
+			<div className="grid gap-2">
+				<p className="text-sm font-medium">Blocked senders</p>
+				{blocked.isPending ? (
+					<p className="text-sm text-muted-foreground">Loading…</p>
+				) : blocked.isError ? (
+					<p className="text-sm text-destructive">Couldn't load blocked senders: {blocked.error.message}</p>
+				) : blocked.data.length === 0 ? (
+					<p className="text-sm text-muted-foreground">Nobody is blocked. Mail from blocked senders goes to Spam.</p>
+				) : (
+					<ul className="divide-y rounded-md border">
+						{blocked.data.map((b) => (
+							<li key={b.id} className="flex items-center gap-2 px-3 py-1.5 text-sm">
+								<ShieldAlert className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+								<span className="min-w-0 flex-1 truncate font-mono text-xs">
+									{b.value}
+									{b.kind === "domain" && <span className="ml-1 font-sans text-muted-foreground">(whole domain)</span>}
+								</span>
+								<Button variant="ghost" size="icon-sm" aria-label={`Unblock ${b.value}`} onClick={() => remove.mutate(b.id)} disabled={remove.isPending}>
+									<Trash2 className="size-4" />
+								</Button>
+							</li>
+						))}
+					</ul>
+				)}
+				<div className="flex items-center gap-2">
+					<Input
+						aria-label="Address or domain to block"
+						placeholder="person@example.com or example.com"
+						value={value}
+						onChange={(e) => setValue(e.target.value)}
+						onKeyDown={(e) => {
+							if (e.key === "Enter") {
+								e.preventDefault();
+								if (value.trim()) add.mutate(value.trim());
+							}
+						}}
+						className="h-8 max-w-sm"
+					/>
+					<Button type="button" variant="outline" size="sm" disabled={!value.trim() || add.isPending} onClick={() => add.mutate(value.trim())}>
+						Block
+					</Button>
+				</div>
+			</div>
+		</section>
+	);
 }
 
 /** How much the mailbox holds, and a full export as an mbox file. */

@@ -319,4 +319,20 @@ export const MAILBOX_MIGRATIONS: readonly Migration[] = [
 			INSERT OR IGNORE INTO labels (id, name, type, color, created_at) VALUES ('MUTED', 'MUTED', 'system', NULL, 0);
 		`,
 	},
+	{
+		version: 9,
+		name: "spam signals",
+		sql: `
+			-- Why a message may be spam (blocked sender, failed authentication), as JSON.
+			ALTER TABLE messages ADD COLUMN spam_signals TEXT;
+
+			-- Addresses (value = user@domain) and whole domains (value = domain).
+			CREATE TABLE blocked_senders (
+				id TEXT PRIMARY KEY,
+				kind TEXT NOT NULL CHECK (kind IN ('address', 'domain')),
+				value TEXT NOT NULL UNIQUE,
+				created_at INTEGER NOT NULL
+			);
+		`,
+	},
 ];

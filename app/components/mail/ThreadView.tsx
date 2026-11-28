@@ -10,6 +10,7 @@ import {
 	Printer,
 	Reply,
 	ReplyAll,
+	ShieldAlert,
 	Star,
 	Trash2,
 	UserPen,
@@ -26,6 +27,7 @@ import {
 	DropdownMenu,
 	DropdownMenuContent,
 	DropdownMenuItem,
+	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from "~/components/ui/dropdown-menu";
 import { Skeleton } from "~/components/ui/skeleton";
@@ -159,6 +161,15 @@ export function ThreadView({ mailboxId, mailboxAddress, threadId, backHref, curr
 			return next;
 		});
 
+	const blockSender = async (address: string) => {
+		try {
+			await actions.blockSender(address);
+			await actions.modify([threadId], Actions.spam, { message: `${address} blocked.` });
+		} catch (err) {
+			toast.error(`Couldn't block the sender: ${(err as Error).message}`);
+		}
+	};
+
 	// A long run of collapsed messages after the first one folds into a single "N" row.
 	const firstExpandedAfter = messages.findIndex((m, i) => i > 0 && expanded.has(m.id));
 	const foldEnd = firstExpandedAfter === -1 ? messages.length - 1 : firstExpandedAfter;
@@ -248,6 +259,7 @@ export function ThreadView({ mailboxId, mailboxAddress, threadId, backHref, curr
 									}
 									onReply={(all) => void composer.reply(m, all)}
 									onForward={() => void composer.forward(m)}
+									onBlockSender={(address) => void blockSender(address)}
 									isLast={i === messages.length - 1 && unsent.length === 0}
 								/>
 							);
@@ -295,9 +307,10 @@ interface MessageCardProps {
 	onToggleStar: () => void;
 	onReply: (all: boolean) => void;
 	onForward: () => void;
+	onBlockSender: (address: string) => void;
 }
 
-function MessageCard({ mailboxId, me, message, readOnly, expanded, isLast, onToggle, onToggleStar, onReply, onForward }: MessageCardProps) {
+function MessageCard({ mailboxId, me, message, readOnly, expanded, isLast, onToggle, onToggleStar, onReply, onForward, onBlockSender }: MessageCardProps) {
 	const [showDetails, setShowDetails] = useState(false);
 	const [contactOpen, setContactOpen] = useState(false);
 	const contact = useContactFor(mailboxId, message.from.address);
@@ -399,6 +412,14 @@ function MessageCard({ mailboxId, me, message, readOnly, expanded, isLast, onTog
 										{contact ? "Edit contact" : `Add ${message.from.name || message.from.address} to contacts`}
 									</DropdownMenuItem>
 								)}
+								{!readOnly && !fromMe && message.from.address && (
+									<>
+										<DropdownMenuSeparator />
+										<DropdownMenuItem onSelect={() => onBlockSender(message.from.address)}>
+											<ShieldAlert className="size-4" /> Block sender
+										</DropdownMenuItem>
+									</>
+								)}
 							</DropdownMenuContent>
 						</DropdownMenu>
 						<ContactDialog
@@ -420,6 +441,7 @@ function MessageCard({ mailboxId, me, message, readOnly, expanded, isLast, onTog
 						{showDetails ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
 					</button>
 					{showDetails && <MessageDetails message={message} />}
+					<SpamNotice message={message} readOnly={readOnly} onBlock={() => onBlockSender(message.from.address)} />
 
 					<div className="mt-4">
 						<EmailBody mailboxId={mailboxId} message={message} />
@@ -485,6 +507,32 @@ function DraftCard({
 						<Trash2 className="size-4" />
 					</Button>
 				</>
+			)}
+		</div>
+	);
+}
+
+function SpamNotice({ message, readOnly, onBlock }: { message: MessageDetail; readOnly: boolean; onBlock: () => void }) {
+	const signals = message.spamSignals;
+	// Older messages predate spam signals: fall back to the stored authentication verdict.
+	const authFailed = signals?.authentication || message.authResults?.dmarc === "fail";
+	if (!signals?.blocked && !authFailed) return null;
+	const reasons = signals?.reasons.filter((r) => r !== "You blocked this sender") ?? [];
+	return (
+		<div className="mt-3 flex flex-wrap items-start gap-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+			<ShieldAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
+			<div className="min-w-0 flex-1">
+				<p className="font-medium">{signals?.blocked ? "You blocked this sender" : "This message looks suspicious"}</p>
+				<p className="text-xs">
+					{signals?.blocked
+						? `Mail from ${message.from.address} goes to Spam.`
+						: `The sender could not be verified${reasons.length ? ` (${reasons.join(" · ")})` : ""}. Be careful with links and attachments.`}
+				</p>
+			</div>
+			{!readOnly && !signals?.blocked && (
+				<Button variant="outline" size="xs" className="rounded-full border-amber-400 bg-transparent" onClick={onBlock}>
+					Block sender
+				</Button>
 			)}
 		</div>
 	);

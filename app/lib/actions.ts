@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import {
 	ALL_MAIL,
 	invertChanges,
+	type BlockedSender,
 	type Label,
 	type LabelInput,
 	type MessageLabelChange,
@@ -248,6 +249,26 @@ export function useMailActions(mailboxId: string) {
 		[queryClient, prefix, snapshot, applyOptimistic, restore, resync, unsnooze, mailboxId],
 	);
 
+	// ---- Spam ------------------------------------------------------------------
+
+	/** Blocks an address or domain; mail from it is filed as Spam on arrival. */
+	const blockSender = useCallback(
+		async (value: string) =>
+			apiFetch<BlockedSender>(`/mailboxes/${mailboxId}/blocked-senders`, {
+				method: "POST",
+				body: JSON.stringify({ value }),
+			}),
+		[mailboxId],
+	);
+
+	const unblockSender = useCallback(
+		async (id: string) => {
+			await apiFetch<void>(`/mailboxes/${mailboxId}/blocked-senders/${id}`, { method: "DELETE" });
+			toast("Sender unblocked.");
+		},
+		[mailboxId],
+	);
+
 	// ---- Labels ----------------------------------------------------------------
 
 	const createLabel = useCallback(
@@ -276,8 +297,8 @@ export function useMailActions(mailboxId: string) {
 	);
 
 	return useMemo(
-		() => ({ modify, modifyMessage, deleteForever, snooze, unsnooze, createLabel, updateLabel, deleteLabel }),
-		[modify, modifyMessage, deleteForever, snooze, unsnooze, createLabel, updateLabel, deleteLabel],
+		() => ({ modify, modifyMessage, deleteForever, snooze, unsnooze, createLabel, updateLabel, deleteLabel, blockSender, unblockSender }),
+		[modify, modifyMessage, deleteForever, snooze, unsnooze, createLabel, updateLabel, deleteLabel, blockSender, unblockSender],
 	);
 }
 

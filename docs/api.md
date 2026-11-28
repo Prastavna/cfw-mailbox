@@ -21,8 +21,10 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | POST | `/api/mailboxes/:id/messages/modify` `{changes: [{messageId, addLabelIds, removeLabelIds}]}` | mailbox member (per-message changes and undo) |
 | POST | `/api/mailboxes/:id/threads/delete` `{threadIds}` | mailbox member (Trash/Spam only, permanent) |
 | POST/PATCH/DELETE | `/api/mailboxes/:id/labels[/:labelId]` | mailbox member (user labels) |
-| GET/PATCH | `/api/mailboxes/:id/settings` `{signature, undoSendSeconds, vacation}` | mailbox member |
+| GET/PATCH | `/api/mailboxes/:id/settings` `{signature, undoSendSeconds, spamFilter, vacation}` | mailbox member |
 | GET | `/api/mailboxes/:id/usage` | mailbox member (message count and sizes) |
+| GET/POST | `/api/mailboxes/:id/blocked-senders` `{value}` | mailbox member (address or domain; value returned in the list) |
+| DELETE | `/api/mailboxes/:id/blocked-senders/:blockedId` | mailbox member |
 | GET | `/api/mailboxes/:id/export.mbox` | mailbox member (download everything) |
 | POST | `/api/mailboxes/:id/threads/snooze` `{threadIds, until}` | mailbox member (`until` in ms, in the future) |
 | POST | `/api/mailboxes/:id/threads/unsnooze` `{threadIds}` | mailbox member |

@@ -5,12 +5,14 @@ import {
 	MAX_SCHEDULE_MS,
 	SCHEDULE_MARGIN_MS,
 	SEND_LIMITS,
+	type BlockedSender,
 	type Contact,
 	type CreateDraftRequest,
 	type ImportContactsResult,
 	type OtherContact,
 	type SavedContact,
 	type SavedContactInput,
+	type SpamSignals,
 	DEFAULT_VACATION,
 	type FilterActions,
 	type MailFilter,
@@ -37,6 +39,7 @@ import type { MimeSource } from "../email/mime";
 import { buildEmail, describeSendError, normalizeMessageId, type OutgoingMessage, referencesHeader, transport } from "../email/outbound";
 import { htmlToText, isReplySubject, makeSnippet, normalizeSubject } from "../email/parse";
 import { adminEmails } from "../auth/access";
+import { isValidAddress, isValidDomain } from "../../shared/address";
 import { runMigrations } from "../lib/migrate";
 import { getRegistry } from "../registry/RegistryDO";
 import { fail, ok, type Result } from "../lib/result";
@@ -143,6 +146,7 @@ type MessageRow = {
 	html_body: string | null;
 	html_key: string | null;
 	auth_results: string | null;
+	spam_signals: string | null;
 	sent_at: number;
 	received_at: number;
 	label_ids: string | null;
@@ -211,7 +215,7 @@ const RESERVED_LABEL_NAMES = new Set(["inbox", "sent", "draft", "drafts", "spam"
 
 const MAX_BATCH = 500;
 
-const DEFAULT_SETTINGS: MailboxSettings = { signature: "", undoSendSeconds: 5, vacation: DEFAULT_VACATION };
+const DEFAULT_SETTINGS: MailboxSettings = { signature: "", undoSendSeconds: 5, spamFilter: true, vacation: DEFAULT_VACATION };
 /** Trash and Spam are emptied of messages that have been there this long. */
 export const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 /** A sender gets at most one vacation reply in this period, like Gmail. */
@@ -266,6 +270,27 @@ function filterDelta(a: FilterActions): { add: string[]; remove: string[] } {
 	return { add, remove };
 }
 
+/** Verdicts that mean the sender wasn't authenticated by that method. */
+const AUTH_FAIL = new Set(["fail", "softfail", "permerror", "temperror", "none"]);
+
+/**
+ * A conservative spam signal from the receiving server's Authentication-Results.
+ * A message is suspicious when DMARC failed, or when SPF failed and DKIM didn't
+ * authenticate it either (forwarding and mailing lists usually keep one of them).
+ */
+export function authenticationProblems(auth: AuthResults | null): { suspicious: boolean; reasons: string[] } {
+	if (!auth) return { suspicious: false, reasons: [] };
+	const spfFailed = !!auth.spf && AUTH_FAIL.has(auth.spf);
+	const dkimFailed = !auth.dkim || AUTH_FAIL.has(auth.dkim);
+	const dmarcFailed = auth.dmarc === "fail";
+	if (!dmarcFailed && !(spfFailed && dkimFailed)) return { suspicious: false, reasons: [] };
+	const reasons: string[] = [];
+	if (spfFailed) reasons.push(`SPF ${auth.spf}`);
+	if (dkimFailed) reasons.push(`DKIM ${auth.dkim ?? "none"}`);
+	if (dmarcFailed) reasons.push(`DMARC ${auth.dmarc}`);
+	return { suspicious: true, reasons };
+}
+
 /** Header-safe subject: no line breaks, within Email Service's limit. */
 function cleanSubject(subject: string): string {
 	return subject.replace(/[\r\n]+/g, " ").slice(0, SEND_LIMITS.subjectChars);
@@ -305,11 +330,24 @@ export class MailboxDO extends DurableObject<Env> {
 			const [found, ...strays] = this.findThreads(input);
 			const threadId = found ?? this.createThread(input);
 			this.insertMessage(threadId, input);
+			// Judge the sender before filters: blocked or unauthenticated mail goes to Spam.
+			const spam = this.spamSignalsFor(input);
+			if (spam.signals) {
+				this.sql.exec("UPDATE messages SET spam_signals = ? WHERE id = ?", JSON.stringify(spam.signals), input.id);
+			}
+			if (spam.fileAsSpam) {
+				this.sql.exec("DELETE FROM message_labels WHERE message_id = ? AND label_id = 'INBOX'", input.id);
+				this.sql.exec(
+					"INSERT OR IGNORE INTO message_labels (message_id, label_id, added_at) VALUES (?, 'SPAM', ?)",
+					input.id,
+					input.receivedAt,
+				);
+			}
 			// Replies that arrived before this message started threads of their own; join them up.
 			for (const stray of strays) this.mergeThread(stray, threadId);
 			// New mail in a snoozed conversation brings it back, like Gmail.
 			this.cancelSnoozes([threadId]);
-			if (input.labelIds.includes(SystemLabel.INBOX)) {
+			if (!spam.fileAsSpam && input.labelIds.includes(SystemLabel.INBOX)) {
 				this.applyFilters(input.id);
 				this.recordContacts([input.from], "received", input.receivedAt);
 				// A muted conversation stays out of the Inbox (and so out of notifications), like Gmail.
@@ -697,7 +735,7 @@ export class MailboxDO extends DurableObject<Env> {
 		const rows = this.sql
 			.exec<MessageRow & { has_raw: number }>(
 				`SELECT m.id, m.thread_id, m.message_id, m.from_address, m.from_name, m."to", m.cc, m.bcc, m.reply_to,
-					m.subject, m.snippet, m.text_body, m.html_body, m.html_key, m.auth_results, m.sent_at, m.received_at,
+					m.subject, m.snippet, m.text_body, m.html_body, m.html_key, m.auth_results, m.spam_signals, m.sent_at, m.received_at,
 					m.raw_key IS NOT NULL AS has_raw,
 					(SELECT group_concat(label_id) FROM message_labels WHERE message_id = m.id) AS label_ids
 				 FROM messages m WHERE m.thread_id = ?
@@ -743,6 +781,7 @@ export class MailboxDO extends DurableObject<Env> {
 							disposition: a.disposition,
 						})),
 					authResults: m.auth_results ? JSON.parse(m.auth_results) : null,
+					spamSignals: m.spam_signals ? (JSON.parse(m.spam_signals) as SpamSignals) : null,
 					hasRaw: !!m.has_raw,
 				};
 			}),
@@ -1608,6 +1647,83 @@ export class MailboxDO extends DurableObject<Env> {
 		const { ids: threadIds, keys } = this.ctx.storage.transactionSync(() => this.deleteMessages(ids.filter((id) => !this.inFlight.has(id))));
 		for (let i = 0; i < keys.length; i += 1000) await this.env.BUCKET.delete(keys.slice(i, i + 1000));
 		this.broadcast({ type: "threads.changed", threadIds });
+	}
+
+	/** Whether the setting for moving suspicious mail to Spam is on (default true). */
+	private spamFilterEnabled(): boolean {
+		const row = this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE key = 'spamFilter'").toArray()[0];
+		return row ? JSON.parse(row.value) !== false : true;
+	}
+
+	private isBlocked(address: string): boolean {
+		const value = address.toLowerCase();
+		const domain = value.split("@")[1] ?? "";
+		return (
+			this.sql
+				.exec(
+					"SELECT 1 FROM blocked_senders WHERE (kind = 'address' AND value = ?) OR (kind = 'domain' AND value = ?) LIMIT 1",
+					value,
+					domain,
+				)
+				.toArray().length > 0
+		);
+	}
+
+	/** What's wrong with a message's sender, and whether it should be filed as Spam. Call inside a transaction. */
+	private spamSignalsFor(input: IngestInput): { signals: SpamSignals | null; fileAsSpam: boolean } {
+		const blocked = this.isBlocked(input.from.address);
+		const auth = authenticationProblems(input.authResults);
+		if (!blocked && !auth.suspicious) return { signals: null, fileAsSpam: false };
+		const reasons = blocked ? ["You blocked this sender", ...auth.reasons] : auth.reasons;
+		return {
+			signals: { blocked, authentication: auth.suspicious, reasons },
+			fileAsSpam: blocked || (auth.suspicious && this.spamFilterEnabled()),
+		};
+	}
+
+	// ---- Blocked senders ------------------------------------------------------
+
+	async listBlockedSenders(): Promise<BlockedSender[]> {
+		return this.sql
+			.exec<{ id: string; kind: BlockedSender["kind"]; value: string; created_at: number }>(
+				"SELECT * FROM blocked_senders ORDER BY created_at",
+			)
+			.toArray()
+			.map((r) => ({ id: r.id, kind: r.kind, value: r.value, createdAt: r.created_at }));
+	}
+
+	/** Blocks one address (`person@example.com`) or a whole domain (`example.com` or `@example.com`). */
+	async blockSender(raw: string): Promise<Result<BlockedSender>> {
+		const value = raw.trim().toLowerCase().replace(/^@/, "");
+		const kind: BlockedSender["kind"] = value.includes("@") ? "address" : "domain";
+		if (kind === "address" ? !isValidAddress(value) : !isValidDomain(value)) {
+			return fail("invalid", kind === "address" ? "Enter a valid email address or domain" : "Enter a valid domain");
+		}
+		const existing = this.sql
+			.exec<{ id: string; kind: BlockedSender["kind"]; value: string; created_at: number }>(
+				"SELECT * FROM blocked_senders WHERE value = ?",
+				value,
+			)
+			.toArray()[0];
+		if (existing) return ok({ id: existing.id, kind: existing.kind, value: existing.value, createdAt: existing.created_at });
+		if (this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM blocked_senders").one().n >= 1000) {
+			return fail("invalid", "At most 1000 blocked senders");
+		}
+		const row = { id: crypto.randomUUID(), kind, value, created_at: Date.now() };
+		this.sql.exec(
+			"INSERT INTO blocked_senders (id, kind, value, created_at) VALUES (?, ?, ?, ?)",
+			row.id,
+			row.kind,
+			row.value,
+			row.created_at,
+		);
+		return ok({ id: row.id, kind: row.kind, value: row.value, createdAt: row.created_at });
+	}
+
+	async unblockSender(id: string): Promise<Result<null>> {
+		return this.sql.exec("DELETE FROM blocked_senders WHERE id = ?", id).rowsWritten
+			? ok(null)
+			: fail("not_found", "Blocked sender not found");
 	}
 
 	// ---- Contacts ----------------------------------------------------------------

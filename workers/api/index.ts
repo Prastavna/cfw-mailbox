@@ -120,6 +120,7 @@ const VacationBody = z
 	.refine((v) => v.startAt === null || v.endAt === null || v.startAt <= v.endAt, "The last day is before the first day");
 const SettingsBody = z.object({
 	signature: z.string().max(10_000).optional(),
+	spamFilter: z.boolean().optional(),
 	vacation: VacationBody.optional(),
 	undoSendSeconds: z
 		.number()
@@ -148,6 +149,7 @@ const ContactsQuery = z.object({
 	q: z.string().max(200).default(""),
 	limit: z.coerce.number().int().min(1).max(20).default(8),
 });
+const BlockSenderBody = z.object({ value: z.string().trim().min(1, "Enter an address or domain").max(320) });
 
 const SavedContactBody = z.object({
 	name: z.string().max(ADDRESS_BOOK_LIMITS.name).default(""),
@@ -440,6 +442,18 @@ mailbox.get("/contacts", async (c) => {
 	if (!q.success) throw new HttpError(400, q.error.issues.map((i) => i.message).join("; "));
 	const entry = await getRegistry(c.env).getMailbox(c.req.param("mailboxId")!);
 	return c.json<Contact[]>(await mailboxStub(c).listContacts(q.data.q, q.data.limit, entry ? [entry.address] : []));
+});
+
+// ---- Spam: suspicious senders -----------------------------------------------
+
+mailbox.get("/blocked-senders", async (c) => c.json(await mailboxStub(c).listBlockedSenders()));
+mailbox.post("/blocked-senders", async (c) => {
+	const { value } = await parseBody(c.req.raw, BlockSenderBody);
+	return c.json(unwrap(await mailboxStub(c).blockSender(value)), 201);
+});
+mailbox.delete("/blocked-senders/:blockedId", async (c) => {
+	unwrap(await mailboxStub(c).unblockSender(c.req.param("blockedId")));
+	return c.body(null, 204);
 });
 
 // ---- Address book ----------------------------------------------------------------

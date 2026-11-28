@@ -6,6 +6,7 @@ import {
 	type SavedContact,
 	type SavedContactInput,
 	type AttachmentInfo,
+	type BlockedSender,
 	type Contact,
 	type CreateDraftRequest,
 	DEFAULT_VACATION,
@@ -71,6 +72,7 @@ export interface StoredMessage {
 	labels: Set<string>;
 	attachments: StoredAttachment[];
 	authResults: MessageDetail["authResults"];
+	spamSignals?: MessageDetail["spamSignals"];
 	hasRaw: boolean;
 	sendAt: number | null;
 	sendError: string | null;
@@ -100,7 +102,8 @@ export class DemoMailbox {
 	filters: MailFilter[] = [];
 	contacts = new Map<string, { name: string; address: string; sent: number; received: number; last: number }>();
 	savedContacts: SavedContact[] = [];
-	settings: MailboxSettings = { signature: "", undoSendSeconds: 5, vacation: DEFAULT_VACATION };
+	settings: MailboxSettings = { signature: "", undoSendSeconds: 5, spamFilter: true, vacation: DEFAULT_VACATION };
+	blockedSenders: BlockedSender[] = [];
 	private listeners = new Set<(e: MailboxEvent) => void>();
 	private sendTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	/** Called after a message goes out, so the demo world can deliver or answer it. */
@@ -241,6 +244,7 @@ export class DemoMailbox {
 			labelIds: [...m.labels].sort(),
 			attachments: m.attachments.map(({ dataUrl: _, ...a }) => a),
 			authResults: m.authResults,
+			spamSignals: m.spamSignals ?? null,
 			hasRaw: m.hasRaw,
 		};
 	}
@@ -503,6 +507,33 @@ export class DemoMailbox {
 			c.last = Math.max(c.last, at);
 			this.contacts.set(p.address, c);
 		}
+	}
+
+	// ---- Spam -------------------------------------------------------------------------------------
+
+	isBlocked(address: string): boolean {
+		const value = address.toLowerCase();
+		const domain = value.split("@")[1] ?? "";
+		return this.blockedSenders.some((b) => b.value === value || (b.kind === "domain" && b.value === domain));
+	}
+
+	blockSender(value: string): BlockedSender {
+		const clean = value.trim().toLowerCase().replace(/^@/, "");
+		const kind: BlockedSender["kind"] = clean.includes("@") ? "address" : "domain";
+		if (!clean || (kind === "address" ? !isValidAddress(clean) : !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(clean))) {
+			throw new HttpError(400, "Enter a valid email address or domain");
+		}
+		const existing = this.blockedSenders.find((b) => b.value === clean);
+		if (existing) return existing;
+		const row: BlockedSender = { id: uid(), kind, value: clean, createdAt: Date.now() };
+		this.blockedSenders.push(row);
+		return row;
+	}
+
+	unblockSender(id: string) {
+		const before = this.blockedSenders.length;
+		this.blockedSenders = this.blockedSenders.filter((b) => b.id !== id);
+		if (this.blockedSenders.length === before) throw new HttpError(404, "Blocked sender not found");
 	}
 
 	listContacts(query: string, limit: number): Contact[] {
@@ -862,9 +893,15 @@ export class DemoMailbox {
 			sendError: null,
 		};
 		this.messages.set(m.id, m);
+		if (this.isBlocked(input.from.address)) {
+			m.labels.delete("INBOX");
+			m.labels.add("SPAM");
+			m.spamSignals = { blocked: true, authentication: false, reasons: ["You blocked this sender"] };
+		}
 		// A reply brings a snoozed or archived conversation back.
 		this.cancelSnoozes([threadId]);
-		for (const other of this.messagesOf(threadId)) if (!other.labels.has("DRAFT") && !other.labels.has("OUTBOX")) other.labels.add("INBOX");
+		for (const other of this.messagesOf(threadId))
+			if (!other.labels.has("DRAFT") && !other.labels.has("OUTBOX") && !other.labels.has("SPAM")) other.labels.add("INBOX");
 		this.recordContacts([input.from], "received", now);
 		for (const f of this.filters) {
 			if (!this.matches(m, parseSearch(f.query), new Date().getTimezoneOffset())) continue;

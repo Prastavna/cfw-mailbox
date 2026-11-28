@@ -100,6 +100,24 @@ export interface AuthResults {
 	dmarc: string | null;
 }
 
+/** Why the mailbox thinks a message may be spam. Shown as a warning above the body. */
+export interface SpamSignals {
+	/** The sender is on the mailbox's blocked list. */
+	blocked: boolean;
+	/** SPF, DKIM or DMARC did not authenticate the sender. */
+	authentication: boolean;
+	/** Human-readable details, e.g. "DMARC failed". */
+	reasons: string[];
+}
+
+/** A sender the mailbox has blocked (an address, or every address on a domain). */
+export interface BlockedSender {
+	id: string;
+	kind: "address" | "domain";
+	value: string;
+	createdAt: number;
+}
+
 export interface MessageDetail {
 	id: string;
 	threadId: string;
@@ -119,6 +137,8 @@ export interface MessageDetail {
 	labelIds: string[];
 	attachments: AttachmentInfo[];
 	authResults: AuthResults | null;
+	/** Why this message may be spam (blocked sender, failed authentication), or null. */
+	spamSignals: SpamSignals | null;
 	/** Whether "Show original" is available (sent mail has no stored raw copy). */
 	hasRaw: boolean;
 }
@@ -245,6 +265,8 @@ export interface MailboxSettings {
 	signature: string;
 	/** How long "Undo" is offered after Send, in seconds (0 sends at once). */
 	undoSendSeconds: number;
+	/** Move mail from senders that fail authentication to Spam on arrival. */
+	spamFilter: boolean;
 	vacation: VacationSettings;
 }
 
