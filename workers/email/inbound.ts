@@ -5,6 +5,7 @@ import { SystemLabel } from "../mailbox/schema";
 import { notifyNewMail } from "../push/notify";
 import { getRegistry } from "../registry/RegistryDO";
 import { htmlToText, parseMessage, type ParsedMessage } from "./parse";
+import { notifyReplyWebhook } from "./reply-webhook";
 import { splitSubaddress } from "./subaddress";
 
 export { INLINE_HTML_LIMIT, messageKeys };
@@ -44,8 +45,19 @@ export async function handleInbound(message: InboundMessage, env: Env, ctx?: Pic
 	});
 
 	const mailbox = getMailbox(env, mailboxEntry.id);
+	// A tagged reply also goes to the webhook. It may be a redelivery, so the receiver
+	// should deduplicate by Message-ID.
+	const handOff = async (fallbackId: string) => {
+		if (!recipient.tag) return;
+		const notified = notifyReplyWebhook(env, recipient.tag, parsed, fallbackId);
+		if (ctx) ctx.waitUntil(notified);
+		else await notified;
+	};
 	// Email Routing may redeliver; skip before uploading anything.
-	if (parsed.messageId && (await mailbox.hasMessage(parsed.messageId))) return;
+	if (parsed.messageId && (await mailbox.hasMessage(parsed.messageId))) {
+		await handOff(parsed.messageId);
+		return;
+	}
 
 	const id = crypto.randomUUID();
 	const keys = messageKeys(mailboxEntry.id, id);
@@ -85,12 +97,18 @@ export async function handleInbound(message: InboundMessage, env: Env, ctx?: Pic
 		};
 
 		const result = await mailbox.ingest(input);
-		if (result.status === "duplicate" || result.status === "full") {
+		if (result.status === "full") {
 			await env.BUCKET.delete(uploaded);
 			// A permanent refusal, so the sender gets a bounce instead of silent loss.
-			if (result.status === "full") message.setReject("Mailbox is full");
+			message.setReject("Mailbox is full");
 			return;
 		}
+		if (result.status === "duplicate") {
+			await env.BUCKET.delete(uploaded);
+			await handOff(id);
+			return;
+		}
+		await handOff(id);
 		// The message is stored now: a vacation reply that fails (even at the RPC level) must not
 		// reach the catch below, which would delete the stored message's files.
 		await mailbox
@@ -138,6 +156,7 @@ function unparseable(message: InboundMessage): ParsedMessage {
 		html: null,
 		attachments: [],
 		authResults: null,
+		autoSubmitted: null,
 		automated: true,
 	};
 }

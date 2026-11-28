@@ -8,6 +8,10 @@ interface CfwMailboxSecrets {
 	DEV_USER_EMAIL: string;
 	/** Encrypts users' AI provider keys at rest. Any long random string. */
 	ENCRYPTION_KEY: string;
+	/** Optional URL for plus-addressed replies. Unset: no webhook is sent. */
+	REPLY_WEBHOOK_URL: string;
+	/** Optional bearer token sent with each reply-webhook request. */
+	REPLY_WEBHOOK_SECRET: string;
 }
 interface Env extends CfwMailboxSecrets {}
 declare namespace Cloudflare {

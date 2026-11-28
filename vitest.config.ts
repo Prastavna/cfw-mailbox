@@ -15,6 +15,9 @@ export default defineConfig({
 					DEV_USER_EMAIL: TEST_ADMIN,
 					ADMIN_EMAILS: TEST_ADMIN,
 					ENCRYPTION_KEY: "test-encryption-key-0123456789",
+					// The reply webhook is optional; tests that tag an address replace webhookTransport.
+					REPLY_WEBHOOK_URL: "https://hooks.example.test/reply",
+					REPLY_WEBHOOK_SECRET: "test-webhook-secret",
 				},
 				// Tests make many requests as one user; test/limits.test.ts covers the 429 path.
 				ratelimits: {

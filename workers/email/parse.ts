@@ -29,6 +29,8 @@ export interface ParsedMessage {
 	html: string | null;
 	attachments: ParsedAttachment[];
 	authResults: AuthResults | null;
+	/** The Auto-Submitted header, if any; passed on in the reply-webhook payload. */
+	autoSubmitted: string | null;
 	/** Bulk, list or machine-sent mail (or a bounce/auto-reply) that must never get an automatic reply. */
 	automated: boolean;
 }
@@ -68,6 +70,7 @@ export async function parseMessage(raw: Uint8Array): Promise<ParsedMessage> {
 		html: email.html?.trim() ? email.html : null,
 		attachments: email.attachments.map(toAttachment),
 		authResults: parseAuthResults(header("authentication-results")),
+		autoSubmitted: header("auto-submitted"),
 		automated: isAutomated(header, from?.address ?? "", header("content-type")),
 	};
 }

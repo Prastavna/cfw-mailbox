@@ -18,3 +18,9 @@ ENCRYPTION_KEY=
 
 # Internal migration endpoint (see workers/api/import.ts). Not used in normal local development.
 IMPORT_TOKEN=local-development-only
+
+# Optional: POST plus-addressed replies (user+tag@domain) as JSON to this URL. Leave unset to
+# skip the webhook; tagged mail is still filed under the base mailbox.
+REPLY_WEBHOOK_URL=
+# Optional bearer token sent with each reply-webhook request.
+REPLY_WEBHOOK_SECRET=

@@ -20,6 +20,8 @@
 	//   ADMIN_EMAILS        comma-separated emails allowed to manage domains, mailboxes and members
 	//   ENCRYPTION_KEY      any long random string; encrypts users' AI provider keys
 	//   IMPORT_TOKEN        shared secret for the one-off agentic-inbox import endpoints
+	// Optional: REPLY_WEBHOOK_URL and REPLY_WEBHOOK_SECRET (see .dev.vars.example) forward
+	// plus-addressed replies to your own service.
 	"secrets": { "required": ["IMPORT_TOKEN"] },
 
 	// Per-location request budgets (approximate; see docs/deploying.md "Limits").

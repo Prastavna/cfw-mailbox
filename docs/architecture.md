@@ -14,6 +14,10 @@ curl -X POST "localhost:5173/cdn-cgi/handler/email?from=alice@sender.test&to=hel
   --data-binary $'From: alice@sender.test\r\nTo: hello@example.com\r\nSubject: Hi\r\n\r\nHello!\r\n'
 ```
 
+## Plus addressing and reply webhooks
+
+Mail to `user+tag@domain` is filed under `user@domain`. If `REPLY_WEBHOOK_URL` is set, the Worker also POSTs each tagged message as JSON (tag, message ID, sender, recipients, subject, text and base64 attachments) to that URL, with `Authorization: Bearer $REPLY_WEBHOOK_SECRET` when the secret is set. This lets another service match a reply to whatever sent it. The webhook is best-effort: it is tried twice, failures are logged and never bounce or drop the mail, and redeliveries are forwarded too so the receiver can deduplicate. Leave `REPLY_WEBHOOK_URL` unset to disable it.
+
 ## How sending works
 
 1. A draft is a message with the `DRAFT` label, saved as you type. A reply or forward joins the original's thread and records `In-Reply-To`/`References`; a forward also copies the original's attachments. The quoted text is kept out of the editor and appended as one block marked `gmail_quote`, so it folds away in Gmail and here.
