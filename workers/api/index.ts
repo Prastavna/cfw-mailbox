@@ -173,6 +173,7 @@ const MAX_UPLOAD_BYTES = SEND_LIMITS.messageBytes;
 /** Mail content is attacker-controlled: never let the browser sniff or run it on our origin. */
 const UNTRUSTED_CONTENT_HEADERS = {
 	"X-Content-Type-Options": "nosniff",
+	"X-Frame-Options": "SAMEORIGIN",
 	"Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'",
 	"Cache-Control": "private, max-age=3600",
 };

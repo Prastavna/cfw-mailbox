@@ -779,7 +779,13 @@ export class DemoMailbox {
 		m.sendError = null;
 		this.changed([m.threadId]);
 		if (at === undefined && delay === 0) return this.deliver(id);
-		this.sendTimers.set(id, setTimeout(() => this.deliver(id), delay));
+		// setTimeout's delay is a signed 32-bit int: re-arm for dates more than ~24 days out.
+		const arm = () => {
+			const wait = (m.sendAt ?? 0) - Date.now();
+			if (wait <= 0) this.deliver(id);
+			else this.sendTimers.set(id, setTimeout(arm, Math.min(wait, 2_000_000_000)));
+		};
+		arm();
 		return { status: at === undefined ? "queued" : "scheduled", draftId: id, threadId: m.threadId, sendAt: m.sendAt };
 	}
 

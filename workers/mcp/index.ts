@@ -66,6 +66,31 @@ const addresses = (list: string[]): EmailAddress[] =>
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
+/** Folder names as people say them, mapped to the label IDs the mailbox uses. */
+const FOLDER_IDS: Record<string, string> = {
+	inbox: "INBOX",
+	sent: "SENT",
+	draft: "DRAFT",
+	drafts: "DRAFT",
+	spam: "SPAM",
+	trash: "TRASH",
+	bin: "TRASH",
+	starred: "STARRED",
+	important: "IMPORTANT",
+	all: "ALL",
+	snoozed: "SNOOZED",
+	outbox: "OUTBOX",
+	scheduled: "OUTBOX",
+	muted: "MUTED",
+};
+
+async function labelIdFor(stub: ReturnType<typeof getMailbox>, label: string): Promise<string> {
+	const known = FOLDER_IDS[label.trim().toLowerCase()];
+	if (known) return known;
+	const labels = await stub.listLabels();
+	return labels.find((l) => l.id === label || l.name.toLowerCase() === label.trim().toLowerCase())?.id ?? label;
+}
+
 const people = (list: EmailAddress[]) => list.map((a) => (a.name ? `${a.name} <${a.address}>` : a.address));
 
 function threadSummary(t: ThreadSummary) {
@@ -131,10 +156,10 @@ function buildServer(env: Env, identity: Identity): McpServer {
 	server.registerTool(
 		"list_threads",
 		{
-			description: "List conversations in a folder, newest first. Use search_threads for anything more specific.",
+			description: "List conversations in a folder or label, newest first. Use search_threads for anything more specific.",
 			inputSchema: z.object({
 				mailboxId: mailboxArg,
-				label: z.string().default("INBOX").describe("INBOX, SENT, DRAFT, SPAM, TRASH, ALL, a label ID, or a user label name is not accepted here"),
+				label: z.string().default("INBOX").describe("INBOX, SENT, DRAFT, SPAM, TRASH, ALL, or a label name"),
 				limit: z.number().int().min(1).max(50).default(20),
 				cursor: z.string().optional().describe("nextCursor from the previous page"),
 			}),
@@ -142,7 +167,7 @@ function buildServer(env: Env, identity: Identity): McpServer {
 		async ({ mailboxId, label, limit, cursor }) =>
 			run(async () => {
 				const { stub } = await access(env, identity, mailboxId, false);
-				const page = await stub.listThreads({ labelId: label, limit, cursor });
+				const page = await stub.listThreads({ labelId: await labelIdFor(stub, label), limit, cursor });
 				return { threads: page.threads.map(threadSummary), nextCursor: page.nextCursor };
 			}),
 	);
@@ -279,7 +304,7 @@ function buildServer(env: Env, identity: Identity): McpServer {
 			inputSchema: z.object({
 				mailboxId: mailboxArg,
 				draftId: z.string().min(1),
-				at: z.string().datetime().optional().describe("ISO 8601 time to schedule the send"),
+				at: z.string().datetime({ offset: true }).optional().describe("ISO 8601 time to schedule the send"),
 			}),
 		},
 		async ({ mailboxId, draftId, at }) =>
@@ -303,7 +328,7 @@ function buildServer(env: Env, identity: Identity): McpServer {
 				text: z.string().max(300_000).optional(),
 				html: z.string().max(300_000).optional(),
 				replyToMessageId: z.string().optional(),
-				at: z.string().datetime().optional(),
+				at: z.string().datetime({ offset: true }).optional(),
 			}),
 		},
 		async ({ mailboxId, to, cc, bcc, subject, text: bodyText, html, replyToMessageId, at }) =>

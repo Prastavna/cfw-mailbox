@@ -271,17 +271,18 @@ function filterDelta(a: FilterActions): { add: string[]; remove: string[] } {
 }
 
 /** Verdicts that mean the sender wasn't authenticated by that method. */
-const AUTH_FAIL = new Set(["fail", "softfail", "permerror", "temperror", "none"]);
+const AUTH_FAIL = new Set(["fail", "softfail", "permerror", "temperror"]);
 
 /**
  * A conservative spam signal from the receiving server's Authentication-Results.
  * A message is suspicious when DMARC failed, or when SPF failed and DKIM didn't
  * authenticate it either (forwarding and mailing lists usually keep one of them).
+ * A missing record ("none") isn't treated as a failure by itself.
  */
 export function authenticationProblems(auth: AuthResults | null): { suspicious: boolean; reasons: string[] } {
 	if (!auth) return { suspicious: false, reasons: [] };
 	const spfFailed = !!auth.spf && AUTH_FAIL.has(auth.spf);
-	const dkimFailed = !auth.dkim || AUTH_FAIL.has(auth.dkim);
+	const dkimFailed = !auth.dkim || auth.dkim === "none" || AUTH_FAIL.has(auth.dkim);
 	const dmarcFailed = auth.dmarc === "fail";
 	if (!dmarcFailed && !(spfFailed && dkimFailed)) return { suspicious: false, reasons: [] };
 	const reasons: string[] = [];
