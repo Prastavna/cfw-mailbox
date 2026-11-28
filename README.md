@@ -11,6 +11,10 @@ Self-hosted, Gmail-style webmail that runs entirely on your own Cloudflare accou
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Prastavna/cfw-mailbox)
 
+<p align="center">
+  <img src="docs/images/mailbox-showcase.png" alt="cfw-mailbox on desktop and mobile" width="900">
+</p>
+
 ## Features
 
 - Threaded mail with archive, delete, spam, read/unread, stars and labels, all undoable
