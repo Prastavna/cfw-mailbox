@@ -173,7 +173,6 @@ const MAX_UPLOAD_BYTES = SEND_LIMITS.messageBytes;
 /** Mail content is attacker-controlled: never let the browser sniff or run it on our origin. */
 const UNTRUSTED_CONTENT_HEADERS = {
 	"X-Content-Type-Options": "nosniff",
-	"X-Frame-Options": "SAMEORIGIN",
 	"Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'",
 	"Cache-Control": "private, max-age=3600",
 };
@@ -387,6 +386,8 @@ mailbox.get("/messages/:messageId/attachments/:attachmentId", async (c) => {
 	const inline = inlineImage || preview !== null;
 	return new Response(object.body, {
 		headers: {
+			// The attachment preview loads PDFs in a same-origin iframe.
+			"X-Frame-Options": "SAMEORIGIN",
 			"Content-Type": inline ? (preview ?? meta.mimeType) : "application/octet-stream",
 			"Content-Length": String(object.size),
 			"Content-Disposition": contentDisposition(inline ? "inline" : "attachment", meta.filename),

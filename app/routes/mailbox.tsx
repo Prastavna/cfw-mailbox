@@ -123,6 +123,11 @@ function MailboxFrame({ me, mailbox }: { me: Me; mailbox: MailboxAccess }) {
 				/>
 				<OfflineBanner onOpenSettings={() => openSettings("device")} />
 				<VacationBanner mailboxId={mailbox.id} onOpenSettings={() => openSettings("vacation")} />
+				{readOnly && (
+					<p className="border-b bg-amber-50 px-4 py-1.5 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+						You have read-only access to this mailbox. You can read and search, but not send or change anything.
+					</p>
+				)}
 				<div className="flex min-h-0 flex-1">
 					<aside className={cn("hidden shrink-0 overflow-y-auto md:block", collapsed ? "w-[72px]" : "w-64")}>
 						<Sidebar mailboxId={mailbox.id} labels={labels} collapsed={collapsed} actions={actions} readOnly={readOnly} onCompose={readOnly ? undefined : () => composer.compose()} />

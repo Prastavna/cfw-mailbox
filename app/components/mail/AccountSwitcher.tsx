@@ -57,7 +57,10 @@ export function AccountSwitcher({ me, current }: { me: Me; current: MailboxAcces
 									<MailboxAvatar mailbox={m} size="sm" />
 									<span className="flex min-w-0 flex-1 flex-col">
 										<span className="truncate font-medium">{m.displayName}</span>
-										<span className="text-muted-foreground truncate text-xs">{m.address}</span>
+										<span className="text-muted-foreground truncate text-xs">
+											{m.address}
+											{m.role === "viewer" ? " · read-only" : ""}
+										</span>
 									</span>
 									{m.id === current.id && <Check className="size-4" aria-label="Current mailbox" />}
 								</DropdownMenuItem>
