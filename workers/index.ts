@@ -1,4 +1,5 @@
 import { api } from "./api";
+import { importApi } from "./api/import";
 import { handleInbound } from "./email/inbound";
 import { withSecurityHeaders } from "./lib/security-headers";
 
@@ -16,7 +17,11 @@ export function createWorker(fallback: Fallback) {
 		async fetch(request, env, ctx) {
 			const { pathname } = new URL(request.url);
 			const response =
-				pathname === "/api" || pathname.startsWith("/api/") ? await api.fetch(request, env, ctx) : await fallback(request, env, ctx);
+				pathname === "/api" || pathname.startsWith("/api/")
+					? await api.fetch(request, env, ctx)
+					: pathname === "/internal/import" || pathname.startsWith("/internal/import/")
+						? await importApi.fetch(request, env, ctx)
+						: await fallback(request, env, ctx);
 			return withSecurityHeaders(request, response);
 		},
 		async email(message, env, ctx) {

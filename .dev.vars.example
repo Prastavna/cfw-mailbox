@@ -15,3 +15,6 @@ ADMIN_EMAILS=
 # string, e.g. the output of `openssl rand -base64 32`. Changing it makes saved keys unreadable
 # (users are asked to enter them again).
 ENCRYPTION_KEY=
+
+# Internal migration endpoint (see workers/api/import.ts). Not used in normal local development.
+IMPORT_TOKEN=local-development-only

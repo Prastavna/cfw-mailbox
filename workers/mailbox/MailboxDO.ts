@@ -76,6 +76,11 @@ export type IngestResult =
 	| { status: "duplicate"; threadId: string }
 	| { status: "full" };
 
+/** A message copied from another mail server, keeping its conversation and labels. */
+export interface ImportInput extends IngestInput {
+	threadId?: string | null;
+}
+
 /**
  * A SQLite-backed Durable Object holds at most 10 GB. New mail is refused a little before
  * that, so there's room left to read, delete and move what's there. Mutable for tests.
@@ -320,6 +325,45 @@ export class MailboxDO extends DurableObject<Env> {
 			await this.scheduleAlarm();
 		}
 		return result;
+	}
+
+	/**
+	 * Stores a message copied from another server. Unlike `ingest`, it keeps the source
+	 * message ID and conversation, uses the labels the caller supplies, and never runs
+	 * filters, notifications or vacation replies. Re-importing the same message is a no-op.
+	 */
+	async importMessage(input: ImportInput): Promise<IngestResult> {
+		if (this.ctx.storage.sql.databaseSize >= STORAGE_LIMITS.databaseBytes) return { status: "full" };
+		const result = this.ctx.storage.transactionSync((): IngestResult => {
+			const existing = this.sql
+				.exec<{ thread_id: string }>("SELECT thread_id FROM messages WHERE id = ? LIMIT 1", input.id)
+				.toArray()[0];
+			if (existing) return { status: "duplicate", threadId: existing.thread_id };
+
+			const [found, ...strays] = this.findThreads(input);
+			const threadId = input.threadId ? this.ensureThread(input.threadId, input.subject) : (found ?? this.createThread(input));
+			if (found && found !== threadId) this.mergeThread(found, threadId);
+			this.insertMessage(threadId, input);
+			for (const stray of strays) this.mergeThread(stray, threadId);
+			this.recomputeThread(threadId);
+			return { status: "stored", threadId };
+		});
+		if (result.status === "stored") this.broadcast({ type: "threads.changed", threadIds: [result.threadId] });
+		return result;
+	}
+
+	private ensureThread(id: string, subject: string): string {
+		const exists = this.sql.exec("SELECT 1 FROM threads WHERE id = ? LIMIT 1", id).toArray().length > 0;
+		if (!exists) {
+			this.sql.exec(
+				`INSERT INTO threads (id, subject, normalized_subject, snippet, participants, message_count, has_attachments, last_message_at)
+				 VALUES (?, ?, ?, '', '[]', 0, 0, 0)`,
+				id,
+				subject,
+				normalizeSubject(subject),
+			);
+		}
+		return id;
 	}
 
 	/**

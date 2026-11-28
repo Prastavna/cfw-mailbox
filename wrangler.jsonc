@@ -19,6 +19,8 @@
 	//   ACCESS_AUD          the Application Audience (AUD) tag of the Access application
 	//   ADMIN_EMAILS        comma-separated emails allowed to manage domains, mailboxes and members
 	//   ENCRYPTION_KEY      any long random string; encrypts users' AI provider keys
+	//   IMPORT_TOKEN        shared secret for the one-off agentic-inbox import endpoints
+	"secrets": { "required": ["IMPORT_TOKEN"] },
 
 	// Per-location request budgets (approximate; see docs/deploying.md "Limits").
 	"ratelimits": [
