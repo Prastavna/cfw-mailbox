@@ -45,6 +45,7 @@ test("reply in a conversation, then the recipient is suggested", async ({ page, 
 	await expect(reply).toBeVisible();
 	await page.keyboard.type("Friday works.");
 	await reply.getByRole("button", { name: "Send", exact: true }).click();
+	await expect(reply).toBeHidden({ timeout: 20_000 });
 	await expect(page.getByText("Friday works.")).toBeVisible({ timeout: 20_000 });
 	await expect(page.getByRole("heading", { name: "Dinner?" })).toBeVisible();
 

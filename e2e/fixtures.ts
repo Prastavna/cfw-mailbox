@@ -16,6 +16,8 @@ export interface Mail {
 	messageId?: string;
 	inReplyTo?: string;
 	date?: Date;
+	/** Raw header lines, e.g. Authentication-Results from the receiving server. */
+	extraHeaders?: string[];
 	attachments?: { filename: string; mimeType: string; content: Buffer; contentId?: string }[];
 }
 
@@ -32,6 +34,7 @@ export function rawMessage(to: string, mail: Mail): string {
 		`Date: ${(mail.date ?? new Date()).toUTCString()}`,
 		`Message-ID: <${id}>`,
 		...(mail.inReplyTo ? [`In-Reply-To: <${mail.inReplyTo}>`, `References: <${mail.inReplyTo}>`] : []),
+		...(mail.extraHeaders ?? []),
 		"MIME-Version: 1.0",
 	];
 	const part = (type: string, body: string) => `Content-Type: ${type}; charset=utf-8${CRLF}Content-Transfer-Encoding: 8bit${CRLF}${CRLF}${body}`;
