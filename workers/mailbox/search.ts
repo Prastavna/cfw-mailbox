@@ -37,6 +37,7 @@ const FOLDERS: Record<string, string> = {
 	anywhere: "ANYWHERE",
 	outbox: "OUTBOX",
 	scheduled: "OUTBOX",
+	muted: "MUTED",
 };
 
 const STATE_LABELS: Record<string, [label: string, present: boolean]> = {
@@ -47,6 +48,7 @@ const STATE_LABELS: Record<string, [label: string, present: boolean]> = {
 	important: ["IMPORTANT", true],
 	draft: ["DRAFT", true],
 	sent: ["SENT", true],
+	muted: ["MUTED", true],
 };
 
 const FTS_COLUMNS: Partial<Record<string, string>> = {

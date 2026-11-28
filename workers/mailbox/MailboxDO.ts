@@ -207,7 +207,7 @@ function hiddenLabelsFor(labelId: string): string[] {
 const LATEST_MESSAGE_ONLY = new Set<string>([SystemLabel.STARRED, SystemLabel.UNREAD]);
 
 /** Names user labels can't take, so they don't look like system folders. */
-const RESERVED_LABEL_NAMES = new Set(["inbox", "sent", "draft", "drafts", "spam", "trash", "starred", "important", "unread", "all mail", "all"]);
+const RESERVED_LABEL_NAMES = new Set(["inbox", "sent", "draft", "drafts", "spam", "trash", "starred", "important", "unread", "all mail", "all", "muted"]);
 
 const MAX_BATCH = 500;
 
@@ -312,6 +312,10 @@ export class MailboxDO extends DurableObject<Env> {
 			if (input.labelIds.includes(SystemLabel.INBOX)) {
 				this.applyFilters(input.id);
 				this.recordContacts([input.from], "received", input.receivedAt);
+				// A muted conversation stays out of the Inbox (and so out of notifications), like Gmail.
+				if (this.isMuted(threadId)) {
+					this.sql.exec("DELETE FROM message_labels WHERE message_id = ? AND label_id = 'INBOX'", input.id);
+				}
 			}
 			this.recomputeThread(threadId);
 			const row = this.sql
@@ -492,6 +496,19 @@ export class MailboxDO extends DurableObject<Env> {
 				a.r2Key,
 			);
 		}
+	}
+
+	/** Whether any message in a conversation carries the MUTED label. */
+	private isMuted(threadId: string): boolean {
+		return (
+			this.sql
+				.exec(
+					`SELECT 1 FROM message_labels ml JOIN messages m ON m.id = ml.message_id
+					 WHERE m.thread_id = ? AND ml.label_id = 'MUTED' LIMIT 1`,
+					threadId,
+				)
+				.toArray().length > 0
+		);
 	}
 
 	/**
@@ -1766,7 +1783,7 @@ export class MailboxDO extends DurableObject<Env> {
 				.exec<{ label_id: string }>("SELECT label_id FROM message_labels WHERE message_id = ?", input.messageId)
 				.toArray()
 				.map((r) => r.label_id);
-			if (labels.includes(SystemLabel.SPAM) || labels.includes(SystemLabel.TRASH)) return "skipped";
+			if (labels.includes(SystemLabel.SPAM) || labels.includes(SystemLabel.TRASH) || labels.includes(SystemLabel.MUTED)) return "skipped";
 			if (vacation.contactsOnly) {
 				const known = this.sql.exec<{ n: number }>("SELECT sent_count AS n FROM contacts WHERE address = ?", sender).toArray()[0];
 				if (!known?.n && !addressBook.isSaved(this.sql, sender)) return "skipped";

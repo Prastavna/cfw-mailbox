@@ -174,6 +174,12 @@ export function ThreadList({ mailboxId, mailboxAddress, folderSegment, labelId, 
 			"!": () => labelId !== "SPAM" && act(Actions.spam, "marked as spam"),
 			I: () => act(Actions.markRead, ""),
 			U: () => act(Actions.markUnread, ""),
+			m: () => {
+				const targets = keyTargets();
+				if (!targets.length) return;
+				if (targets.every((t) => t.labelIds.includes("MUTED"))) act(Actions.unmute, "unmuted");
+				else act(Actions.mute, "muted");
+			},
 			b: () => {
 				if (inTrashOrSpam) return;
 				if (selected.size) setBarSnoozeOpen(true);
@@ -376,6 +382,7 @@ function ThreadRow({ thread, href, me, chips, selected, onSelect, labelId, actio
 			{hasDraft && <span className={cn("font-normal text-destructive", !draftOnly && "ml-1")}>{draftOnly ? "Draft" : ", Draft"}</span>}
 			{scheduled !== null && <span className={cn("font-normal text-muted-foreground", !draftOnly && "ml-1")}>{draftOnly ? "Scheduled" : ", Scheduled"}</span>}
 			{sending && scheduled === null && <span className="ml-1 font-normal text-muted-foreground">Sending…</span>}
+			{thread.labelIds.includes("MUTED") && <span className="ml-1 text-xs font-normal text-muted-foreground">Muted</span>}
 		</>
 	);
 	const snoozed = thread.snoozedUntil !== null;

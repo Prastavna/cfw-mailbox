@@ -7,6 +7,7 @@ import {
 	Forward,
 	Paperclip,
 	Pencil,
+	Printer,
 	Reply,
 	ReplyAll,
 	Star,
@@ -34,6 +35,7 @@ import type { ThreadPage } from "../../../shared/api";
 import { queryKeys, rawMessageUrl, useThread } from "~/lib/api";
 import { listCursor, useShortcuts } from "~/lib/shortcuts";
 import { replyRecipients } from "~/lib/compose";
+import { printThread } from "~/lib/print";
 import { type Composer, draftsApi } from "~/lib/compose-store";
 import { visibleLabelChips } from "~/lib/folders";
 import {
@@ -118,6 +120,13 @@ export function ThreadView({ mailboxId, mailboxAddress, threadId, backHref, curr
 			s: () => data && void actions.modify([threadId], data.thread.labelIds.includes("STARRED") ? Actions.unstar : Actions.star),
 			U: () => void actions.modify([threadId], Actions.markUnread).then(back),
 			I: () => void actions.modify([threadId], Actions.markRead),
+			m: () =>
+				data &&
+				void actions.modify(
+					[threadId],
+					data.thread.labelIds.includes("MUTED") ? Actions.unmute : Actions.mute,
+					data.thread.labelIds.includes("MUTED") ? { message: "Conversation unmuted." } : { message: "Conversation muted." },
+				),
 			b: () => !inTrashOrSpam && setSnoozeOpen(true),
 		},
 		1,
@@ -160,6 +169,18 @@ export function ThreadView({ mailboxId, mailboxAddress, threadId, backHref, curr
 						<ArrowLeft className="size-4" />
 					</Link>
 				</Button>
+				{data && (
+					<Button
+						variant="ghost"
+						size="icon"
+						className="rounded-full"
+						aria-label="Print"
+						title="Print conversation"
+						onClick={() => printThread(data.thread, messages, mailboxId)}
+					>
+						<Printer className="size-4" />
+					</Button>
+				)}
 				{data && (
 					<ActionBar
 						targets={[data.thread]}

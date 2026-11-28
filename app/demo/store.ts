@@ -83,9 +83,9 @@ interface StoredThread {
 	snoozedUntil: number | null;
 }
 
-const SYSTEM_LABELS = ["INBOX", "SENT", "DRAFT", "SPAM", "TRASH", "STARRED", "IMPORTANT", "UNREAD", "OUTBOX", "SNOOZED"];
+const SYSTEM_LABELS = ["INBOX", "SENT", "DRAFT", "SPAM", "TRASH", "STARRED", "IMPORTANT", "UNREAD", "OUTBOX", "SNOOZED", "MUTED"];
 const LATEST_MESSAGE_ONLY = new Set(["STARRED", "UNREAD"]);
-const RESERVED_LABEL_NAMES = new Set(["inbox", "sent", "draft", "drafts", "spam", "trash", "starred", "important", "unread", "all mail", "all"]);
+const RESERVED_LABEL_NAMES = new Set(["inbox", "sent", "draft", "drafts", "spam", "trash", "starred", "important", "unread", "all mail", "all", "muted"]);
 const DAY_MS = 86_400_000;
 
 const hiddenLabelsFor = (labelId: string): string[] =>
@@ -267,7 +267,7 @@ export class DemoMailbox {
 		const folders: Record<string, string> = {
 			inbox: "INBOX", sent: "SENT", draft: "DRAFT", drafts: "DRAFT", spam: "SPAM", trash: "TRASH", bin: "TRASH",
 			starred: "STARRED", important: "IMPORTANT", all: "ALL", anywhere: "ANYWHERE", outbox: "OUTBOX", scheduled: "OUTBOX",
-			snoozed: "SNOOZED",
+			snoozed: "SNOOZED", muted: "MUTED",
 		};
 		return folders[value] ?? this.userLabelId(value);
 	}
@@ -346,6 +346,7 @@ export class DemoMailbox {
 				const states: Record<string, [string, boolean]> = {
 					unread: ["UNREAD", true], read: ["UNREAD", false], starred: ["STARRED", true], unstarred: ["STARRED", false],
 					important: ["IMPORTANT", true], draft: ["DRAFT", true], sent: ["SENT", true], snoozed: ["SNOOZED", true],
+					muted: ["MUTED", true],
 				};
 				const s = states[t.value];
 				return s ? m.labels.has(s[0]) === s[1] : false;
@@ -871,6 +872,8 @@ export class DemoMailbox {
 			for (const l of add) m.labels.add(l);
 			for (const l of remove) m.labels.delete(l);
 		}
+		// A muted conversation stays out of the Inbox.
+		if (this.threadLabels(threadId).has("MUTED")) for (const other of this.messagesOf(threadId)) other.labels.delete("INBOX");
 		this.changed([threadId]);
 		return m;
 	}

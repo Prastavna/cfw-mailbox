@@ -25,6 +25,8 @@ export const SystemLabel = {
 	OUTBOX: "OUTBOX",
 	/** Out of the inbox until its snooze time. */
 	SNOOZED: "SNOOZED",
+	/** New mail in the conversation skips the Inbox and notifications. */
+	MUTED: "MUTED",
 } as const;
 export type SystemLabelId = (typeof SystemLabel)[keyof typeof SystemLabel];
 
@@ -308,6 +310,13 @@ export const MAILBOX_MIGRATIONS: readonly Migration[] = [
 				position INTEGER NOT NULL
 			) WITHOUT ROWID;
 			CREATE INDEX idx_address_book_emails_contact ON address_book_emails(contact_id, position);
+		`,
+	},
+	{
+		version: 8,
+		name: "mute",
+		sql: `
+			INSERT OR IGNORE INTO labels (id, name, type, color, created_at) VALUES ('MUTED', 'MUTED', 'system', NULL, 0);
 		`,
 	},
 ];

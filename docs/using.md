@@ -12,9 +12,9 @@ Each mailbox keeps an SQLite FTS5 index (subject, sender, recipients, body text,
 |---|---|
 | words, `"phrase"`, `-word`, `OR` | `budget "launch plan" -draft`, `invoice OR receipt` |
 | `from:` `to:` `cc:` `bcc:` `subject:` `filename:` | `from:alice@acme.com`, `subject:"Q4 plan"`, `filename:pdf` |
-| `in:` | `inbox` `sent` `drafts` `starred` `important` `spam` `trash` `anywhere`, or a label name |
+| `in:` | `inbox` `sent` `drafts` `scheduled` `starred` `important` `muted` `spam` `trash` `anywhere`, or a label name |
 | `label:` | `label:receipts`, `label:"travel plans"` (or `travel-plans`) |
-| `is:` | `unread` `read` `starred` `important` |
+| `is:` | `unread` `read` `starred` `important` `muted` |
 | `has:` | `attachment`, `userlabels`, `nouserlabels` |
 | `after:` `before:` | `after:2026/10/01 before:2026-11-01` (your local dates) |
 | `newer_than:` `older_than:` | `newer_than:7d`, `older_than:1y` (`d` `w` `m` `y`) |
@@ -28,9 +28,12 @@ Compose like Gmail: rich text, attachments, a signature, and drafts that save th
 
 Attachments open in a preview first: images, PDFs and plain text (HTML, SVG and anything scriptable is never rendered, only downloaded). **Download all** puts every attachment of a message in one ZIP.
 
+The printer button in a conversation's toolbar prints the whole thread: headers, sanitised bodies and the attachment names.
+
 ## Organising
 
 - **Snooze** hides a conversation from the Inbox until a time you pick (presets or any date and time) and shows it under **Snoozed**. When the time comes, the mailbox's Durable Object alarm puts it back at the top of the Inbox, unread. A new message in the conversation, or moving it to the Inbox, Trash or Spam, ends the snooze early.
+- **Mute** a conversation (`m`, or More → Mute): new messages in it skip the Inbox and notifications, and stay archived. Unmute to let later replies through; mail that arrived while muted stays out of the Inbox, as in Gmail.
 - **Filters** are searches (same syntax as the search box) run on each message as it arrives: skip the Inbox, mark as read, star, mark as important, apply a label or delete. **Create filter** in the search options panel starts one from your search, and a new filter can also be applied to the conversations already there.
 - **Vacation responder** (Settings → Vacation) replies to incoming mail between optional first and last days, at most once per sender every 4 days, optionally only to people you've written to. It never answers mailing lists, bulk mail, bounces, no-reply senders or other auto-replies, and its replies carry `Auto-Submitted: auto-replied`. A banner shows while it's on, with **End now**.
 - **Contacts** (in the sidebar) is the mailbox's address book, shared by everyone who can open the mailbox. Save people with a name, several email addresses, a phone number, a company and notes. You can save a sender from a message's **More** menu, or from **Other contacts**, which lists everyone you've written to or heard from who isn't saved yet. Import and export use vCard (`.vcf`) files, so contacts move to and from Google Contacts, Apple Contacts and Outlook. On import, a card that shares an address with a saved contact fills in that contact's blanks instead of making a duplicate. When you write, the To/Cc/Bcc boxes suggest saved contacts first, under their saved names, then the people you write to most. A vacation responder limited to contacts answers saved contacts as well as people you've written to.
@@ -58,7 +61,7 @@ On by default (turn them off in the `?` dialog; the choice is saved in the brows
 | `j` / `k` | Older / newer conversation (moves the cursor in a list, opens the next one in a conversation) |
 | `o` or `Enter`, `u` | Open conversation, back to the list |
 | `x` | Select conversation |
-| `s`, `e`, `#`, `!`, `b` | Star, archive, delete, report spam, snooze |
+| `s`, `e`, `#`, `!`, `b`, `m` | Star, archive, delete, report spam, snooze, mute |
 | `Shift`+`i`, `Shift`+`u` | Mark as read, mark as unread |
 | `r`, `a`, `f` | Reply, reply all, forward |
 

@@ -37,6 +37,8 @@ export const Actions = {
 	unstar: { remove: ["STARRED"] },
 	important: { add: ["IMPORTANT"] },
 	notImportant: { remove: ["IMPORTANT"] },
+	mute: { add: ["MUTED"], remove: ["INBOX"] },
+	unmute: { remove: ["MUTED"] },
 } satisfies Record<string, LabelDelta>;
 
 const HIDDEN: Record<string, string[]> = { TRASH: [], SPAM: ["TRASH"] };

@@ -86,6 +86,28 @@ describe("snooze", () => {
 	});
 });
 
+describe("mute", () => {
+	it("keeps new mail in the conversation out of the Inbox until unmuted", async () => {
+		const { api, deliver, subjects, thread, list } = await setup();
+		await deliver({ subject: "Chat", messageId: "mu1@x.test" });
+		const chat = await thread("Chat");
+		const res = await send(`${api}/threads/modify`, { threadIds: [chat.id], addLabelIds: ["MUTED"], removeLabelIds: ["INBOX"] });
+		expect(res.status).toBe(200);
+		expect(await subjects("INBOX")).toEqual([]);
+		expect((await list("ALL"))[0]!.labelIds).toContain("MUTED");
+
+		// A reply to a muted conversation doesn't come back to the Inbox.
+		await deliver({ subject: "Re: Chat", messageId: "mu2@x.test", inReplyTo: "mu1@x.test" });
+		expect(await subjects("INBOX")).toEqual([]);
+		expect((await list("ALL")).find((t) => t.subject === "Chat")!.messageCount).toBe(2);
+
+		// Unmuting lets future mail in; the muted messages stay archived, like Gmail.
+		await send(`${api}/threads/modify`, { threadIds: [chat.id], addLabelIds: [], removeLabelIds: ["MUTED"] });
+		await deliver({ subject: "Re: Chat", messageId: "mu3@x.test", inReplyTo: "mu2@x.test" });
+		expect(await subjects("INBOX")).toEqual(["Chat"]);
+	});
+});
+
 describe("emptying Trash and Spam", () => {
 	it("deletes messages 30 days after they were binned, with their files", async () => {
 		const { api, stub, deliver, subjects, thread, sql } = await setup();

@@ -79,6 +79,7 @@ export function ActionBar({ targets, currentLabelId, labels, actions, onDone, sn
 	const anyUnread = targets.some((t) => t.unread);
 	const allStarred = targets.every((t) => t.labelIds.includes("STARRED"));
 	const allImportant = targets.every((t) => t.labelIds.includes("IMPORTANT"));
+	const allMuted = targets.every((t) => t.labelIds.includes("MUTED"));
 	const anySnoozed = targets.some((t) => t.labelIds.includes("SNOOZED"));
 
 	const run = async (delta: LabelDelta, message: string, effect: Effect) => {
@@ -260,6 +261,20 @@ export function ActionBar({ targets, currentLabelId, labels, actions, onDone, sn
 						<DropdownMenuItem onSelect={() => run(Actions.star, "", "changed")}>
 							<Star className="size-4" /> Add star
 						</DropdownMenuItem>
+					)}
+					{!inTrash && !inSpam && (
+						<>
+							<DropdownMenuSeparator />
+							{allMuted ? (
+								<DropdownMenuItem onSelect={() => run(Actions.unmute, plural(n, "unmuted"), "changed")}>Unmute</DropdownMenuItem>
+							) : (
+								<DropdownMenuItem
+									onSelect={() => run(Actions.mute, plural(n, "muted"), currentLabelId === "INBOX" ? "removed" : "changed")}
+								>
+									Mute
+								</DropdownMenuItem>
+							)}
+						</>
 					)}
 				</DropdownMenuContent>
 			</DropdownMenu>
