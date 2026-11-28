@@ -5,6 +5,7 @@ import { SystemLabel } from "../mailbox/schema";
 import { notifyNewMail } from "../push/notify";
 import { getRegistry } from "../registry/RegistryDO";
 import { htmlToText, parseMessage, type ParsedMessage } from "./parse";
+import { splitSubaddress } from "./subaddress";
 
 export { INLINE_HTML_LIMIT, messageKeys };
 
@@ -28,7 +29,8 @@ export async function handleInbound(message: InboundMessage, env: Env, ctx?: Pic
 		return;
 	}
 
-	const mailboxEntry = await getRegistry(env).resolveAddress(message.to);
+	const recipient = splitSubaddress(message.to);
+	const mailboxEntry = await getRegistry(env).resolveAddress(recipient.address);
 	if (!mailboxEntry) {
 		message.setReject("Unknown recipient");
 		return;
