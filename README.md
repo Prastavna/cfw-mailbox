@@ -22,6 +22,7 @@ Self-hosted, Gmail-style webmail that runs entirely on your own Cloudflare accou
 - Installable app with new-mail notifications, offline reading and swipe actions on phones
 - Admin page at `/admin` for domains, mailboxes and members
 - Optional **AI Assistant** (bring your own key): summarise, draft replies, rewrite, ask your inbox
+- Optional **MCP endpoint** at `/mcp`: let Claude Code, Cursor and other MCP clients read, search, draft and send mail
 
 ## Quick start
 
@@ -39,6 +40,7 @@ This signs you in as `dev@example.com` (an admin) on `localhost`. Open <http://l
 - [Using the mailbox](docs/using.md): actions, search operators, snooze, filters, contacts, the installed app, shortcuts
 - [How it works](docs/architecture.md): receiving, sending, safe rendering, security
 - [AI Assistant](docs/ai-assistant.md): the extension and its providers
+- [MCP server](docs/mcp.md): use mail from Claude Code, Cursor and other MCP clients
 - [API](docs/api.md): HTTP endpoints
 
 ## Stack

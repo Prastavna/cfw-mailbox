@@ -21,7 +21,8 @@
 	//   ENCRYPTION_KEY      any long random string; encrypts users' AI provider keys
 	//   IMPORT_TOKEN        shared secret for the one-off agentic-inbox import endpoints
 	// Optional: REPLY_WEBHOOK_URL and REPLY_WEBHOOK_SECRET (see .dev.vars.example) forward
-	// plus-addressed replies to your own service.
+	// plus-addressed replies to your own service. MCP_TOKEN (with MCP_USER_EMAIL) enables
+	// the /mcp endpoint for command-line AI clients (see docs/mcp.md).
 	"secrets": { "required": ["IMPORT_TOKEN"] },
 
 	// Per-location request budgets (approximate; see docs/deploying.md "Limits").
