@@ -3,6 +3,7 @@ import {
 	ChevronDown,
 	ChevronUp,
 	EllipsisVertical,
+	Eye,
 	FileCode,
 	Forward,
 	Paperclip,
@@ -45,6 +46,7 @@ import {
 	formatFullDate,
 	formatListDate,
 	formatMessageDate,
+	formatRelativeShort,
 	fullName,
 	initial,
 	recipientsSummary,
@@ -441,6 +443,14 @@ function MessageCard({ mailboxId, me, message, readOnly, expanded, isLast, onTog
 						{showDetails ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
 					</button>
 					{showDetails && <MessageDetails message={message} />}
+					{message.openTracking && (
+						<p className="text-muted-foreground mt-1 flex items-center gap-1 text-xs">
+							<Eye className="size-3.5 shrink-0" aria-hidden />
+							{message.openTracking.opens === 0 || message.openTracking.lastOpenedAt === null
+								? "Tracking on · no open recorded yet"
+								: `Open recorded · fetched ${message.openTracking.opens}× · ${formatRelativeShort(message.openTracking.lastOpenedAt)}`}
+						</p>
+					)}
 					<SpamNotice message={message} readOnly={readOnly} onBlock={() => onBlockSender(message.from.address)} />
 
 					<div className="mt-4">

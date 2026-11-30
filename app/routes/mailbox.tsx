@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { Link, Outlet, useLocation, useNavigate, useParams } from "react-router";
 import { AskInbox } from "~/components/extensions/ai/AskInbox";
 import { AiSettingsDialog } from "~/components/extensions/AiSettingsDialog";
+import { TrackingSettingsDialog } from "~/components/extensions/TrackingSettingsDialog";
 import { ComposeDock } from "~/components/mail/compose/ComposeWindow";
 import { Header } from "~/components/mail/Header";
 import { SettingsDialog, type SettingsTab } from "~/components/mail/SettingsDialog";
@@ -15,6 +16,7 @@ import { Sheet, SheetContent, SheetTitle } from "~/components/ui/sheet";
 import { TooltipProvider } from "~/components/ui/tooltip";
 import { useMediaQuery } from "~/hooks/use-media-query";
 import type { MailboxAccess, Me } from "../../shared/api";
+import type { ExtensionId } from "../../shared/extensions";
 import { useMailActions } from "~/lib/actions";
 import { rememberMailbox, useLabels, useMailboxEvents, useMe } from "~/lib/api";
 import { useComposer } from "~/lib/compose-store";
@@ -70,7 +72,7 @@ function MailboxFrame({ me, mailbox }: { me: Me; mailbox: MailboxAccess }) {
 	const [settings, setSettings] = useState<{ open: boolean; tab: SettingsTab; filterQuery?: string }>({ open: false, tab: "general" });
 	const openSettings = (tab: SettingsTab = "general", filterQuery?: string) => setSettings({ open: true, tab, filterQuery });
 	const [helpOpen, setHelpOpen] = useState(false);
-	const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
+	const [openExtension, setOpenExtension] = useState<ExtensionId | null>(null);
 	const [askOpen, setAskOpen] = useState(false);
 	const aiReady = useAiReady();
 	const navigate = useNavigate();
@@ -118,7 +120,7 @@ function MailboxFrame({ me, mailbox }: { me: Me; mailbox: MailboxAccess }) {
 					labels={labels}
 					onToggleSidebar={toggleSidebar}
 					onOpenSettings={openSettings}
-					onOpenExtension={() => setAiSettingsOpen(true)}
+					onOpenExtension={(id) => setOpenExtension(id)}
 					onAsk={aiReady ? () => setAskOpen(true) : undefined}
 				/>
 				<OfflineBanner onOpenSettings={() => openSettings("device")} />
@@ -168,7 +170,8 @@ function MailboxFrame({ me, mailbox }: { me: Me; mailbox: MailboxAccess }) {
 				)}
 				{!readOnly && <ComposeDock mailbox={mailbox} />}
 				<ShortcutsHelp open={helpOpen} onOpenChange={setHelpOpen} />
-				<AiSettingsDialog open={aiSettingsOpen} onOpenChange={setAiSettingsOpen} />
+				<AiSettingsDialog open={openExtension === "ai"} onOpenChange={(open) => setOpenExtension(open ? "ai" : null)} />
+				<TrackingSettingsDialog open={openExtension === "tracking"} onOpenChange={(open) => setOpenExtension(open ? "tracking" : null)} />
 				{aiReady && <AskInbox mailboxId={mailbox.id} open={askOpen} onOpenChange={setAskOpen} />}
 				<SettingsDialog
 					mailboxId={mailbox.id}

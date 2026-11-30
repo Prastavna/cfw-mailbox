@@ -1,5 +1,5 @@
 import type { Domain, EmailAddress, Mailbox, MailboxAccess, MailboxRole, Member } from "../../shared/api";
-import { AI_PROVIDERS, type AiSettings } from "../../shared/extensions";
+import { AI_PROVIDERS, type AiSettings, type TrackingSettings } from "../../shared/extensions";
 import { seedAttachmentFile } from "./files";
 import { DEMO_DOMAINS, DEMO_USER, EXTRA_MEMBERS, LIVE_MAIL, type Person, SEED_MAILBOXES, type SeedMailbox } from "./seed";
 import { DemoMailbox, HttpError, type StoredAttachment, type StoredMessage, uid } from "./store";
@@ -19,6 +19,7 @@ export class DemoWorld {
 		keyHint: null,
 		canStoreKeys: true,
 	};
+	tracking: TrackingSettings = { enabled: false, trackByDefault: false, ready: false };
 	/** Threads that already got a simulated answer, so each conversation gets one. */
 	private answered = new Set<string>();
 	summaries = new Map<string, string>();

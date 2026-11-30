@@ -39,6 +39,16 @@ export function formatFullDate(ms: number): string {
 	return new Date(ms).toLocaleString(undefined, { dateStyle: "full", timeStyle: "short" });
 }
 
+/** Compact relative time for tight labels: "just now", "5m ago", "2h ago", "3d ago", "Oct 30". */
+export function formatRelativeShort(ms: number, now = Date.now()): string {
+	const diff = now - ms;
+	if (diff < 60_000) return "just now";
+	if (diff < 3_600_000) return `${Math.round(diff / 60_000)}m ago`;
+	if (diff < 86_400_000) return `${Math.round(diff / 3_600_000)}h ago`;
+	if (diff < 30 * 86_400_000) return `${Math.round(diff / 86_400_000)}d ago`;
+	return new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
 export function formatSize(bytes: number): string {
 	if (bytes < 1024) return `${bytes} B`;
 	if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;

@@ -245,6 +245,7 @@ export class DemoMailbox {
 			attachments: m.attachments.map(({ dataUrl: _, ...a }) => a),
 			authResults: m.authResults,
 			spamSignals: m.spamSignals ?? null,
+			openTracking: null,
 			hasRaw: m.hasRaw,
 		};
 	}
@@ -705,6 +706,7 @@ export class DemoMailbox {
 			bcc: m.bcc,
 			subject: m.subject,
 			html: m.html ?? "",
+			trackOpens: false,
 			attachments: m.attachments.map(({ dataUrl: _, ...a }) => a),
 			sendAt,
 			scheduled: sendAt !== null && sendAt > Date.now() + SCHEDULE_MARGIN_MS,
@@ -786,7 +788,7 @@ export class DemoMailbox {
 			else this.sendTimers.set(id, setTimeout(arm, Math.min(wait, 2_000_000_000)));
 		};
 		arm();
-		return { status: at === undefined ? "queued" : "scheduled", draftId: id, threadId: m.threadId, sendAt: m.sendAt };
+		return { status: at === undefined ? "queued" : "scheduled", draftId: id, threadId: m.threadId, sendAt: m.sendAt, tracking: "off" };
 	}
 
 	cancelSend(id: string): DraftDetail {
@@ -814,7 +816,7 @@ export class DemoMailbox {
 		this.recordContacts([...m.to, ...m.cc, ...m.bcc], "sent", now);
 		this.changed([m.threadId]);
 		this.onSent?.(m);
-		return { status: "sent", draftId: id, threadId: m.threadId, sendAt: now };
+		return { status: "sent", draftId: id, threadId: m.threadId, sendAt: now, tracking: "off" };
 	}
 
 	// ---- Snooze ------------------------------------------------------------------------------

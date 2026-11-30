@@ -1,4 +1,4 @@
-import { Grip, Sparkles } from "lucide-react";
+import { Eye, Grip, Sparkles } from "lucide-react";
 import { useState } from "react";
 import type { ExtensionId, ExtensionInfo } from "../../../shared/extensions";
 import { Button } from "~/components/ui/button";
@@ -9,6 +9,7 @@ import { cn } from "~/lib/utils";
 
 const ICONS: Record<ExtensionId, { icon: typeof Sparkles; className: string }> = {
 	ai: { icon: Sparkles, className: "bg-gradient-to-br from-sky-500 via-violet-500 to-fuchsia-500 text-white" },
+	tracking: { icon: Eye, className: "bg-gradient-to-br from-emerald-500 to-teal-600 text-white" },
 };
 
 function status(e: ExtensionInfo) {

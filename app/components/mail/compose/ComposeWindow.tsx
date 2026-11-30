@@ -1,5 +1,5 @@
 import type { Editor } from "@tiptap/react";
-import { AlertCircle, CalendarClock, ChevronDown, Ellipsis, Loader2, Maximize2, Minimize2, Minus, Paperclip, Sparkles, Trash2, Type, X } from "lucide-react";
+import { AlertCircle, CalendarClock, ChevronDown, Ellipsis, Eye, Loader2, Maximize2, Minimize2, Minus, Paperclip, Sparkles, Trash2, Type, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { toast } from "sonner";
@@ -15,7 +15,7 @@ import { attachmentUrl } from "~/lib/api";
 import { invalidAddresses, splitDraftHtml } from "~/lib/compose";
 import { type ComposeWindow, draftsApi, useComposer, useComposeStore } from "~/lib/compose-store";
 import { renderEmailHtml } from "~/lib/email-html";
-import { useAiReady } from "~/lib/extensions";
+import { useAiReady, useTrackingReady, useTrackingSettings } from "~/lib/extensions";
 import { formatSize } from "~/lib/format";
 import { presetTime, snoozeLabel } from "~/lib/snooze";
 import { schedulePresets } from "~/lib/schedule";
@@ -54,6 +54,7 @@ interface Initial {
 	/** The attachments are a forward's originals, not yet copied into a draft. */
 	inherited: boolean;
 	sendError: string | null;
+	trackOpens: boolean;
 }
 
 function fromDraft(d: DraftDetail): Initial {
@@ -65,7 +66,7 @@ function ComposeFrame({ win, mailbox }: { win: ComposeWindow; mailbox: MailboxAc
 	const { update, close } = useComposeStore.getState();
 	const desktop = useMediaQuery("(min-width: 768px)");
 	const [initial, setInitial] = useState<Initial | null>(() =>
-		win.seed ? { ...win.seed, attachments: win.seed.inheritedAttachments, inherited: win.seed.inheritedAttachments.length > 0, sendError: null } : null,
+		win.seed ? { ...win.seed, attachments: win.seed.inheritedAttachments, inherited: win.seed.inheritedAttachments.length > 0, sendError: null, trackOpens: false } : null,
 	);
 
 	useEffect(() => {
@@ -203,7 +204,10 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 	const [picking, setPicking] = useState(false);
 	const [editor, setEditor] = useState<Editor | null>(null);
 	const aiReady = useAiReady();
+	const trackingReady = useTrackingReady();
+	const { data: trackingSettings } = useTrackingSettings(trackingReady);
 	const [assistOpen, setAssistOpen] = useState(false);
+	const [trackOpens, setTrackOpens] = useState(initial.trackOpens);
 	// Saves can run after unmount (closing saves), so they read the editor through a ref.
 	const editorRef = useRef<Editor | null>(null);
 
@@ -212,7 +216,8 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 	const inherited = useRef(initial.inherited);
 	const queue = useRef<Promise<unknown>>(Promise.resolve());
 	const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-	const latest = useRef({ to, cc, bcc, subject });
+	const latest = useRef({ to, cc, bcc, subject, trackOpens: initial.trackOpens });
+	const trackTouched = useRef(false);
 	const toRef = useRef<RecipientInputHandle>(null);
 	const ccRef = useRef<RecipientInputHandle>(null);
 	const bccRef = useRef<RecipientInputHandle>(null);
@@ -220,8 +225,26 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 
 	const fields = (): DraftFields => {
 		const valid = (list: EmailAddress[]) => list.filter((a) => isValidAddress(a.address));
-		const { to, cc, bcc, subject } = latest.current;
-		return { to: valid(to), cc: valid(cc), bcc: valid(bcc), subject, html: (editorRef.current?.getHTML() ?? initial.body) + (initial.quote ?? "") };
+		const { to, cc, bcc, subject, trackOpens } = latest.current;
+		return { to: valid(to), cc: valid(cc), bcc: valid(bcc), subject, trackOpens, html: (editorRef.current?.getHTML() ?? initial.body) + (initial.quote ?? "") };
+	};
+
+	// A new message follows "Track new messages by default"; an existing draft keeps
+	// its saved choice. Once the user touches the switch, later fetches leave it alone.
+	useEffect(() => {
+		if (trackTouched.current) return;
+		const next = win.draftId ? initial.trackOpens : (trackingSettings?.trackByDefault ?? false);
+		if (next === latest.current.trackOpens) return;
+		latest.current = { ...latest.current, trackOpens: next };
+		setTrackOpens(next);
+	}, [initial.trackOpens, trackingSettings?.trackByDefault, win.draftId]);
+
+	const toggleTracking = () => {
+		trackTouched.current = true;
+		const next = !latest.current.trackOpens;
+		latest.current = { ...latest.current, trackOpens: next };
+		setTrackOpens(next);
+		changed();
 	};
 
 	/** Saves the draft (creating it the first time). Saves run one after another. */
@@ -332,6 +355,9 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 			dirty.current = false;
 			close(win.key);
 			announceSent(result);
+			if (latest.current.trackOpens && result.tracking === "off") {
+				toast("Sent without open tracking. Turn on Open Tracking in Extensions to use it.");
+			}
 		} catch (err) {
 			toast.error((err as Error).message);
 			setSending(false);
@@ -587,6 +613,11 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 				<ToolTipButton label="Formatting options" pressed={showToolbar} onClick={() => setShowToolbar((v) => !v)}>
 					<Type />
 				</ToolTipButton>
+				{trackingReady && (
+					<ToolTipButton label={trackOpens ? "Tracking opens" : "Track opens"} pressed={trackOpens} onClick={toggleTracking}>
+						<Eye className={trackOpens ? "text-emerald-600 dark:text-emerald-400" : undefined} />
+					</ToolTipButton>
+				)}
 				<ToolTipButton label="Attach files" onClick={() => fileRef.current?.click()}>
 					<Paperclip />
 				</ToolTipButton>

@@ -41,7 +41,10 @@ export function createDemoServer(world: DemoWorld) {
 	on("DELETE", "/admin/mailboxes/:id/members/:email", ({ params }) => void world.removeMember(params[0]!, decodeURIComponent(params[1]!)));
 
 	// Extensions
-	on("GET", "/extensions", (): ExtensionInfo[] => [{ id: "ai", ...EXTENSIONS.ai, enabled: world.ai.enabled, ready: world.isReady }]);
+	on("GET", "/extensions", (): ExtensionInfo[] => [
+		{ id: "ai", ...EXTENSIONS.ai, enabled: world.ai.enabled, ready: world.isReady },
+		{ id: "tracking", ...EXTENSIONS.tracking, enabled: world.tracking.enabled, ready: world.tracking.ready },
+	]);
 	on("GET", "/extensions/ai", () => world.ai);
 	on("PUT", "/extensions/ai", async ({ body }) => {
 		const { apiKey, ...rest } = await body();
@@ -56,6 +59,13 @@ export function createDemoServer(world: DemoWorld) {
 	]);
 	on("POST", "/extensions/ai/test", () => ({ ok: true, reply: "OK" }));
 	on("POST", "/extensions/ai/rewrite", async ({ body }) => ai.textStream(ai.rewrite(await body())));
+
+	on("GET", "/extensions/tracking", () => world.tracking);
+	on("PUT", "/extensions/tracking", async ({ body }) => {
+		const update = await body();
+		world.tracking = { ...world.tracking, ...update };
+		return world.tracking;
+	});
 
 	// Mailbox: reading and organising
 	on("GET", "/mailboxes/:id/labels", ({ params }) => mb(params[0]).listLabels());
