@@ -32,6 +32,7 @@ extensions/          Optional features, one folder each
 public/sw.js         Service worker: offline app and mail, notifications (app/lib/pwa.ts drives it)
 test/                Vitest tests that run in workerd (fixtures/: mail as real clients send it)
 e2e/                 Playwright tests against `pnpm dev`
+skills/              Agent skills for this project, installable with `npx skills add`
 ```
 
 ## Local development

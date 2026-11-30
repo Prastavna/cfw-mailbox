@@ -46,6 +46,7 @@ This signs you in as `dev@example.com` (an admin) on `localhost`. Open <http://l
 - [AI Assistant](docs/ai-assistant.md): the extension and its providers
 - [MCP server](docs/mcp.md): use mail from Claude Code, Cursor and other MCP clients
 - [API](docs/api.md): HTTP endpoints
+- [Agent skills](skills/README.md): install the project and extension skills with `npx skills add`
 
 ## Stack
 
