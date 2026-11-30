@@ -53,8 +53,9 @@ e2e/                    Playwright tests against `pnpm dev`
 ## Runtime map
 
 - **Request dispatch** — `workers/index.ts` sends `/api/*` to the Hono app,
-  `/t/*` to the public tracking pixel, `/internal/import` to the import API,
-  `/mcp` to the MCP handler, and everything else to React Router
+  `/t/*` to the public tracking pixel, `/internal/import` to the import API
+  (enabled only when `IMPORT_TOKEN` is 32+ characters), `/mcp` to the MCP
+  handler, and everything else to React Router
   (`workers/app.ts`). `withSecurityHeaders` wraps every response.
 - **Auth** — every API request verifies a Cloudflare Access JWT in
   `workers/auth/access.ts`. Local development uses `AUTH_MODE=dev` from
@@ -95,6 +96,8 @@ e2e/                    Playwright tests against `pnpm dev`
   blocked by default.
 - **Keep secrets server-side.** `ENCRYPTION_KEY` encrypts user API keys;
   `TRACKING_SECRET` signs pixel URLs. Never return a stored key to the browser.
+  Compare secret tokens with `tokensMatch()` in `workers/lib/crypto.ts`, not
+  `===`.
 - **Rate limits are per user** for authenticated routes (`API_LIMITER`,
   `HEAVY_LIMITER`, `AI_LIMITER`) and per IP for `/t/` (`TRACK_LIMITER`).
 - **Viewers are read-only.** Any new mutating route is covered by the mailbox
@@ -110,7 +113,8 @@ e2e/                    Playwright tests against `pnpm dev`
    per-mailbox). Validate the body with a Zod schema and `parseBody`.
 2. Define request/response types in `shared/api.ts` if the browser needs them.
 3. Add the client call in `app/lib/*` and a test in `test/api.test.ts` or the
-   relevant suite.
+   relevant suite. Prefer `apiFetch`; raw `fetch` calls need the `API_REDIRECT`
+   option and the `isSessionExpired` check from `app/lib/session.ts`.
 
 ### Add a mailbox schema change
 
@@ -175,9 +179,11 @@ raises rate limits when `E2E=1`.
 - Email Routing sends inbound mail to the Worker; Email Service must be enabled
   per sending domain.
 - R2 bucket `cfw-mailbox` stores raw mail, large HTML and attachments.
-- Required secrets: `IMPORT_TOKEN`, `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`,
-  `ADMIN_EMAILS`, `ENCRYPTION_KEY`. Optional: `TRACKING_SECRET`, `APP_ORIGIN`,
-  `MCP_TOKEN`, `MCP_USER_EMAIL`, `REPLY_WEBHOOK_*`.
+- Required secrets: `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, `ADMIN_EMAILS`,
+  `ENCRYPTION_KEY`. Optional: `IMPORT_TOKEN` (32+ random characters, enables the
+  one-off `/internal/import` migration API; delete it afterwards),
+  `TRACKING_SECRET`, `APP_ORIGIN`, `MCP_TOKEN`, `MCP_USER_EMAIL`,
+  `REPLY_WEBHOOK_*`.
 - The public tracking pixel needs an Access Bypass policy for `/t/*` and a Bot
   Fight Mode decision; see `docs/deploying.md`.
 
