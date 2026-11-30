@@ -37,8 +37,8 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | GET | `/api/mailboxes/:id/address-book.vcf` | mailbox member (export as vCard 3.0) |
 | GET/POST | `/api/mailboxes/:id/filters` `{query, actions, applyToExisting?}` | mailbox member |
 | DELETE | `/api/mailboxes/:id/filters/:filterId` | mailbox member |
-| POST | `/api/mailboxes/:id/drafts` `{to, cc, bcc, subject, html, parent?: {messageId, kind: "reply"\|"forward"}}` | mailbox member |
-| GET/PUT/DELETE | `/api/mailboxes/:id/drafts/:draftId` | mailbox member (open, save, discard) |
+| POST | `/api/mailboxes/:id/drafts` `{to, cc, bcc, subject, html, trackOpens?, parent?: {messageId, kind: "reply"\|"forward"}}` | mailbox member |
+| GET/PUT/DELETE | `/api/mailboxes/:id/drafts/:draftId` | mailbox member (open, save, discard; `trackOpens` is the Open Tracking preference) |
 | POST/DELETE | `/api/mailboxes/:id/drafts/:draftId/attachments[/:attachmentId]` | mailbox member (upload: raw body, `?filename=`) |
 | POST | `/api/mailboxes/:id/drafts/:draftId/send` `{at?}` | mailbox member (`at` schedules the send; without it the undo-send delay applies) |
 | POST | `/api/mailboxes/:id/drafts/:draftId/cancel-send` | mailbox member (undo send, or cancel a schedule) |
@@ -47,6 +47,8 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | GET | `/api/extensions/ai/models` | signed in (models from the provider) |
 | POST | `/api/extensions/ai/test` | signed in (a tiny request to check the key and model) |
 | POST | `/api/extensions/ai/rewrite` `{text, mode?, instructions?}` | signed in, AI on (streams plain text) |
+| GET/PUT | `/api/extensions/tracking` `{enabled, trackByDefault}` | signed in (own settings; `ready` says whether the server has a secret) |
+| GET (public) | `/t/:mailboxId/:messageId.:signature.gif` | anyone with the URL (the Open Tracking pixel; no API auth) |
 | POST | `/api/mailboxes/:id/ai/summarize` `{threadId}` | mailbox member, AI on (streams plain text) |
 | POST | `/api/mailboxes/:id/ai/write` `{instructions, parentMessageId?, subject?, to?, current?}` | mailbox member, AI on (streams plain text) |
 | POST | `/api/mailboxes/:id/ai/chat` `{messages, tz}` | mailbox member, AI on (AI SDK UI message stream) |
@@ -57,3 +59,5 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | POST | `/api/push/test` `{endpoint}` | signed in (sends a sample notification) |
 
 `threads?label=` takes a label ID or `ALL` (All Mail). Threads in Trash or Spam are hidden from every other view and from the counts.
+
+Open tracking is opt-in per draft. The send route reads `trackOpens` from the saved draft and enables the pixel only when the sender's Open Tracking extension is on and the server has `TRACKING_SECRET`. A message detail includes `openTracking: {opens, firstOpenedAt, lastOpenedAt} | null`; the timestamps are null until the first fetch. Sending a draft whose preference is on while tracking is unavailable still sends it, with `SendResult.tracking: "off"`.

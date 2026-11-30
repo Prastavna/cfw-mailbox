@@ -27,6 +27,12 @@ Mail to `user+tag@domain` is filed under `user@domain`. If `REPLY_WEBHOOK_URL` i
 
 Limits follow Email Service: 50 recipients, 32 attachments and 25 MB per message.
 
+## Open tracking
+
+Open Tracking is an optional per-user extension, off until someone turns it on. When a draft has tracking on, `buildEmail` adds a 1×1 image to the HTML part at send time only, pointing at `/t/<mailbox>/<message>.<signature>.gif`. The public route checks an HMAC before touching the mailbox, returns the same image for invalid tokens, and records the first/last fetch and a count in the mailbox's Durable Object. Stored drafts, thread HTML and mbox exports never contain the pixel, and the plain-text part is untouched. The signature is derived from `TRACKING_SECRET`; rotating it stops opens being recorded for mail that was already sent.
+
+The numbers are approximate. Apple Mail Privacy Protection and Gmail's image proxy may fetch the image when a message is delivered, and many clients block remote images until the reader asks for them. The UI therefore says “no open recorded”, not “not opened”.
+
 ## Notifications and offline mail
 
 **Push.** Each install makes its own VAPID key pair the first time someone turns notifications on and keeps it in the registry Durable Object, so there's nothing to configure. A browser's subscription is stored with the mailboxes it wants to hear about. When a message is stored still unread in the Inbox (after filters), the Worker encrypts a small payload (sender, subject, a line of text) for each subscribed browser with the `aes128gcm` Web Push encoding and sends it to that browser's push service. Only that browser can read it. Whether the user may still open the mailbox is checked again before every notification. Subscriptions the push service reports as gone are deleted. The Worker only delivers to the major push services (Google, Mozilla, Apple, Microsoft), so a made-up endpoint can't make it call arbitrary URLs.
@@ -44,3 +50,4 @@ HTML mail is sanitised with DOMPurify, which strips scripts, event handlers, for
 - **Pages** are sent with a per-request nonce Content Security Policy (no inline scripts without the nonce, no framing, no plugins) and `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy` and, over HTTPS, HSTS. Static files get the same via `public/_headers`.
 - **Notifications** are end-to-end encrypted for the subscribed browser (RFC 8291) and signed with this install's VAPID key (RFC 8292). They're only sent to people who can still open the mailbox, and only to known push services.
 - **Mail content** is sanitised and shown in a sandboxed iframe with its own stricter policy (see [Reading mail safely](#reading-mail-safely)). Attachments and "Show original" are served with `nosniff` and a sandboxing CSP, and only images display inline.
+- **Open tracking** is off by default and per-message. It stores only aggregate open timestamps and a count — no IP address or user agent. The pixel route is the only public endpoint; it verifies a signed token before addressing a mailbox, and returns the same image for invalid tokens.

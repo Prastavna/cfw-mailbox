@@ -23,6 +23,7 @@ workers/
   email/inbound.ts   Email Routing handler
   email/outbound.ts  Builds Email Service payloads; explains send errors
   extensions/ai/     AI Assistant: settings and encrypted keys, providers, prompts, routes
+  tracking/          Open Tracking: signed pixel URLs and the public /t/ route
   push/              Web Push: VAPID and payload encryption (webpush.ts), new-mail notifications
   email/export.ts    mbox export (mbox.ts: mboxrd escaping; mime.ts: rebuilds sent mail)
   lib/security-headers.ts  Headers added to every response

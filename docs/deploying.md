@@ -11,8 +11,9 @@
 2. **Protect it with Access.** Enable [one-click Access](https://developers.cloudflare.com/changelog/post/2025-10-03-one-click-access-for-workers/) on the Worker, then set the secrets `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` (`npx wrangler secret put ACCESS_AUD`, or in the dashboard) from the values it shows. Until both are set, the API refuses every request.
 3. Set the secret `ADMIN_EMAILS` to the people who manage domains and mailboxes (comma-separated), and `ENCRYPTION_KEY` to a long random string (`openssl rand -base64 32`). It encrypts the AI provider keys people save; without it the AI Assistant only offers Workers AI. Changing it later makes saved keys unreadable, and people are asked to enter them again.
 4. Optional: to use the [MCP endpoint](mcp.md) from a command-line AI client, set `MCP_TOKEN` (and optionally `MCP_USER_EMAIL`) and give clients the bearer token. Leave it unset to disable token access.
-5. For each domain, enable **Email Routing** and add a catch-all rule that sends to this Worker. Mail to addresses that have no mailbox is rejected.
-6. Enable **Email Service** sending for each domain (`npx wrangler email sending enable example.com`). Until a domain is onboarded, sending from it fails with a message saying so, and the draft stays in Drafts.
+5. Optional: to offer Open Tracking, set `TRACKING_SECRET` (any long random string) and follow [Open tracking and Access](#open-tracking-and-access) below.
+6. For each domain, enable **Email Routing** and add a catch-all rule that sends to this Worker. Mail to addresses that have no mailbox is rejected.
+7. Enable **Email Service** sending for each domain (`npx wrangler email sending enable example.com`). Until a domain is onboarded, sending from it fails with a message saying so, and the draft stays in Drafts.
 
 `.dev.vars.example` lists the secrets. Workers Builds and the Deploy button keep redeploying from your repository's default branch.
 
@@ -26,12 +27,25 @@
 | API requests | 600 a minute per user |
 | Sends, uploads, exports | 30 a minute per user |
 | AI Assistant requests | 20 a minute per user |
+| Open Tracking pixel fetches | 120 a minute per IP |
 | JSON request body | 1 MiB (a draft's HTML is capped at 300 KB) |
 | Mailbox database | about 9 GiB of the Durable Object's 10 GB; past that, new mail is bounced with "Mailbox is full" |
 
 New-mail notifications need no setup: the Worker makes its own VAPID keys and calls the browsers' push services (Google, Mozilla, Apple, Microsoft) directly. If Cloudflare Access protects the app, keep `/sw.js` and `/manifest.webmanifest` behind it like the rest; the browser fetches both with the Access cookie.
 
 Request budgets use the [Workers rate limiting binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/): they're counted per Cloudflare location and approximate, a guard against runaway scripts rather than a quota. Change them under `ratelimits` in `wrangler.jsonc`. Attachments and raw messages live in R2 and don't count towards the database size; Settings → General shows both.
+
+## Open tracking and Access
+
+Open Tracking is off by default. When a user turns it on and leaves the composer switch on, the sent HTML gets a 1×1 image pointing at `/t/<mailbox>/<message>.<signature>.gif`. Set `TRACKING_SECRET` (`openssl rand -base64 32`) to enable it. `APP_ORIGIN` is optional; it defaults to the origin of the request that sent the message.
+
+The pixel must be reachable by recipients' mail clients, which cannot sign in:
+
+- If Access protects the app, add a **Bypass** policy for `/t/*` only, on the same hostname. Verify that your Access setup allows path-scoped applications (one-click Access may not). If it doesn't, use a custom domain and keep the rest of the app protected.
+- Free **Bot Fight Mode** applies to all traffic and cannot be path-exempted with a WAF Skip rule. Disable it for this zone, or use **Super Bot Fight Mode** with a custom rule that Skips `/t`.
+- Use the app's own domain for the pixel. A `workers.dev` hostname works but is less trusted and is more likely to be blocked by corporate mail gateways.
+
+Opens are approximate: Apple Mail Privacy Protection and Gmail's image proxy may fetch the image on delivery, and many clients block remote images. No IP address or user agent is stored; the mailbox keeps aggregate timestamps and a count, deleted with the message.
 
 ## Backups and export
 
