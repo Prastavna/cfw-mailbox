@@ -4,7 +4,7 @@
  * extension that's off adds nothing to the interface and refuses its API calls.
  */
 
-export type ExtensionId = "ai";
+export type ExtensionId = "ai" | "tracking";
 
 export interface ExtensionInfo {
 	id: ExtensionId;
@@ -20,7 +20,23 @@ export const EXTENSIONS: Record<ExtensionId, { name: string; description: string
 		name: "AI Assistant",
 		description: "Summarise conversations, draft replies, rewrite text and ask questions about your mail, with your own AI provider.",
 	},
+	tracking: {
+		name: "Open Tracking",
+		description: "See when someone fetches an image in a message you send. Approximate: mail apps and privacy proxies can fetch or block images for you.",
+	},
 };
+
+// ---- Open Tracking ----------------------------------------------------------
+
+export interface TrackingSettings {
+	enabled: boolean;
+	/** Preselect the composer toggle for new drafts. */
+	trackByDefault: boolean;
+	/** The server has TRACKING_SECRET. */
+	ready: boolean;
+}
+
+export type TrackingSettingsUpdate = Partial<Pick<TrackingSettings, "enabled" | "trackByDefault">>;
 
 // ---- AI Assistant -----------------------------------------------------------
 

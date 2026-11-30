@@ -49,6 +49,7 @@ import { MAILBOX_MIGRATIONS, SystemLabel } from "./schema";
 import { compileSearch } from "./search";
 import * as addressBook from "./address-book";
 import type { VCardContact } from "../../shared/vcard";
+import { isTrackingReady, signTrackingToken, trackingPixelUrl } from "../tracking/pixel";
 
 /** Everything needed to store one message. Blobs are already in R2. */
 export interface IngestInput {
@@ -150,6 +151,12 @@ type MessageRow = {
 	sent_at: number;
 	received_at: number;
 	label_ids: string | null;
+	track_opens: number;
+	tracking_origin: string | null;
+	open_count: number | null;
+	first_opened_at: number | null;
+	last_opened_at: number | null;
+	has_raw: number;
 };
 
 type AttachmentRow = {
@@ -229,6 +236,8 @@ const SEND_LEASE_MS = 10 * 60 * 1000;
 const RETRY_DELAYS_MS = [60_000, 5 * 60_000, 15 * 60_000];
 /** Messages delivered per alarm run; the alarm re-arms itself for the rest. */
 const SEND_BATCH = 10;
+/** Ignore repeat pixel fetches for the same message within this window. */
+const OPEN_DEBOUNCE_MS = 60_000;
 
 type DraftRow = {
 	id: string;
@@ -248,10 +257,12 @@ type DraftRow = {
 	send_attempts: number;
 	received_at: number;
 	label_ids: string | null;
+	track_opens: number;
+	tracking_origin: string | null;
 };
 
 const DRAFT_COLUMNS = `m.id, m.thread_id, m.from_address, m.from_name, m."to", m.cc, m.bcc, m.subject, m.html_body, m.text_body,
-	m.in_reply_to, m."references", m.send_at, m.send_error, m.send_attempts, m.received_at,
+	m.in_reply_to, m."references", m.send_at, m.send_error, m.send_attempts, m.received_at, m.track_opens, m.tracking_origin,
 	(SELECT group_concat(label_id) FROM message_labels WHERE message_id = m.id) AS label_ids`;
 
 /** The label changes a filter makes. */
@@ -734,12 +745,16 @@ export class MailboxDO extends DurableObject<Env> {
 		if (!thread) return null;
 
 		const rows = this.sql
-			.exec<MessageRow & { has_raw: number }>(
+			.exec<MessageRow>(
 				`SELECT m.id, m.thread_id, m.message_id, m.from_address, m.from_name, m."to", m.cc, m.bcc, m.reply_to,
 					m.subject, m.snippet, m.text_body, m.html_body, m.html_key, m.auth_results, m.spam_signals, m.sent_at, m.received_at,
+					m.track_opens, m.tracking_origin,
+					o.open_count, o.first_opened_at, o.last_opened_at,
 					m.raw_key IS NOT NULL AS has_raw,
 					(SELECT group_concat(label_id) FROM message_labels WHERE message_id = m.id) AS label_ids
-				 FROM messages m WHERE m.thread_id = ?
+				 FROM messages m
+				 LEFT JOIN message_opens o ON o.message_id = m.id
+				 WHERE m.thread_id = ?
 				 ORDER BY m.sent_at ASC, m.received_at ASC`,
 				threadId,
 			)
@@ -755,6 +770,7 @@ export class MailboxDO extends DurableObject<Env> {
 			rows.map(async (m): Promise<MessageDetail> => {
 				let html = m.html_body;
 				if (!html && m.html_key) html = (await (await this.env.BUCKET.get(m.html_key))?.text()) ?? null;
+				const labelIds = m.label_ids ? m.label_ids.split(",").sort() : [];
 				return {
 					id: m.id,
 					threadId: m.thread_id,
@@ -770,7 +786,7 @@ export class MailboxDO extends DurableObject<Env> {
 					receivedAt: m.received_at,
 					text: m.text_body,
 					html,
-					labelIds: m.label_ids ? m.label_ids.split(",").sort() : [],
+					labelIds,
 					attachments: attachments
 						.filter((a) => a.message_id === m.id)
 						.map((a) => ({
@@ -783,6 +799,10 @@ export class MailboxDO extends DurableObject<Env> {
 						})),
 					authResults: m.auth_results ? JSON.parse(m.auth_results) : null,
 					spamSignals: m.spam_signals ? (JSON.parse(m.spam_signals) as SpamSignals) : null,
+					openTracking:
+						m.tracking_origin && labelIds.includes(SystemLabel.SENT)
+							? { opens: m.open_count ?? 0, firstOpenedAt: m.first_opened_at, lastOpenedAt: m.last_opened_at }
+							: null,
 					hasRaw: !!m.has_raw,
 				};
 			}),
@@ -1153,6 +1173,7 @@ export class MailboxDO extends DurableObject<Env> {
 			bcc: request.bcc ?? [],
 			subject: cleanSubject(request.subject ?? ""),
 			html: request.html ?? "",
+			trackOpens: request.trackOpens ?? false,
 		};
 		const now = Date.now();
 		const references = parent ? [...(JSON.parse(parent.references ?? "[]") as string[]), ...(parent.message_id ? [parent.message_id] : [])] : [];
@@ -1178,6 +1199,7 @@ export class MailboxDO extends DurableObject<Env> {
 				attachments: copied,
 				labelIds: [SystemLabel.DRAFT],
 			});
+			this.sql.exec("UPDATE messages SET track_opens = ? WHERE id = ?", fields.trackOpens ? 1 : 0, id);
 			this.recomputeThread(threadId);
 		});
 		const draft = this.readDraft(id)!;
@@ -1208,6 +1230,7 @@ export class MailboxDO extends DurableObject<Env> {
 			bcc: JSON.parse(row.bcc),
 			subject: row.subject,
 			html: row.html_body ?? "",
+			trackOpens: !!row.track_opens,
 			attachments: this.attachmentsOf(id),
 			sendAt,
 			scheduled: sendAt !== null && sendAt > Date.now() + SCHEDULE_MARGIN_MS,
@@ -1248,7 +1271,8 @@ export class MailboxDO extends DurableObject<Env> {
 				.one().n ?? 0;
 			this.sql.exec(
 				`UPDATE messages SET "to" = ?, cc = ?, bcc = ?, subject = ?, html_body = ?, text_body = ?, snippet = ?,
-					size = ?, sent_at = ?, received_at = ?, send_error = NULL
+					size = ?, sent_at = ?, received_at = ?, send_error = NULL,
+					track_opens = coalesce(?, track_opens)
 				 WHERE id = ?`,
 				JSON.stringify(fields.to),
 				JSON.stringify(fields.cc),
@@ -1260,6 +1284,7 @@ export class MailboxDO extends DurableObject<Env> {
 				fields.html.length + attachmentBytes,
 				now,
 				now,
+				fields.trackOpens === undefined ? null : fields.trackOpens ? 1 : 0,
 				id,
 			);
 			// A thread that is only this draft is named after it.
@@ -1372,13 +1397,15 @@ export class MailboxDO extends DurableObject<Env> {
 	 * Moves a draft to the Outbox. It goes out after the mailbox's undo-send
 	 * delay (via the alarm), or at `at` when the user scheduled it.
 	 */
-	async sendDraft(id: string, at?: number): Promise<Result<SendResult>> {
+	async sendDraft(id: string, options: { at?: number; trackingOrigin?: string | null } = {}): Promise<Result<SendResult>> {
 		const problem = this.draftProblem(id);
 		if (problem) return problem;
 		const row = this.draftRow(id)!;
+		const { at, trackingOrigin } = options;
 		const recipients = [...JSON.parse(row.to), ...JSON.parse(row.cc), ...JSON.parse(row.bcc)] as EmailAddress[];
 		if (!recipients.length) return fail("invalid", "Add at least one recipient");
 		if (recipients.length > SEND_LIMITS.recipients) return fail("invalid", `At most ${SEND_LIMITS.recipients} recipients per message`);
+		if (trackingOrigin && !row.html_body?.trim()) return fail("invalid", "Open tracking needs an HTML body");
 		if (at !== undefined) {
 			const now = Date.now();
 			if (at <= now) return fail("invalid", "Pick a time in the future");
@@ -1390,7 +1417,12 @@ export class MailboxDO extends DurableObject<Env> {
 		this.ctx.storage.transactionSync(() => {
 			this.sql.exec("DELETE FROM message_labels WHERE message_id = ? AND label_id = 'DRAFT'", id);
 			this.sql.exec("INSERT OR IGNORE INTO message_labels (message_id, label_id) VALUES (?, 'OUTBOX')", id);
-			this.sql.exec("UPDATE messages SET send_at = ?, send_error = NULL, send_attempts = 0 WHERE id = ?", sendAt, id);
+			this.sql.exec(
+				"UPDATE messages SET send_at = ?, send_error = NULL, send_attempts = 0, tracking_origin = ? WHERE id = ?",
+				sendAt,
+				trackingOrigin ?? null,
+				id,
+			);
 			this.refreshThreadLabels(row.thread_id);
 		});
 		this.broadcast({ type: "threads.changed", threadIds: [row.thread_id] });
@@ -1401,7 +1433,13 @@ export class MailboxDO extends DurableObject<Env> {
 			return result;
 		}
 		await this.scheduleAlarm();
-		return ok({ status: at === undefined ? "queued" : "scheduled", draftId: id, threadId: row.thread_id, sendAt });
+		return ok({
+			status: at === undefined ? "queued" : "scheduled",
+			draftId: id,
+			threadId: row.thread_id,
+			sendAt,
+			tracking: trackingOrigin ? "on" : "off",
+		});
 	}
 
 	/** Undo send: returns a queued message to Drafts, unless it's already on its way. */
@@ -1415,7 +1453,7 @@ export class MailboxDO extends DurableObject<Env> {
 		this.ctx.storage.transactionSync(() => {
 			this.sql.exec("DELETE FROM message_labels WHERE message_id = ? AND label_id = 'OUTBOX'", id);
 			this.sql.exec("INSERT OR IGNORE INTO message_labels (message_id, label_id) VALUES (?, 'DRAFT')", id);
-			this.sql.exec("UPDATE messages SET send_at = NULL, send_error = NULL WHERE id = ?", id);
+			this.sql.exec("UPDATE messages SET send_at = NULL, send_error = NULL, tracking_origin = NULL WHERE id = ?", id);
 			this.refreshThreadLabels(row.thread_id);
 		});
 		await this.scheduleAlarm();
@@ -1472,6 +1510,12 @@ export class MailboxDO extends DurableObject<Env> {
 		const attempt = row.send_attempts + 1;
 		this.sql.exec("UPDATE messages SET send_at = ?, send_attempts = ? WHERE id = ?", Date.now() + SEND_LEASE_MS, attempt, id);
 		try {
+			const mailboxId = this.ctx.id.name;
+			let trackingUrl: string | null = null;
+			if (row.tracking_origin && mailboxId && isTrackingReady(this.env)) {
+				const token = await signTrackingToken(this.env.TRACKING_SECRET, mailboxId, id);
+				trackingUrl = trackingPixelUrl(row.tracking_origin, mailboxId, id, token);
+			}
 			const outgoing: OutgoingMessage = {
 				from: { name: row.from_name ?? "", address: row.from_address },
 				to: JSON.parse(row.to),
@@ -1480,6 +1524,7 @@ export class MailboxDO extends DurableObject<Env> {
 				subject: row.subject,
 				html: row.html_body ?? "",
 				text: row.text_body ?? "",
+				trackingUrl,
 				inReplyTo: row.in_reply_to,
 				references: JSON.parse(row.references ?? "[]"),
 				attachments: this.sql
@@ -1494,17 +1539,19 @@ export class MailboxDO extends DurableObject<Env> {
 				this.sql.exec("DELETE FROM message_labels WHERE message_id = ? AND label_id = 'OUTBOX'", id);
 				this.sql.exec("INSERT OR IGNORE INTO message_labels (message_id, label_id) VALUES (?, 'SENT')", id);
 				this.sql.exec(
-					"UPDATE messages SET message_id = ?, sent_at = ?, received_at = ?, send_at = NULL, send_error = NULL WHERE id = ?",
+					`UPDATE messages SET message_id = ?, sent_at = ?, received_at = ?, send_at = NULL, send_error = NULL, tracking_origin = ?
+					 WHERE id = ?`,
 					normalizeMessageId(messageId),
 					now,
 					now,
+					trackingUrl ? row.tracking_origin : null,
 					id,
 				);
 				this.recordContacts([...outgoing.to, ...outgoing.cc, ...outgoing.bcc], "sent", now);
 				this.recomputeThread(row.thread_id);
 			});
 			this.broadcast({ type: "threads.changed", threadIds: [row.thread_id] });
-			return ok({ status: "sent", draftId: id, threadId: row.thread_id, sendAt: now });
+			return ok({ status: "sent", draftId: id, threadId: row.thread_id, sendAt: now, tracking: trackingUrl ? "on" : "off" });
 		} catch (err) {
 			const error = describeSendError(err);
 			console.warn("Send failed", { id, code: error.code, attempt });
@@ -1517,7 +1564,7 @@ export class MailboxDO extends DurableObject<Env> {
 				// Give up: back to Drafts so the sender can fix it and try again.
 				this.sql.exec("DELETE FROM message_labels WHERE message_id = ? AND label_id = 'OUTBOX'", id);
 				this.sql.exec("INSERT OR IGNORE INTO message_labels (message_id, label_id) VALUES (?, 'DRAFT')", id);
-				this.sql.exec("UPDATE messages SET send_at = NULL, send_error = ? WHERE id = ?", error.message, id);
+				this.sql.exec("UPDATE messages SET send_at = NULL, send_error = ?, tracking_origin = NULL WHERE id = ?", error.message, id);
 				this.refreshThreadLabels(row.thread_id);
 			});
 			this.broadcast({ type: "threads.changed", threadIds: [row.thread_id] });
@@ -1527,6 +1574,43 @@ export class MailboxDO extends DurableObject<Env> {
 		} finally {
 			this.inFlight.delete(id);
 		}
+	}
+
+	// ---- Open tracking ---------------------------------------------------------
+
+	/**
+	 * Records a pixel fetch for a tracked, sent message. The public route has
+	 * already verified the token; this only has to ignore stale or untracked
+	 * messages and debounce proxy bursts.
+	 */
+	async recordOpen(messageId: string): Promise<void> {
+		const row = this.sql
+			.exec<{ thread_id: string }>(
+				`SELECT thread_id FROM messages m
+				 WHERE m.id = ? AND m.tracking_origin IS NOT NULL
+				   AND EXISTS (SELECT 1 FROM message_labels WHERE message_id = m.id AND label_id = 'SENT')`,
+				messageId,
+			)
+			.toArray()[0];
+		if (!row) return;
+
+		const now = Date.now();
+		const existing = this.sql
+			.exec<{ last_opened_at: number }>("SELECT last_opened_at FROM message_opens WHERE message_id = ?", messageId)
+			.toArray()[0];
+		if (existing && existing.last_opened_at > now - OPEN_DEBOUNCE_MS) return;
+
+		this.sql.exec(
+			`INSERT INTO message_opens (message_id, first_opened_at, last_opened_at, open_count)
+			 VALUES (?, ?, ?, 1)
+			 ON CONFLICT(message_id) DO UPDATE SET
+			 	last_opened_at = excluded.last_opened_at,
+			 	open_count = message_opens.open_count + 1`,
+			messageId,
+			now,
+			now,
+		);
+		this.broadcast({ type: "threads.changed", threadIds: [row.thread_id] });
 	}
 
 	// ---- Snooze ----------------------------------------------------------------

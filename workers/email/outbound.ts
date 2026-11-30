@@ -12,6 +12,8 @@ export interface OutgoingMessage {
 	/** Message-IDs without angle brackets. */
 	inReplyTo: string | null;
 	references: string[];
+	/** The public pixel URL, when this message should be tracked. */
+	trackingUrl?: string | null;
 	attachments: { filename: string; mimeType: string; disposition: "attachment" | "inline"; contentId: string | null; r2Key: string }[];
 }
 
@@ -25,6 +27,20 @@ const MAX_HEADER_BYTES = 2000;
 
 function addressField(a: EmailAddress): string | { name: string; email: string } {
 	return a.name ? { name: a.name, email: a.address } : a.address;
+}
+
+/**
+ * Adds the invisible pixel at the top of the body. Full documents get it just
+ * after `<body>`, fragments before their first element. At the top (rather
+ * than the end) it survives Gmail's clipping of long messages.
+ */
+export function withTrackingPixel(html: string, url: string): string {
+	const safe = url.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+	const img = `<img src="${safe}" width="1" height="1" alt="" style="display:block;border:0" />`;
+	const body = /<body[^>]*>/i.exec(html);
+	if (!body) return img + html;
+	const at = body.index + body[0].length;
+	return html.slice(0, at) + img + html.slice(at);
 }
 
 /** A References header value: the newest IDs that fit. */
@@ -67,7 +83,7 @@ export async function buildEmail(env: Env, msg: OutgoingMessage): Promise<EmailM
 		...(msg.cc.length ? { cc: msg.cc.map(addressField) } : {}),
 		...(msg.bcc.length ? { bcc: msg.bcc.map(addressField) } : {}),
 		subject: msg.subject,
-		html: msg.html,
+		html: msg.trackingUrl && msg.html.trim() ? withTrackingPixel(msg.html, msg.trackingUrl) : msg.html,
 		text: msg.text,
 		...(Object.keys(headers).length ? { headers } : {}),
 		...(attachments.length ? { attachments } : {}),

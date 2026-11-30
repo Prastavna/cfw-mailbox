@@ -32,7 +32,9 @@
 		// Sends, attachment uploads and exports, per user.
 		{ "name": "HEAVY_LIMITER", "namespace_id": "41002", "simple": { "limit": 30, "period": 60 } },
 		// AI Assistant requests (summaries, drafts, rewrites, chat), per user.
-		{ "name": "AI_LIMITER", "namespace_id": "41003", "simple": { "limit": 20, "period": 60 } }
+		{ "name": "AI_LIMITER", "namespace_id": "41003", "simple": { "limit": 20, "period": 60 } },
+		// Public Open Tracking pixel fetches, per IP.
+		{ "name": "TRACK_LIMITER", "namespace_id": "41004", "simple": { "limit": 120, "period": 60 } }
 	],
 
 	"durable_objects": {

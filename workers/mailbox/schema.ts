@@ -335,4 +335,27 @@ export const MAILBOX_MIGRATIONS: readonly Migration[] = [
 			);
 		`,
 	},
+	{
+		version: 10,
+		name: "open tracking",
+		sql: `
+			-- The composer's saved preference for this draft.
+			ALTER TABLE messages ADD COLUMN track_opens INTEGER NOT NULL DEFAULT 0;
+			-- Set only when a tracked send is queued; cleared on cancel or failure.
+			ALTER TABLE messages ADD COLUMN tracking_origin TEXT;
+
+			-- One row per message: when it was first/last fetched, and how many times.
+			CREATE TABLE message_opens (
+				message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+				first_opened_at INTEGER NOT NULL,
+				last_opened_at INTEGER NOT NULL,
+				open_count INTEGER NOT NULL
+			);
+
+			-- Foreign keys may not be enforced, so delete child rows explicitly.
+			CREATE TRIGGER message_opens_cleanup AFTER DELETE ON messages BEGIN
+				DELETE FROM message_opens WHERE message_id = old.id;
+			END;
+		`,
+	},
 ];

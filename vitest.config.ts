@@ -15,6 +15,7 @@ export default defineConfig({
 					DEV_USER_EMAIL: TEST_ADMIN,
 					ADMIN_EMAILS: TEST_ADMIN,
 					ENCRYPTION_KEY: "test-encryption-key-0123456789",
+					TRACKING_SECRET: "test-tracking-secret-0123456789",
 					// The reply webhook is optional; tests that tag an address replace webhookTransport.
 					REPLY_WEBHOOK_URL: "https://hooks.example.test/reply",
 					REPLY_WEBHOOK_SECRET: "test-webhook-secret",
@@ -24,6 +25,7 @@ export default defineConfig({
 					API_LIMITER: { namespace_id: "41001", simple: { limit: 1_000_000, period: 60 } },
 					HEAVY_LIMITER: { namespace_id: "41002", simple: { limit: 1_000_000, period: 60 } },
 					AI_LIMITER: { namespace_id: "41003", simple: { limit: 1_000_000, period: 60 } },
+					TRACK_LIMITER: { namespace_id: "41004", simple: { limit: 1_000_000, period: 60 } },
 				},
 			},
 		}),

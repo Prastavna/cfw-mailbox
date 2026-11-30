@@ -92,9 +92,12 @@ describe("AI Assistant settings", () => {
 		await settings({ provider: "anthropic" });
 	});
 
-	it("starts off, and lists the extension in the launcher", async () => {
+	it("starts off, and lists the extensions in the launcher", async () => {
 		const list = await (await call("/api/extensions")).json<ExtensionInfo[]>();
-		expect(list).toEqual([expect.objectContaining({ id: "ai", name: "AI Assistant", enabled: false, ready: false })]);
+		expect(list).toEqual([
+			expect.objectContaining({ id: "ai", name: "AI Assistant", enabled: false, ready: false }),
+			expect.objectContaining({ id: "tracking", name: "Open Tracking", enabled: false, ready: true }),
+		]);
 		const ai = await (await call("/api/extensions/ai")).json<AiSettings>();
 		expect(ai).toMatchObject({ enabled: false, provider: "anthropic", hasKey: false, canStoreKeys: true });
 	});

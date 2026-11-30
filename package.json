@@ -104,8 +104,14 @@
 			"AI": {
 				"description": "Workers AI, one of the AI Assistant's providers. Billed to this account, and only used when a user picks it."
 			},
+			"TRACK_LIMITER": {
+				"description": "Per-IP budget for Open Tracking pixel fetches (120 a minute)."
+			},
 			"ENCRYPTION_KEY": {
 				"description": "Any long random string (e.g. `openssl rand -base64 32`). Encrypts the AI provider keys users save. Keep it: changing it makes saved keys unreadable."
+			},
+			"TRACKING_SECRET": {
+				"description": "Optional. Any long random string (e.g. `openssl rand -base64 32`). Signs Open Tracking pixel URLs; leave it unset to disable the extension."
 			}
 		}
 	}

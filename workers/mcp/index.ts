@@ -310,7 +310,7 @@ function buildServer(env: Env, identity: Identity): McpServer {
 		async ({ mailboxId, draftId, at }) =>
 			run(async () => {
 				const { stub } = await access(env, identity, mailboxId, true);
-				const result = must(await stub.sendDraft(draftId, at ? Date.parse(at) : undefined));
+				const result = must(await stub.sendDraft(draftId, { at: at ? Date.parse(at) : undefined }));
 				return { status: result.status, draftId: result.draftId, threadId: result.threadId, sendAt: iso(result.sendAt) };
 			}),
 	);
@@ -349,7 +349,7 @@ function buildServer(env: Env, identity: Identity): McpServer {
 						},
 					}),
 				);
-				const result = must(await stub.sendDraft(draft.id, at ? Date.parse(at) : undefined));
+				const result = must(await stub.sendDraft(draft.id, { at: at ? Date.parse(at) : undefined }));
 				return { status: result.status, draftId: draft.id, threadId: result.threadId, sendAt: iso(result.sendAt) };
 			}),
 	);

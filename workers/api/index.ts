@@ -25,6 +25,7 @@ import { authenticate } from "../auth/access";
 import { exportMbox } from "../email/export";
 import { createZip, uniqueNames, type ZipEntry } from "../email/zip";
 import { extensionRoutes, mailboxAiRoutes } from "../extensions/ai/routes";
+import { getTrackingSettings } from "../extensions/tracking/routes";
 import { HttpError } from "../lib/http";
 import { type AppEnv, parseBody, parseOptionalBody, rateLimit } from "./common";
 import { parseVCards, toVCards } from "../../shared/vcard";
@@ -100,6 +101,7 @@ const DraftFieldsBody = z.object({
 	bcc: Recipients,
 	subject: z.string().max(SEND_LIMITS.subjectChars).default(""),
 	html: z.string().max(MAX_DRAFT_HTML, "The message is too long").default(""),
+	trackOpens: z.boolean().optional(),
 });
 const CreateDraftBody = DraftFieldsBody.extend({
 	parent: z.object({ messageId: Id, kind: z.enum(["reply", "forward"]) }).optional(),
@@ -330,6 +332,21 @@ mailbox.use("*", async (c, next) => {
 });
 
 const mailboxStub = (c: Context<AppEnv>) => getMailbox(c.env, c.req.param("mailboxId")!);
+
+/** The public origin recipients fetch tracking pixels from. */
+function publicOrigin(c: Context<AppEnv>): string {
+	let url: URL;
+	try {
+		url = new URL(c.env.APP_ORIGIN?.trim() || c.req.url);
+	} catch {
+		throw new HttpError(400, "APP_ORIGIN isn't a valid URL");
+	}
+	const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+	if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) {
+		throw new HttpError(400, "APP_ORIGIN must use https://");
+	}
+	return url.origin;
+}
 
 mailbox.get("/labels", async (c) => c.json(await mailboxStub(c).listLabels()));
 
@@ -598,7 +615,17 @@ mailbox.delete("/drafts/:draftId/attachments/:attachmentId", async (c) => {
 mailbox.post("/drafts/:draftId/send", async (c) => {
 	await heavy(c);
 	const body = await parseOptionalBody(c.req.raw, SendBody);
-	return c.json<SendResult>(unwrap(await mailboxStub(c).sendDraft(c.req.param("draftId"), body?.at)));
+	const stub = mailboxStub(c);
+	const draft = await stub.getDraft(c.req.param("draftId"));
+
+	let trackingOrigin: string | null = null;
+	if (draft?.trackOpens) {
+		const settings = await getTrackingSettings(c.env, c.get("identity").email);
+		if (settings.enabled && settings.ready) trackingOrigin = publicOrigin(c);
+	}
+	// sendDraft still runs when getDraft returns null, so an already-sent draft
+	// answers 409 and an unknown one 404, as before.
+	return c.json<SendResult>(unwrap(await stub.sendDraft(c.req.param("draftId"), { at: body?.at, trackingOrigin })));
 });
 mailbox.post("/drafts/:draftId/cancel-send", async (c) => {
 	return c.json<DraftDetail>(unwrap(await mailboxStub(c).cancelSend(c.req.param("draftId"))));

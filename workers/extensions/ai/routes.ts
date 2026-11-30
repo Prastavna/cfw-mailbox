@@ -31,6 +31,7 @@ import { getRegistry } from "../../registry/RegistryDO";
 import { type AiConfig, aiModels, listModels, providerName } from "./models";
 import { chatInstructions, formatThread, rewritePrompt, summarizePrompt, writePrompt } from "./prompts";
 import { getAiSettings, isReady, requireAiConfig, saveAiSettings } from "./settings";
+import { getTrackingSettings, trackingRoutes } from "../tracking/routes";
 
 const SettingsBody = z.object({
 	enabled: z.boolean().optional(),
@@ -154,9 +155,16 @@ const common = (c: AppContext) => ({ maxRetries: 1, abortSignal: c.req.raw.signa
 export const extensionRoutes = new Hono<AppEnv>();
 
 extensionRoutes.get("/", async (c) => {
-	const ai = await getAiSettings(c.env, c.get("identity").email);
-	return c.json<ExtensionInfo[]>([{ id: "ai", ...EXTENSIONS.ai, enabled: ai.enabled, ready: isReady(ai) }]);
+	const email = c.get("identity").email;
+	const ai = await getAiSettings(c.env, email);
+	const tracking = await getTrackingSettings(c.env, email);
+	return c.json<ExtensionInfo[]>([
+		{ id: "ai", ...EXTENSIONS.ai, enabled: ai.enabled, ready: isReady(ai) },
+		{ id: "tracking", ...EXTENSIONS.tracking, enabled: tracking.enabled, ready: tracking.ready },
+	]);
 });
+
+extensionRoutes.route("/tracking", trackingRoutes);
 
 extensionRoutes.get("/ai", async (c) => c.json<AiSettings>(await getAiSettings(c.env, c.get("identity").email)));
 

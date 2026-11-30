@@ -31,3 +31,11 @@ REPLY_WEBHOOK_SECRET=
 # first address in ADMIN_EMAILS. See docs/mcp.md.
 MCP_TOKEN=
 MCP_USER_EMAIL=
+
+# Signs Open Tracking pixel URLs. Optional: leave unset to turn the extension off everywhere.
+# Any long random string, e.g. the output of `openssl rand -base64 32`. Rotating it stops
+# opens being recorded for mail that was already sent.
+TRACKING_SECRET=
+# Optional public origin for those pixel URLs, e.g. https://mail.example.com. Defaults to the
+# origin of the request that sent the message.
+APP_ORIGIN=

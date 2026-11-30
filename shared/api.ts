@@ -100,6 +100,13 @@ export interface AuthResults {
 	dmarc: string | null;
 }
 
+/** Open-tracking stats for a sent message. Timestamps are null until the first fetch. */
+export interface OpenTracking {
+	opens: number;
+	firstOpenedAt: number | null;
+	lastOpenedAt: number | null;
+}
+
 /** Why the mailbox thinks a message may be spam. Shown as a warning above the body. */
 export interface SpamSignals {
 	/** The sender is on the mailbox's blocked list. */
@@ -139,6 +146,8 @@ export interface MessageDetail {
 	authResults: AuthResults | null;
 	/** Why this message may be spam (blocked sender, failed authentication), or null. */
 	spamSignals: SpamSignals | null;
+	/** Non-null when the message was queued for a tracked send and not cancelled. */
+	openTracking: OpenTracking | null;
 	/** Whether "Show original" is available (sent mail has no stored raw copy). */
 	hasRaw: boolean;
 }
@@ -208,6 +217,8 @@ export interface DraftFields {
 	bcc: EmailAddress[];
 	subject: string;
 	html: string;
+	/** Saved preference for the Open Tracking extension. Omitted by older API clients. */
+	trackOpens?: boolean;
 }
 
 export interface CreateDraftRequest extends Partial<DraftFields> {
@@ -218,6 +229,7 @@ export interface CreateDraftRequest extends Partial<DraftFields> {
 export interface DraftDetail extends DraftFields {
 	id: string;
 	threadId: string;
+	trackOpens: boolean;
 	attachments: AttachmentInfo[];
 	/** Set while the message waits out the undo-send delay or its schedule. */
 	sendAt: number | null;
@@ -234,6 +246,8 @@ export interface SendResult {
 	threadId: string;
 	/** When a queued or scheduled message goes out (ms since epoch). */
 	sendAt: number;
+	/** Whether this send carried a tracking pixel. "off" also means “asked for, unavailable”. */
+	tracking: "on" | "off";
 }
 
 export interface VacationSettings {

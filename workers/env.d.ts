@@ -8,6 +8,10 @@ interface CfwMailboxSecrets {
 	DEV_USER_EMAIL: string;
 	/** Encrypts users' AI provider keys at rest. Any long random string. */
 	ENCRYPTION_KEY: string;
+	/** Signs Open Tracking pixel URLs. Optional: without it the extension is unavailable. */
+	TRACKING_SECRET: string;
+	/** Optional public origin for tracking pixels. Defaults to the origin of the send request. */
+	APP_ORIGIN?: string;
 	/** Optional bearer token for the MCP endpoint (`/mcp`). */
 	MCP_TOKEN: string;
 	/** Optional email the MCP token acts as. Defaults to the first admin. */
