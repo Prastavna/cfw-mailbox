@@ -3,7 +3,7 @@ import { importApi } from "./api/import";
 import { handleInbound } from "./email/inbound";
 import { withSecurityHeaders } from "./lib/security-headers";
 import { handleMcp } from "./mcp";
-import { handleTracking } from "./tracking/route";
+import { handleTracking } from "../extensions/tracking/route";
 
 export { MailboxDO } from "./mailbox/MailboxDO";
 export { RegistryDO } from "./registry/RegistryDO";

@@ -1,6 +1,6 @@
-import type { EmailAddress, MessageDetail, ThreadDetail } from "../../../shared/api";
-import { REWRITE_MODES, type RewriteMode } from "../../../shared/extensions";
-import { htmlToText } from "../../email/parse";
+import type { EmailAddress, MessageDetail, ThreadDetail } from "../../shared/api";
+import { REWRITE_MODES, type RewriteMode } from "../../shared/extensions";
+import { htmlToText } from "../../workers/email/parse";
 
 const MESSAGE_CHARS = 6000;
 const THREAD_CHARS = 40_000;

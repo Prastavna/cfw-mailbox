@@ -49,7 +49,7 @@ import { MAILBOX_MIGRATIONS, SystemLabel } from "./schema";
 import { compileSearch } from "./search";
 import * as addressBook from "./address-book";
 import type { VCardContact } from "../../shared/vcard";
-import { isTrackingReady, signTrackingToken, trackingPixelUrl } from "../tracking/pixel";
+import { isTrackingReady, signTrackingToken, trackingPixelUrl } from "../../extensions/tracking/pixel";
 
 /** Everything needed to store one message. Blobs are already in R2. */
 export interface IngestInput {

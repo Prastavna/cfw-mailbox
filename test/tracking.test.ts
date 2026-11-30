@@ -7,8 +7,8 @@ import { transport, withTrackingPixel } from "../workers/email/outbound";
 import { getMailbox } from "../workers/mailbox/MailboxDO";
 import { MAILBOX_MIGRATIONS } from "../workers/mailbox/schema";
 import { runMigrations } from "../workers/lib/migrate";
-import { handleTracking } from "../workers/tracking/route";
-import { isTrackingReady, signTrackingToken, verifyTrackingToken } from "../workers/tracking/pixel";
+import { handleTracking } from "../extensions/tracking/route";
+import { isTrackingReady, signTrackingToken, verifyTrackingToken } from "../extensions/tracking/pixel";
 import { makeMailbox } from "./helpers";
 
 const BASE = "http://localhost";

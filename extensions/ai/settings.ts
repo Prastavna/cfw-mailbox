@@ -1,8 +1,8 @@
-import { normalizeAddress } from "../../../shared/address";
-import { AI_PROVIDERS, type AiProvider, type AiSettings, type AiSettingsUpdate } from "../../../shared/extensions";
-import { canStoreSecrets, openSecret, sealSecret } from "../../lib/crypto";
-import { HttpError } from "../../lib/http";
-import { getRegistry } from "../../registry/RegistryDO";
+import { normalizeAddress } from "../../shared/address";
+import { AI_PROVIDERS, type AiProvider, type AiSettings, type AiSettingsUpdate } from "../../shared/extensions";
+import { canStoreSecrets, openSecret, sealSecret } from "../../workers/lib/crypto";
+import { HttpError } from "../../workers/lib/http";
+import { getRegistry } from "../../workers/registry/RegistryDO";
 import type { AiConfig } from "./models";
 
 interface StoredAiSettings {

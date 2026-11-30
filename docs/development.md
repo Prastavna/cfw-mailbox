@@ -22,12 +22,13 @@ workers/
                      search, snooze, contacts and address book, filters, vacation replies, Trash purge
   email/inbound.ts   Email Routing handler
   email/outbound.ts  Builds Email Service payloads; explains send errors
-  extensions/ai/     AI Assistant: settings and encrypted keys, providers, prompts, routes
-  tracking/          Open Tracking: signed pixel URLs and the public /t/ route
   push/              Web Push: VAPID and payload encryption (webpush.ts), new-mail notifications
   email/export.ts    mbox export (mbox.ts: mboxrd escaping; mime.ts: rebuilds sent mail)
   lib/security-headers.ts  Headers added to every response
   lib/crypto.ts      Encrypts users' secrets (AI keys) with ENCRYPTION_KEY
+extensions/          Optional features, one folder each
+  ai/                AI Assistant: provider config, prompts and routes
+  tracking/          Open Tracking: signed pixel URLs and the public /t/ route
 public/sw.js         Service worker: offline app and mail, notifications (app/lib/pwa.ts drives it)
 test/                Vitest tests that run in workerd (fixtures/: mail as real clients send it)
 e2e/                 Playwright tests against `pnpm dev`

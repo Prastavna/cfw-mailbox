@@ -1,9 +1,9 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import type { TrackingSettings, TrackingSettingsUpdate } from "../../../shared/extensions";
-import { type AppEnv, parseBody } from "../../api/common";
-import { getRegistry } from "../../registry/RegistryDO";
-import { isTrackingReady } from "../../tracking/pixel";
+import type { TrackingSettings, TrackingSettingsUpdate } from "../../shared/extensions";
+import { type AppEnv, parseBody } from "../../workers/api/common";
+import { getRegistry } from "../../workers/registry/RegistryDO";
+import { isTrackingReady } from "./pixel";
 
 const SettingsBody = z.object({
 	enabled: z.boolean().optional(),

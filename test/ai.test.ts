@@ -7,7 +7,7 @@ import type { ThreadPage } from "../shared/api";
 import type { AiSettings, ExtensionInfo } from "../shared/extensions";
 import { api } from "../workers/api";
 import { handleInbound } from "../workers/email/inbound";
-import { type AiConfig, aiModels } from "../workers/extensions/ai/models";
+import { type AiConfig, aiModels } from "../extensions/ai/models";
 import { getRegistry } from "../workers/registry/RegistryDO";
 import { eml, inbound, makeMailbox } from "./helpers";
 

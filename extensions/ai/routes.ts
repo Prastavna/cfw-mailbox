@@ -12,7 +12,7 @@ import {
 } from "ai";
 import { Hono } from "hono";
 import { z } from "zod";
-import { MAX_QUERY_LENGTH } from "../../../shared/search";
+import { MAX_QUERY_LENGTH } from "../../shared/search";
 import {
 	AI_LIMITS,
 	AI_PROVIDER_IDS,
@@ -23,11 +23,11 @@ import {
 	type ExtensionInfo,
 	REWRITE_MODES,
 	type RewriteMode,
-} from "../../../shared/extensions";
-import { type AppContext, type AppEnv, parseBody, rateLimit } from "../../api/common";
-import { HttpError } from "../../lib/http";
-import { getMailbox } from "../../mailbox/MailboxDO";
-import { getRegistry } from "../../registry/RegistryDO";
+} from "../../shared/extensions";
+import { type AppContext, type AppEnv, parseBody, rateLimit } from "../../workers/api/common";
+import { HttpError } from "../../workers/lib/http";
+import { getMailbox } from "../../workers/mailbox/MailboxDO";
+import { getRegistry } from "../../workers/registry/RegistryDO";
 import { type AiConfig, aiModels, listModels, providerName } from "./models";
 import { chatInstructions, formatThread, rewritePrompt, summarizePrompt, writePrompt } from "./prompts";
 import { getAiSettings, isReady, requireAiConfig, saveAiSettings } from "./settings";

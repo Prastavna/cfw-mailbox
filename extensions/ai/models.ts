@@ -4,8 +4,8 @@ import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { createAI } from "agents/models/ai-sdk";
 import type { LanguageModel } from "ai";
-import type { AiModelOption, AiProvider } from "../../../shared/extensions";
-import { HttpError } from "../../lib/http";
+import type { AiModelOption, AiProvider } from "../../shared/extensions";
+import { HttpError } from "../../workers/lib/http";
 
 export interface AiConfig {
 	provider: AiProvider;

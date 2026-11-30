@@ -1,4 +1,4 @@
-import { getMailbox } from "../mailbox/MailboxDO";
+import { getMailbox } from "../../workers/mailbox/MailboxDO";
 import { isTrackingReady, pixelResponse, verifyTrackingToken } from "./pixel";
 
 /** `/t/<mailboxId>/<messageId>.<sig>.gif` */
