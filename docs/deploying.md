@@ -12,8 +12,9 @@
 3. Set the secret `ADMIN_EMAILS` to the people who manage domains and mailboxes (comma-separated), and `ENCRYPTION_KEY` to a long random string (`openssl rand -base64 32`). It encrypts the AI provider keys people save; without it the AI Assistant only offers Workers AI. Changing it later makes saved keys unreadable, and people are asked to enter them again.
 4. Optional: to use the [MCP endpoint](mcp.md) from a command-line AI client, set `MCP_TOKEN` (and optionally `MCP_USER_EMAIL`) and give clients the bearer token. Leave it unset to disable token access.
 5. Optional: to offer Open Tracking, set `TRACKING_SECRET` (any long random string) and follow [Open tracking and Access](#open-tracking-and-access) below.
-6. For each domain, enable **Email Routing** and add a catch-all rule that sends to this Worker. Mail to addresses that have no mailbox is rejected.
-7. Enable **Email Service** sending for each domain (`npx wrangler email sending enable example.com`). Until a domain is onboarded, sending from it fails with a message saying so, and the draft stays in Drafts.
+6. Only if you're migrating from agentic-inbox: set `IMPORT_TOKEN` to at least 32 random characters (`openssl rand -hex 32`). It enables `/internal/import`, which can create mailboxes and write mail into any of them. Leave it unset otherwise, and delete it once the migration is done.
+7. For each domain, enable **Email Routing** and add a catch-all rule that sends to this Worker. Mail to addresses that have no mailbox is rejected.
+8. Enable **Email Service** sending for each domain (`npx wrangler email sending enable example.com`). Until a domain is onboarded, sending from it fails with a message saying so, and the draft stays in Drafts.
 
 `.dev.vars.example` lists the secrets. Workers Builds and the Deploy button keep redeploying from your repository's default branch.
 
