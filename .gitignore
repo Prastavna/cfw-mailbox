@@ -19,3 +19,7 @@ worker-configuration.d.ts
 # Playwright
 /test-results/
 /playwright-report/
+
+# AI
+.agents
+skills-lock.json
