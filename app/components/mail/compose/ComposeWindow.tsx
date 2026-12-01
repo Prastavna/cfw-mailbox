@@ -205,7 +205,7 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 	const [editor, setEditor] = useState<Editor | null>(null);
 	const aiReady = useAiReady();
 	const trackingReady = useTrackingReady();
-	const { data: trackingSettings } = useTrackingSettings(trackingReady);
+	const { data: trackingSettings, isError: trackingSettingsFailed } = useTrackingSettings(trackingReady);
 	const [assistOpen, setAssistOpen] = useState(false);
 	const [trackOpens, setTrackOpens] = useState(initial.trackOpens);
 	// Saves can run after unmount (closing saves), so they read the editor through a ref.
@@ -225,6 +225,12 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 	const ccRef = useRef<RecipientInputHandle>(null);
 	const bccRef = useRef<RecipientInputHandle>(null);
 	const fileRef = useRef<HTMLInputElement>(null);
+
+	// A new message knows its tracking default only after the settings arrive; until
+	// then the switch is disabled rather than showing an unknown value as "off".
+	// A draft opened from the list already has its saved choice, and a failed lookup
+	// falls back to an enabled switch so the person can still choose.
+	const trackingDefaultKnown = openedAsDraft.current || trackingSettings !== undefined || trackingSettingsFailed;
 
 	const fields = (): DraftFields => {
 		const valid = (list: EmailAddress[]) => list.filter((a) => isValidAddress(a.address));
@@ -625,7 +631,12 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 					<Type />
 				</ToolTipButton>
 				{trackingReady && (
-					<ToolTipButton label={trackOpens ? "Tracking opens" : "Track opens"} pressed={trackOpens} onClick={toggleTracking}>
+					<ToolTipButton
+						label={trackOpens ? "Tracking opens" : "Track opens"}
+						pressed={trackOpens}
+						disabled={!trackingDefaultKnown}
+						onClick={toggleTracking}
+					>
 						<Eye className={trackOpens ? "text-emerald-600 dark:text-emerald-400" : undefined} />
 					</ToolTipButton>
 				)}
@@ -664,11 +675,13 @@ function ToolTipButton({
 	label,
 	onClick,
 	pressed,
+	disabled,
 	children,
 }: {
 	label: string;
 	onClick: () => void;
 	pressed?: boolean;
+	disabled?: boolean;
 	children: React.ReactNode;
 }) {
 	return (
@@ -680,6 +693,7 @@ function ToolTipButton({
 					size="icon"
 					aria-label={label}
 					aria-pressed={pressed}
+					disabled={disabled}
 					onClick={onClick}
 					className={cn("rounded-full [&_svg]:size-[18px]", pressed && "bg-mail-active text-mail-active-foreground")}
 				>

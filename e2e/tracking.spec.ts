@@ -82,6 +82,29 @@ test("tracking by default survives the first autosave", async ({ page, request, 
 	await expect(window.getByRole("button", { name: "Tracking opens" })).toHaveAttribute("aria-pressed", "true");
 });
 
+test("the default switch is disabled until the tracking setting is known", async ({ page, request, mailbox }) => {
+	await request.put("/api/extensions/tracking", { data: { enabled: true, trackByDefault: true } });
+
+	let release: () => void = () => {};
+	const settingsArrived = new Promise<void>((resolve) => (release = resolve));
+	await page.route("**/api/extensions/tracking", async (route) => {
+		if (route.request().method() === "GET") await settingsArrived;
+		await route.continue();
+	});
+
+	await openMailbox(page, mailbox);
+	await page.getByRole("button", { name: "Compose" }).click();
+	const compose = page.getByRole("dialog", { name: "New Message" });
+	const pending = compose.getByRole("button", { name: "Track opens" });
+
+	// The default is unknown, so the switch must not present itself as off.
+	await expect(pending).toBeVisible();
+	await expect(pending).toBeDisabled();
+
+	release();
+	await expect(compose.getByRole("button", { name: "Tracking opens" })).toBeEnabled();
+});
+
 test("has no composer switch when the extension is off", async ({ page, mailbox }) => {
 	await openMailbox(page, mailbox);
 	await page.getByRole("button", { name: "Compose" }).click();

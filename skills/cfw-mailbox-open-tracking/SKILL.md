@@ -109,9 +109,11 @@ this is a default, not enforcement.
 
 The launcher tile opens `TrackingSettingsDialog`. The composer shows the switch
 only when `useTrackingReady()` is true; a new draft follows `trackByDefault`,
-an existing draft keeps its saved choice. The conversation shows
-“Tracking on · no open recorded yet” or “Open recorded · fetched N× · 2h ago”.
-Use `formatRelativeShort`; `formatMessageDate` is too long for that line.
+an existing draft keeps its saved choice. A new draft's switch stays disabled
+until the settings load, instead of showing an unknown value as off. The
+conversation shows “Tracking on · no open recorded yet” or “Open recorded ·
+fetched N× · 2h ago”. Use `formatRelativeShort`; `formatMessageDate` is too
+long for that line.
 
 ## Deployment requirements
 
