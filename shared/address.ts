@@ -32,3 +32,18 @@ export function domainOf(address: string): string {
 	const at = address.lastIndexOf("@");
 	return at === -1 ? "" : normalizeDomain(address.slice(at + 1));
 }
+
+/**
+ * Whether `address` belongs to one of the comma-separated domains. A domain
+ * matches itself and its subdomains: `school.example` covers `school.example`
+ * and `mail.school.example`, not `notschool.example`.
+ */
+export function addressInDomains(address: string, domains: string | null | undefined): boolean {
+	const domain = domainOf(address);
+	if (!domain) return false;
+	return (domains ?? "")
+		.split(",")
+		.map(normalizeDomain)
+		.filter(Boolean)
+		.some((candidate) => domain === candidate || domain.endsWith(`.${candidate}`));
+}

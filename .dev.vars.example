@@ -42,3 +42,7 @@ TRACKING_SECRET=
 # Optional public origin for those pixel URLs, e.g. https://mail.example.com. Defaults to the
 # origin of the request that sent the message.
 APP_ORIGIN=
+# Optional: comma-separated domains whose new messages start with Open Tracking on, e.g.
+# school.example (it covers the apex and its subdomains). A sender can still turn it off
+# for a message. Leave unset to follow each person's own "track by default" setting.
+TRACK_BY_DEFAULT_DOMAINS=

@@ -1,7 +1,9 @@
 import { env, exports } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { DraftDetail, SendResult, ThreadDetail, ThreadPage, Mailbox } from "../shared/api";
+import type { DraftDetail, Me, SendResult, ThreadDetail, ThreadPage, Mailbox } from "../shared/api";
+import { addressInDomains } from "../shared/address";
+import { getRegistry } from "../workers/registry/RegistryDO";
 import type { ExtensionInfo, TrackingSettings } from "../shared/extensions";
 import { transport, withTrackingPixel } from "../workers/email/outbound";
 import { getMailbox } from "../workers/mailbox/MailboxDO";
@@ -112,6 +114,42 @@ describe("settings", () => {
 
 		const list = await get<ExtensionInfo[]>("/api/extensions");
 		expect(list.find((e) => e.id === "tracking")).toMatchObject({ enabled: true, ready: true });
+	});
+});
+
+describe("domain defaults", () => {
+	it("matches the apex and its subdomains, not a lookalike", () => {
+		expect(addressInDomains("me@school-thik-karo.com", "school-thik-karo.com")).toBe(true);
+		expect(addressInDomains("me@mails.school-thik-karo.com", "school-thik-karo.com")).toBe(true);
+		expect(addressInDomains("me@notschool-thik-karo.com", "school-thik-karo.com")).toBe(false);
+		expect(addressInDomains("me@example.test", "")).toBe(false);
+	});
+
+	it("starts new drafts tracked for a configured domain, unless the sender turns it off", async () => {
+		const registry = getRegistry(env);
+		await registry.addDomain("school-thik-karo.com");
+		const created = await registry.createMailbox({
+			address: `me-${crypto.randomUUID().slice(0, 8)}@school-thik-karo.com`,
+			displayName: "Me",
+		});
+		expect(created.ok).toBe(true);
+		if (!created.ok) return;
+
+		const api = `/api/mailboxes/${created.value.id}`;
+		const draft = (body: object) => send(`${api}/drafts`, body).then((r) => r.json<DraftDetail>());
+		const fields = { to: [{ name: "Bob", address: "bob@else.test" }], subject: "Hello", html: "<p>Hello</p>" };
+
+		expect((await draft(fields)).trackOpens).toBe(true);
+		expect((await draft({ ...fields, trackOpens: false })).trackOpens).toBe(false);
+
+		const me = await get<Me>("/api/me");
+		expect(me.mailboxes.find((m) => m.id === created.value.id)?.trackingByDefault).toBe(true);
+	});
+
+	it("leaves other domains off by default", async () => {
+		const { createDraft } = await setup();
+		const draft = await createDraft({ to: [{ name: "Bob", address: "bob@else.test" }], subject: "Hello", html: "<p>Hello</p>" });
+		expect(draft.trackOpens).toBe(false);
 	});
 });
 

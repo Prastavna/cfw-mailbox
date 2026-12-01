@@ -38,7 +38,7 @@ Request budgets use the [Workers rate limiting binding](https://developers.cloud
 
 ## Open tracking and Access
 
-Open Tracking is off by default. When a user turns it on and leaves the composer switch on, the sent HTML gets a 1×1 image pointing at `/t/<mailbox>/<message>.<signature>.gif`. Set `TRACKING_SECRET` (`openssl rand -base64 32`) to enable it. `APP_ORIGIN` is optional; it defaults to the origin of the request that sent the message.
+Open Tracking is off by default. When a user turns it on and leaves the composer switch on, the sent HTML gets a 1×1 image pointing at `/t/<mailbox>/<message>.<signature>.gif`. Set `TRACKING_SECRET` (`openssl rand -base64 32`) to enable it. `APP_ORIGIN` is optional; it defaults to the origin of the request that sent the message. `TRACK_BY_DEFAULT_DOMAINS` is optional: a comma-separated list of domains (apex and subdomains) whose new messages start with tracking on; the sender can still turn it off for a message.
 
 The pixel must be reachable by recipients' mail clients, which cannot sign in:
 

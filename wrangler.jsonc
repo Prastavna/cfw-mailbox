@@ -9,6 +9,9 @@
 	"main": "./workers/app.ts",
 	"observability": { "enabled": true },
 	"upload_source_maps": true,
+	// The production domain is Cloudflare deployment state, not repository state.
+	"workers_dev": false,
+	"preview_urls": false,
 
 	"vars": {
 		// "access" (production) or "dev" (local only). `pnpm dev` switches to "dev" automatically.
@@ -19,6 +22,8 @@
 	//   ACCESS_AUD          the Application Audience (AUD) tag of the Access application
 	//   ADMIN_EMAILS        comma-separated emails allowed to manage domains, mailboxes and members
 	//   ENCRYPTION_KEY      any long random string; encrypts users' AI provider keys
+	//   TRACKING_SECRET     signs Open Tracking pixels; TRACK_BY_DEFAULT_DOMAINS starts it on
+	//                       for new messages from those domains (apex and subdomains)
 	// Optional: REPLY_WEBHOOK_URL and REPLY_WEBHOOK_SECRET (see .dev.vars.example) forward
 	// plus-addressed replies to your own service. MCP_TOKEN (with MCP_USER_EMAIL) enables
 	// the /mcp endpoint for command-line AI clients (see docs/mcp.md). IMPORT_TOKEN (32+ random

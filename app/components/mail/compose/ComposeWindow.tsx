@@ -233,11 +233,15 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 	// its saved choice. Once the user touches the switch, later fetches leave it alone.
 	useEffect(() => {
 		if (trackTouched.current) return;
-		const next = win.draftId ? initial.trackOpens : (trackingSettings?.trackByDefault ?? false);
+		// A saved draft keeps its choice. A new message starts tracked when either this
+		// mailbox's domain is configured to track by default or the person chose it globally.
+		const next = win.draftId
+			? initial.trackOpens
+			: Boolean(trackingReady && (mailbox.trackingByDefault || trackingSettings?.trackByDefault));
 		if (next === latest.current.trackOpens) return;
 		latest.current = { ...latest.current, trackOpens: next };
 		setTrackOpens(next);
-	}, [initial.trackOpens, trackingSettings?.trackByDefault, win.draftId]);
+	}, [initial.trackOpens, mailbox.trackingByDefault, trackingReady, trackingSettings?.trackByDefault, win.draftId]);
 
 	const toggleTracking = () => {
 		trackTouched.current = true;

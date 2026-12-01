@@ -39,7 +39,7 @@ import type { MimeSource } from "../email/mime";
 import { buildEmail, describeSendError, normalizeMessageId, type OutgoingMessage, referencesHeader, transport } from "../email/outbound";
 import { htmlToText, isReplySubject, makeSnippet, normalizeSubject } from "../email/parse";
 import { adminEmails } from "../auth/access";
-import { isValidAddress, isValidDomain } from "../../shared/address";
+import { addressInDomains, isValidAddress, isValidDomain } from "../../shared/address";
 import { runMigrations } from "../lib/migrate";
 import { getRegistry } from "../registry/RegistryDO";
 import { fail, ok, type Result } from "../lib/result";
@@ -1180,7 +1180,8 @@ export class MailboxDO extends DurableObject<Env> {
 			bcc: request.bcc ?? [],
 			subject: cleanSubject(request.subject ?? ""),
 			html: request.html ?? "",
-			trackOpens: request.trackOpens ?? false,
+			// An explicit choice wins; otherwise a configured domain starts tracked.
+			trackOpens: request.trackOpens ?? addressInDomains(input.sender.address, this.env.TRACK_BY_DEFAULT_DOMAINS),
 		};
 		const now = Date.now();
 		const references = parent ? [...(JSON.parse(parent.references ?? "[]") as string[]), ...(parent.message_id ? [parent.message_id] : [])] : [];

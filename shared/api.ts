@@ -17,6 +17,8 @@ export interface Mailbox {
 
 export interface MailboxAccess extends Mailbox {
 	role: MailboxRole;
+	/** New messages from this mailbox start with Open Tracking on (the server's domain rule). */
+	trackingByDefault?: boolean;
 }
 
 export interface Me {

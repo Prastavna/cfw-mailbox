@@ -20,7 +20,7 @@ import {
 	type ThreadPage,
 	UNDO_SEND_CHOICES,
 } from "../../shared/api";
-import { domainOf, isValidAddress, isValidDomain, normalizeAddress } from "../../shared/address";
+import { addressInDomains, domainOf, isValidAddress, isValidDomain, normalizeAddress } from "../../shared/address";
 import { authenticate } from "../auth/access";
 import { exportMbox } from "../email/export";
 import { createZip, uniqueNames, type ZipEntry } from "../email/zip";
@@ -260,7 +260,14 @@ api.use("*", async (c, next) => {
 api.get("/me", async (c) => {
 	const { email, isAdmin } = c.get("identity");
 	const mailboxes = await getRegistry(c.env).mailboxesFor(email, isAdmin);
-	return c.json<Me>({ email, isAdmin, mailboxes });
+	return c.json<Me>({
+		email,
+		isAdmin,
+		mailboxes: mailboxes.map((mailbox) => ({
+			...mailbox,
+			trackingByDefault: addressInDomains(mailbox.address, c.env.TRACK_BY_DEFAULT_DOMAINS),
+		})),
+	});
 });
 
 // ---- Admin: domains, mailboxes, members ---------------------------------

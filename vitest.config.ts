@@ -16,6 +16,7 @@ export default defineConfig({
 					ADMIN_EMAILS: TEST_ADMIN,
 					ENCRYPTION_KEY: "test-encryption-key-0123456789",
 					TRACKING_SECRET: "test-tracking-secret-0123456789",
+					TRACK_BY_DEFAULT_DOMAINS: "school-thik-karo.com",
 					// The reply webhook is optional; tests that tag an address replace webhookTransport.
 					REPLY_WEBHOOK_URL: "https://hooks.example.test/reply",
 					REPLY_WEBHOOK_SECRET: "test-webhook-secret",

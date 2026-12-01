@@ -101,6 +101,12 @@ the message carries `SENT`. A tracked but unopened message is
 `ready` means the server has a valid `TRACKING_SECRET`; it is not a user
 setting. Settings live in `registry.user_extensions` with id `tracking`.
 
+`TRACK_BY_DEFAULT_DOMAINS` (comma-separated, apex and subdomains) is a
+deployment-wide default: `createDraft` stores `trackOpens: true` when the
+request omits the field, and `/me` returns `trackingByDefault` per mailbox so
+the composer starts the switch on. An explicit `trackOpens: false` still wins;
+this is a default, not enforcement.
+
 The launcher tile opens `TrackingSettingsDialog`. The composer shows the switch
 only when `useTrackingReady()` is true; a new draft follows `trackByDefault`,
 an existing draft keeps its saved choice. The conversation shows

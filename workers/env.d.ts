@@ -12,6 +12,8 @@ interface CfwMailboxSecrets {
 	TRACKING_SECRET: string;
 	/** Optional public origin for tracking pixels. Defaults to the origin of the send request. */
 	APP_ORIGIN?: string;
+	/** Comma-separated domains whose new messages start with Open Tracking on (e.g. school.example). */
+	TRACK_BY_DEFAULT_DOMAINS: string;
 	/** Optional bearer token for the MCP endpoint (`/mcp`). */
 	MCP_TOKEN: string;
 	/** Optional email the MCP token acts as. Defaults to the first admin. */
