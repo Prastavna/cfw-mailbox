@@ -1,6 +1,7 @@
 import type { UIMessage } from "ai";
 import type { Me } from "../../shared/api";
-import { EXTENSIONS, type ExtensionId, type ExtensionInfo, type TemplatesSettings } from "../../shared/extensions";
+import { normalizeAddress } from "../../shared/address";
+import { EXTENSIONS, type ExtensionId, type ExtensionInfo, type FollowUpsSettings, type TemplatesSettings } from "../../shared/extensions";
 import * as ai from "./ai";
 import { blobToDataUrl } from "./files";
 import { parseVCards } from "../../shared/vcard";
@@ -43,10 +44,12 @@ export function createDemoServer(world: DemoWorld) {
 	// Extensions
 	// Every ID in shared/extensions.ts must have a status here, or this record doesn't type-check.
 	const templates: TemplatesSettings = { enabled: false, templates: [] };
+	const followUps: FollowUpsSettings = { enabled: false, followUps: [] };
 	const demoStatus: Record<ExtensionId, () => { enabled: boolean; ready: boolean }> = {
 		ai: () => ({ enabled: world.ai.enabled, ready: world.isReady }),
 		tracking: () => ({ enabled: world.tracking.enabled, ready: world.tracking.ready }),
 		templates: () => ({ enabled: templates.enabled, ready: true }),
+		followups: () => ({ enabled: followUps.enabled, ready: true }),
 	};
 	on("GET", "/extensions", (): ExtensionInfo[] =>
 		(Object.keys(EXTENSIONS) as ExtensionId[]).map((id) => ({ id, ...EXTENSIONS[id], ...demoStatus[id]() })),
@@ -79,6 +82,46 @@ export function createDemoServer(world: DemoWorld) {
 		if (update.enabled !== undefined) templates.enabled = update.enabled;
 		if (update.templates) templates.templates = update.templates.map((t: { updatedAt?: number }) => ({ ...t, updatedAt: t.updatedAt ?? Date.now() }));
 		return templates;
+	});
+
+	on("GET", "/extensions/followups", () => followUps);
+	on("PUT", "/extensions/followups", async ({ body }) => {
+		const update = await body();
+		if (update.enabled !== undefined) followUps.enabled = update.enabled;
+		if (update.followUps) followUps.followUps = update.followUps;
+		return followUps;
+	});
+	on("GET", "/extensions/followups/status", ({ url }) => {
+		const mailboxId = url.searchParams.get("mailboxId") ?? "";
+		const mailbox = mb(mailboxId);
+		const me = normalizeAddress(mailbox.address);
+		return followUps.followUps
+			.filter((f) => f.mailboxId === mailboxId)
+			.map((f) => {
+				const thread = mailbox.getThread(f.threadId);
+				if (!thread) return { ...f, subject: null, replied: false };
+				const replied = thread.messages.some((m) => normalizeAddress(m.from.address) !== me && m.receivedAt >= f.createdAt);
+				return { ...f, subject: thread.thread.subject, replied };
+			});
+	});
+	on("POST", "/extensions/followups", async ({ body }) => {
+		const b = await body();
+		const followUp = { id: crypto.randomUUID(), ...b, createdAt: Date.now() };
+		followUps.followUps.push(followUp);
+		return followUp;
+	}, 201);
+	on("PATCH", "/extensions/followups/:id", async ({ params, body }) => {
+		const { dueAt } = await body();
+		followUps.followUps = followUps.followUps.map((f) => (f.id === params[0] ? { ...f, dueAt } : f));
+		return followUps;
+	});
+	on("DELETE", "/extensions/followups/:id", ({ params }) => {
+		followUps.followUps = followUps.followUps.filter((f) => f.id !== params[0]);
+		return followUps;
+	});
+	on("DELETE", "/extensions/followups/draft/:draft", ({ params }) => {
+		followUps.followUps = followUps.followUps.filter((f) => f.draftId !== params[0]);
+		return followUps;
 	});
 
 	// Mailbox: reading and organising

@@ -7,6 +7,9 @@ import type {
 	AiSettingsUpdate,
 	ExtensionId,
 	ExtensionInfo,
+	FollowUpsSettings,
+	FollowUpsSettingsUpdate,
+	FollowUpStatus,
 	TemplatesSettings,
 	TemplatesSettingsUpdate,
 	TrackingSettings,
@@ -21,6 +24,8 @@ export const extensionKeys = {
 	aiModels: ["extensions", "ai", "models"] as const,
 	tracking: ["extensions", "tracking"] as const,
 	templates: ["extensions", "templates"] as const,
+	followups: ["extensions", "followups"] as const,
+	followUpStatus: (mailboxId: string) => ["extensions", "followups", "status", mailboxId] as const,
 };
 
 export function useExtensions() {
@@ -72,8 +77,58 @@ export function useSaveTemplates() {
 	});
 }
 
-export function useAiSettings(enabled = true) {
-	return useQuery({ queryKey: extensionKeys.ai, queryFn: () => apiFetch<AiSettings>("/extensions/ai"), enabled });
+export function useFollowUps(enabled = true) {
+	return useQuery({ queryKey: extensionKeys.followups, queryFn: () => apiFetch<FollowUpsSettings>("/extensions/followups"), enabled });
+}
+
+export function useSaveFollowUps() {
+	const queryClient = useQueryClient();
+	return useMutation({
+		mutationFn: (update: FollowUpsSettingsUpdate) =>
+			apiFetch<FollowUpsSettings>("/extensions/followups", { method: "PUT", body: JSON.stringify(update) }),
+		onSuccess: (saved) => {
+			queryClient.setQueryData(extensionKeys.followups, saved);
+			queryClient.invalidateQueries({ queryKey: ["extensions", "followups", "status"] });
+			queryClient.invalidateQueries({ queryKey: extensionKeys.all, exact: true });
+		},
+	});
+}
+
+/** This mailbox's follow-ups, with whether each one has been answered. */
+export function useFollowUpStatus(mailboxId: string) {
+	return useQuery({
+		queryKey: extensionKeys.followUpStatus(mailboxId),
+		queryFn: () => apiFetch<FollowUpStatus[]>(`/extensions/followups/status?mailboxId=${encodeURIComponent(mailboxId)}`),
+		// The list changes when mail arrives or a reminder is set from a composer.
+		staleTime: 0,
+		refetchOnMount: "always",
+	});
+}
+
+export function useCancelFollowUp(mailboxId: string) {
+	const queryClient = useQueryClient();
+	return useMutation({
+		mutationFn: (id: string) => apiFetch<FollowUpsSettings>(`/extensions/followups/${encodeURIComponent(id)}`, { method: "DELETE" }),
+		onSuccess: (saved) => {
+			queryClient.setQueryData(extensionKeys.followups, saved);
+			queryClient.invalidateQueries({ queryKey: extensionKeys.followUpStatus(mailboxId) });
+		},
+	});
+}
+
+export function useSnoozeFollowUp(mailboxId: string) {
+	const queryClient = useQueryClient();
+	return useMutation({
+		mutationFn: ({ id, dueAt }: { id: string; dueAt: number }) =>
+			apiFetch<FollowUpsSettings>(`/extensions/followups/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ dueAt }) }),
+		onSuccess: (saved) => {
+			queryClient.setQueryData(extensionKeys.followups, saved);
+			queryClient.invalidateQueries({ queryKey: extensionKeys.followUpStatus(mailboxId) });
+		},
+	});
+}
+
+export function useAiSettings(enabled = true) {	return useQuery({ queryKey: extensionKeys.ai, queryFn: () => apiFetch<AiSettings>("/extensions/ai"), enabled });
 }
 
 export function useSaveAiSettings() {

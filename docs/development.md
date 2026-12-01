@@ -32,6 +32,7 @@ extensions/          Optional features, one folder each
   ai/                AI Assistant: provider config, prompts and routes
   tracking/          Open Tracking: signed pixel URLs and the public /t/ route
   templates/         Templates: saved messages, per user
+  followups/         Follow-ups: per-user reminders set when sending
 public/sw.js         Service worker: offline app and mail, notifications (app/lib/pwa.ts drives it)
 test/                Vitest tests that run in workerd (fixtures/: mail as real clients send it)
 e2e/                 Playwright tests against `pnpm dev`
@@ -96,6 +97,9 @@ demo registries know it.
 
    Draft fields the core composer saves (like tracking's `trackOpens` switch)
    stay in the composer: those are part of the draft, not an add-on surface.
+   The one thing an extension can't get from its routes is the moment a send
+   succeeds: subscribe to `onDraftSent` / `onDraftUnsent` in
+   `app/components/extensions/events.ts` when a panel needs to act on it.
 6. Gate anything you render yourself with `useExtensionReady("<id>")` (or
    `useReadyExtensions()` for a set) and add your API client hooks to
    `app/lib/extensions.ts`. Settings live per user in

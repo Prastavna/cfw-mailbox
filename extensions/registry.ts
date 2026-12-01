@@ -13,6 +13,7 @@ import { EXTENSIONS, type ExtensionId, type ExtensionInfo } from "../shared/exte
 import type { AppEnv } from "../workers/api/common";
 import { aiRoutes } from "./ai/routes";
 import { getAiSettings, isReady } from "./ai/settings";
+import { followUpsRoutes, getFollowUpsSettings } from "./followups/routes";
 import { getTemplatesSettings, templatesRoutes } from "./templates/routes";
 import { getTrackingSettings, trackingRoutes } from "./tracking/routes";
 
@@ -47,6 +48,13 @@ const SERVERS: Record<ExtensionId, Omit<ExtensionServer, "id">> = {
 			return { enabled: templates.enabled, ready: true };
 		},
 		routes: templatesRoutes,
+	},
+	followups: {
+		status: async (env, email) => {
+			const followUps = await getFollowUpsSettings(env, email);
+			return { enabled: followUps.enabled, ready: true };
+		},
+		routes: followUpsRoutes,
 	},
 };
 

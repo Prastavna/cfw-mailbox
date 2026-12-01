@@ -18,6 +18,10 @@ export const EXTENSIONS = {
 		name: "Templates",
 		description: "Save messages you send often and drop them into a draft, with the recipient's name filled in.",
 	},
+	followups: {
+		name: "Follow-ups",
+		description: "Set a reminder when you send, and get the conversation back if nobody replies in a few days.",
+	},
 } as const satisfies Record<string, { name: string; description: string }>;
 
 /** Derived, so a new entry above is a new ID everywhere (and every switch must handle it). */
@@ -74,6 +78,47 @@ export const TEMPLATE_LIMITS = {
 	html: 100_000,
 	/** The whole settings row, so a hundred full templates can't outgrow storage. */
 	bytes: 256_000,
+} as const;
+
+// ---- Follow-ups -------------------------------------------------------------
+
+/** The reminder choices in the composer. */
+export const FOLLOW_UP_DAYS = [2, 3, 7] as const;
+
+export interface FollowUp {
+	id: string;
+	mailboxId: string;
+	threadId: string;
+	/** The message that was sent when the reminder was set. Undoing the send removes it. */
+	draftId: string;
+	/** When to nudge (ms since epoch). */
+	dueAt: number;
+	/** When the reminder was set (ms since epoch); replies before this don't count. */
+	createdAt: number;
+}
+
+/** A follow-up with just enough of its conversation to show it in the list. */
+export interface FollowUpStatus extends FollowUp {
+	/** The conversation's subject now; null if it has been deleted. */
+	subject: string | null;
+	/** Someone other than this mailbox has written since the reminder was set. */
+	replied: boolean;
+}
+
+export interface FollowUpsSettings {
+	enabled: boolean;
+	followUps: FollowUp[];
+}
+
+export interface FollowUpsSettingsUpdate {
+	enabled?: boolean;
+	followUps?: FollowUp[];
+}
+
+export const FOLLOW_UP_LIMITS = {
+	followUps: 200,
+	/** How far ahead a reminder can be pushed, to keep an old client from storing nonsense. */
+	days: 400,
 } as const;
 
 // ---- AI Assistant -----------------------------------------------------------

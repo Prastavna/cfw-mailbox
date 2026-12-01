@@ -19,6 +19,7 @@ import { useExtensionReady, useReadyExtensions, useTrackingSettings } from "~/li
 import { formatSize } from "~/lib/format";
 import { presetTime, snoozeLabel } from "~/lib/snooze";
 import { schedulePresets } from "~/lib/schedule";
+import { announceDraftSent, announceDraftUnsent } from "~/components/extensions/events";
 import { composerActions } from "~/components/extensions/registry";
 import { ToolbarButton } from "~/components/mail/ToolbarButton";
 import { cn } from "~/lib/utils";
@@ -373,6 +374,15 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 			const id = await persist(true);
 			const result = await draftsApi.send(mailbox.id, id, at);
 			dirty.current = false;
+			// Extensions that follow sends (follow-ups) hear about it before the window goes.
+			await announceDraftSent({
+				mailboxId: mailbox.id,
+				composerId: win.key,
+				draftId: result.draftId,
+				threadId: result.threadId,
+				sendAt: result.sendAt,
+				scheduled: result.status === "scheduled",
+			});
 			close(win.key);
 			announceSent(result);
 			if (latest.current.trackOpens && result.tracking === "off") {
@@ -395,6 +405,7 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 				try {
 					const draft = await draftsApi.cancelSend(mailbox.id, result.draftId);
 					composer.openDraft(draft.id, draft.subject || "New Message");
+					await announceDraftUnsent({ mailboxId: mailbox.id, draftId: result.draftId });
 					toast(result.status === "scheduled" ? "Schedule cancelled." : "Sending undone.");
 				} catch (err) {
 					toast.error((err as Error).message);
@@ -593,6 +604,7 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 					<open.Panel
 						editor={editor}
 						mailboxId={mailbox.id}
+						composerId={win.key}
 						parentMessageId={initial.parent?.messageId}
 						subject={subject}
 						to={[...to, ...cc]}
