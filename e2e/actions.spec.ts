@@ -19,8 +19,16 @@ test("archive with undo, star, labels, Trash and delete forever", async ({ page,
 	await page.getByLabel("Label name").fill("Receipts");
 	await page.getByRole("button", { name: "Create" }).click();
 	await expect(sidebar(page).getByRole("link", { name: "Receipts" })).toBeVisible();
+
+	// The Labels section folds away, and back, from its heading.
+	const labelsToggle = sidebar(page).getByRole("button", { name: "Labels" });
+	await labelsToggle.click();
+	await expect(sidebar(page).getByRole("link", { name: "Receipts" })).toBeHidden();
+	await labelsToggle.click();
+	await expect(sidebar(page).getByRole("link", { name: "Receipts" })).toBeVisible();
+
 	await row(page, "Charlie invoice").getByRole("checkbox").click();
-	await page.getByRole("button", { name: "Labels" }).click();
+	await page.getByRole("main").getByRole("button", { name: "Labels" }).click();
 	await page.getByRole("menuitemcheckbox", { name: "Receipts" }).click();
 	await page.keyboard.press("Escape");
 	await expect(row(page, "Charlie invoice")).toContainText("Receipts");

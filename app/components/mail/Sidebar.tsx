@@ -1,5 +1,5 @@
-import { BookUser, EllipsisVertical, Pencil, Plus } from "lucide-react";
-import { Suspense, useState } from "react";
+import { BookUser, ChevronDown, EllipsisVertical, Pencil, Plus } from "lucide-react";
+import { Suspense, useEffect, useState } from "react";
 import { NavLink, useNavigate, useParams } from "react-router";
 import { toast } from "sonner";
 import type { Label } from "../../../shared/api";
@@ -24,6 +24,8 @@ interface SidebarProps {
 	readOnly?: boolean;
 }
 
+const LABELS_COLLAPSED_KEY = "cfw-mailbox:labels-collapsed";
+
 function countFor(label: Label | undefined, mode: "unread" | "total" | "none"): number {
 	if (!label || mode === "none") return 0;
 	return mode === "unread" ? label.unread : label.total;
@@ -33,11 +35,32 @@ export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onC
 	const userLabels = labels?.filter((l) => l.type === "user") ?? [];
 	const [dialog, setDialog] = useState<{ mode: "create" } | { mode: "edit"; label: Label } | null>(null);
 	const [removing, setRemoving] = useState<Label | null>(null);
+	const [labelsOpen, setLabelsOpen] = useState(true);
 	const navigate = useNavigate();
 	const { folder } = useParams();
 	const ready = useReadyExtensions();
 	const pages = sidebarPages(ready);
 	const panels = sidebarPanels(ready);
+
+	// Read after mount: the app renders on the server first, where storage doesn't exist.
+	useEffect(() => {
+		try {
+			if (localStorage.getItem(LABELS_COLLAPSED_KEY) === "1") setLabelsOpen(false);
+		} catch {
+			// Storage unavailable; start expanded.
+		}
+	}, []);
+
+	const toggleLabels = () => {
+		setLabelsOpen((wasOpen) => {
+			try {
+				localStorage.setItem(LABELS_COLLAPSED_KEY, wasOpen ? "1" : "0");
+			} catch {
+				// Not important.
+			}
+			return !wasOpen;
+		});
+	};
 
 	const item = (to: string, name: string, Icon: typeof UserLabelIcon, count: number, opts: { color?: string | null; menu?: React.ReactNode } = {}) => {
 		const link = (
@@ -108,7 +131,7 @@ export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onC
 	);
 
 	return (
-		<nav aria-label="Folders" className={cn("flex h-full flex-col gap-1 py-2", collapsed ? "items-center px-2" : "pr-3")}>
+		<nav aria-label="Folders" className={cn("flex min-h-full flex-col gap-1 py-2", collapsed ? "items-center px-2" : "pr-3")}>
 			<div className={cn("mb-3", collapsed ? "" : "pl-2")}>
 				{onCompose && (
 					<Button
@@ -130,8 +153,16 @@ export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onC
 			)}
 
 			{!collapsed && (
-				<div className="mt-4 mb-1 flex items-center justify-between pr-1 pl-6">
-					<h2 className="text-sm font-medium">Labels</h2>
+				<div className="mt-4 mb-1 flex items-center justify-between pr-1 pl-5">
+					<button
+						type="button"
+						onClick={toggleLabels}
+						aria-expanded={labelsOpen}
+						className="flex items-center gap-1 rounded px-1 py-0.5 text-sm font-medium hover:bg-mail-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+					>
+						Labels
+						<ChevronDown className={cn("size-4 text-muted-foreground transition-transform", !labelsOpen && "-rotate-90")} aria-hidden />
+					</button>
 					{!readOnly && (
 						<Tooltip>
 							<TooltipTrigger asChild>
@@ -144,9 +175,10 @@ export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onC
 					)}
 				</div>
 			)}
-			{userLabels.map((l) =>
-				item(`/mail/${mailboxId}/${l.id}`, l.name, UserLabelIcon, l.unread, { color: l.color, menu: readOnly ? undefined : labelMenu(l) }),
-			)}
+			{labelsOpen &&
+				userLabels.map((l) =>
+					item(`/mail/${mailboxId}/${l.id}`, l.name, UserLabelIcon, l.unread, { color: l.color, menu: readOnly ? undefined : labelMenu(l) }),
+				)}
 
 			<div className={cn("mt-4 border-t pt-3", collapsed && "w-12")}>
 				{item(`/mail/${mailboxId}/contacts`, "Contacts", BookUser, 0)}
@@ -154,8 +186,8 @@ export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onC
 			</div>
 
 			{panels.length > 0 && (
-				// `empty:hidden` keeps the separator out of the way when no panel has anything to show.
-				<div className="mt-4 border-t pt-3 empty:hidden">
+				// Pinned to the bottom of the sidebar; `empty:hidden` keeps the separator out of the way when no panel has anything to show.
+				<div className="sticky bottom-0 mt-auto border-t bg-mail-canvas pt-3 empty:hidden">
 					{panels.map((panel) => (
 						<Suspense key={panel.id} fallback={null}>
 							<panel.Component mailboxId={mailboxId} collapsed={collapsed} onNavigate={onNavigate} />
