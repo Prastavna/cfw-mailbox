@@ -17,6 +17,9 @@ const ALLOWED_REPOS = new Set(["Prastavna/cfw-mailbox", "cloudflare/agentic-inbo
 /** Hosts that would mean another deployment of this app. AGENTS.md names them as examples, so it is skipped. */
 const FOREIGN_HOSTS = ["workers.dev", "pages.dev", "vercel.app", "netlify.app", "ngrok"];
 
+/** This script and AGENTS.md name the rules, so they are not scanned for them. */
+const EXCLUDED = [":!AGENTS.md", ":!scripts/check-isolation.mjs"];
+
 const failures = [];
 const fail = (message) => failures.push(message);
 
@@ -31,7 +34,7 @@ function git(...args) {
 }
 
 const matches = (pattern) =>
-	git("grep", "-lIE", pattern, "--", ".", ":!AGENTS.md").split("\n").filter(Boolean);
+	git("grep", "-lIE", pattern, "--", ".", ...EXCLUDED).split("\n").filter(Boolean);
 
 process.chdir(git("rev-parse", "--show-toplevel").trim());
 
@@ -65,7 +68,7 @@ for (const host of FOREIGN_HOSTS) {
 }
 
 // 4. Links only to this repository (plus its upstream inspiration and the skills CLI).
-const links = git("grep", "-IohE", "github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", "--", ".", ":!AGENTS.md")
+const links = git("grep", "-IohE", "github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", "--", ".", ...EXCLUDED)
 	.split("\n")
 	.filter(Boolean)
 	.map((link) => link.replace("github.com/", "").replace(/\.git$/, ""));
@@ -74,7 +77,7 @@ for (const link of new Set(links)) {
 }
 
 // 5. Nothing that only resolves on one machine.
-const absolute = git("grep", "-nIE", "/(home|Users)/[A-Za-z0-9._-]+/", "--", ".", ":!AGENTS.md").trim();
+const absolute = git("grep", "-nIE", "/(home|Users)/[A-Za-z0-9._-]+/", "--", ".", ...EXCLUDED).trim();
 if (absolute) fail(`absolute paths outside this checkout:\n${absolute}`);
 
 if (failures.length) {
