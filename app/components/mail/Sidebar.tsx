@@ -1,4 +1,4 @@
-import { BookUser, ChevronDown, EllipsisVertical, Pencil, Plus } from "lucide-react";
+import { BookUser, ChevronDown, EllipsisVertical, Pencil, Plus, SlidersHorizontal } from "lucide-react";
 import { Suspense, useEffect, useState } from "react";
 import { NavLink, useNavigate, useParams } from "react-router";
 import { toast } from "sonner";
@@ -185,16 +185,15 @@ export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onC
 				{pages.map((p) => item(`/mail/${mailboxId}/ext/${p.id}`, p.label, p.icon, 0))}
 			</div>
 
-			{panels.length > 0 && (
-				// Pinned to the bottom of the sidebar; `empty:hidden` keeps the separator out of the way when no panel has anything to show.
-				<div className="sticky bottom-0 mt-auto border-t bg-mail-canvas pt-3 empty:hidden">
-					{panels.map((panel) => (
-						<Suspense key={panel.id} fallback={null}>
-							<panel.Component mailboxId={mailboxId} collapsed={collapsed} onNavigate={onNavigate} />
-						</Suspense>
-					))}
-				</div>
-			)}
+			<div className="sticky bottom-0 mt-auto border-t bg-mail-canvas pt-3">
+				{panels.map((panel) => (
+					<Suspense key={panel.id} fallback={null}>
+						<panel.Component mailboxId={mailboxId} collapsed={collapsed} onNavigate={onNavigate} />
+					</Suspense>
+				))}
+				{/* Below every extension panel, including the mini calendar. */}
+				{item(`/mail/${mailboxId}/advanced`, "Advanced", SlidersHorizontal, 0)}
+			</div>
 
 			<LabelDialog
 				open={dialog !== null}
