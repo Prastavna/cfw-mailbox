@@ -17,7 +17,7 @@ app/                 React UI
 shared/              Types and helpers used by both browser and Worker
 workers/
   app.ts             Worker entry: /api → Hono, everything else → React Router
-  index.ts           Dispatch: /api, /t/ (tracking), /internal/import, /mcp
+  index.ts           Dispatch: /api, /t/ (open pixel), /c/ (click redirect), /internal/import, /mcp
   api/               HTTP API
   auth/access.ts     Cloudflare Access JWT verification (+ local dev mode)
   registry/          RegistryDO: domains, mailboxes, members (one global instance)
