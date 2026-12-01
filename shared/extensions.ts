@@ -28,6 +28,10 @@ export const EXTENSIONS = {
 		name: "Unsubscribe",
 		description: "Find a newsletter's unsubscribe link in the message itself, and use one-click where the sender supports it.",
 	},
+	calendar: {
+		name: "Calendar",
+		description: "A personal calendar in the sidebar: add events and see your month at a glance.",
+	},
 } as const satisfies Record<string, { name: string; description: string }>;
 
 /** Derived, so a new entry above is a new ID everywhere (and every switch must handle it). */
@@ -167,6 +171,37 @@ export const UNSUBSCRIBE_LIMITS = {
 	headerBytes: 64 * 1024,
 	/** The sender's endpoint must answer within this. */
 	timeoutMs: 8000,
+} as const;
+
+// ---- Calendar ---------------------------------------------------------------
+
+export interface CalendarEvent {
+	id: string;
+	/** Local date, YYYY-MM-DD: the day it belongs to on your wall. */
+	date: string;
+	/** 24-hour HH:MM, or null for an all-day event. */
+	time: string | null;
+	title: string;
+	note: string;
+	createdAt: number;
+}
+
+export interface CalendarSettings {
+	enabled: boolean;
+	events: CalendarEvent[];
+}
+
+export interface CalendarSettingsUpdate {
+	enabled?: boolean;
+	events?: CalendarEvent[];
+}
+
+export const CALENDAR_LIMITS = {
+	events: 500,
+	title: 120,
+	note: 1000,
+	/** The whole settings row. */
+	bytes: 256_000,
 } as const;
 
 // ---- AI Assistant -----------------------------------------------------------

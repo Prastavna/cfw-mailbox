@@ -13,6 +13,7 @@ import { EXTENSIONS, type ExtensionId, type ExtensionInfo } from "../shared/exte
 import type { AppEnv } from "../workers/api/common";
 import { aiRoutes } from "./ai/routes";
 import { getAiSettings, isReady } from "./ai/settings";
+import { calendarRoutes, getCalendarSettings } from "./calendar/routes";
 import { followUpsRoutes, getFollowUpsSettings } from "./followups/routes";
 import { getTemplatesSettings, templatesRoutes } from "./templates/routes";
 import { getTrackingSettings, trackingRoutes } from "./tracking/routes";
@@ -63,6 +64,13 @@ const SERVERS: Record<ExtensionId, Omit<ExtensionServer, "id">> = {
 			return { enabled: unsubscribe.enabled, ready: true };
 		},
 		routes: unsubscribeRoutes,
+	},
+	calendar: {
+		status: async (env, email) => {
+			const calendar = await getCalendarSettings(env, email);
+			return { enabled: calendar.enabled, ready: true };
+		},
+		routes: calendarRoutes,
 	},
 };
 

@@ -5,6 +5,8 @@ import type {
 	AiModelOption,
 	AiSettings,
 	AiSettingsUpdate,
+	CalendarSettings,
+	CalendarSettingsUpdate,
 	ExtensionId,
 	ExtensionInfo,
 	FollowUpsSettings,
@@ -31,6 +33,7 @@ export const extensionKeys = {
 	followUpStatus: (mailboxId: string) => ["extensions", "followups", "status", mailboxId] as const,
 	unsubscribe: ["extensions", "unsubscribe"] as const,
 	unsubscribeInfo: (mailboxId: string, threadId: string) => ["extensions", "unsubscribe", "info", mailboxId, threadId] as const,
+	calendar: ["extensions", "calendar"] as const,
 };
 
 export function useExtensions() {
@@ -166,6 +169,22 @@ export function useOneClickUnsubscribe(mailboxId: string) {
 			apiFetch<{ ok: true }>("/extensions/unsubscribe/one-click", { method: "POST", body: JSON.stringify({ mailboxId, messageId }) }),
 		onSuccess: () => {
 			queryClient.invalidateQueries({ queryKey: extensionKeys.unsubscribe });
+		},
+	});
+}
+
+export function useCalendar(enabled = true) {
+	return useQuery({ queryKey: extensionKeys.calendar, queryFn: () => apiFetch<CalendarSettings>("/extensions/calendar"), enabled });
+}
+
+export function useSaveCalendar() {
+	const queryClient = useQueryClient();
+	return useMutation({
+		mutationFn: (update: CalendarSettingsUpdate) =>
+			apiFetch<CalendarSettings>("/extensions/calendar", { method: "PUT", body: JSON.stringify(update) }),
+		onSuccess: (saved) => {
+			queryClient.setQueryData(extensionKeys.calendar, saved);
+			queryClient.invalidateQueries({ queryKey: extensionKeys.all, exact: true });
 		},
 	});
 }

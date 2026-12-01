@@ -1,7 +1,15 @@
 import type { UIMessage } from "ai";
 import type { Me } from "../../shared/api";
 import { normalizeAddress } from "../../shared/address";
-import { EXTENSIONS, type ExtensionId, type ExtensionInfo, type FollowUpsSettings, type TemplatesSettings, type UnsubscribeSettings } from "../../shared/extensions";
+import {
+	EXTENSIONS,
+	type CalendarSettings,
+	type ExtensionId,
+	type ExtensionInfo,
+	type FollowUpsSettings,
+	type TemplatesSettings,
+	type UnsubscribeSettings,
+} from "../../shared/extensions";
 import * as ai from "./ai";
 import { blobToDataUrl } from "./files";
 import { parseVCards } from "../../shared/vcard";
@@ -46,12 +54,14 @@ export function createDemoServer(world: DemoWorld) {
 	const templates: TemplatesSettings = { enabled: false, templates: [] };
 	const followUps: FollowUpsSettings = { enabled: false, followUps: [] };
 	const unsubscribe: UnsubscribeSettings = { enabled: false, history: [] };
+	const calendar: CalendarSettings = { enabled: false, events: [] };
 	const demoStatus: Record<ExtensionId, () => { enabled: boolean; ready: boolean }> = {
 		ai: () => ({ enabled: world.ai.enabled, ready: world.isReady }),
 		tracking: () => ({ enabled: world.tracking.enabled, ready: world.tracking.ready }),
 		templates: () => ({ enabled: templates.enabled, ready: true }),
 		followups: () => ({ enabled: followUps.enabled, ready: true }),
 		unsubscribe: () => ({ enabled: unsubscribe.enabled, ready: true }),
+		calendar: () => ({ enabled: calendar.enabled, ready: true }),
 	};
 	on("GET", "/extensions", (): ExtensionInfo[] =>
 		(Object.keys(EXTENSIONS) as ExtensionId[]).map((id) => ({ id, ...EXTENSIONS[id], ...demoStatus[id]() })),
@@ -143,6 +153,14 @@ export function createDemoServer(world: DemoWorld) {
 	});
 	on("POST", "/extensions/unsubscribe/one-click", () => {
 		throw new HttpError(400, "This sender doesn't offer one-click unsubscribe in the demo.");
+	});
+
+	on("GET", "/extensions/calendar", () => calendar);
+	on("PUT", "/extensions/calendar", async ({ body }) => {
+		const update = await body();
+		if (update.enabled !== undefined) calendar.enabled = update.enabled;
+		if (update.events) calendar.events = update.events.map((e: { createdAt?: number }) => ({ ...e, createdAt: e.createdAt ?? Date.now() }));
+		return calendar;
 	});
 
 	// Mailbox: reading and organising
