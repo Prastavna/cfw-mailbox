@@ -1,5 +1,5 @@
 import type { Editor } from "@tiptap/react";
-import { AlarmClock, Eye, LayoutTemplate, type LucideIcon, Sparkles } from "lucide-react";
+import { AlarmClock, Eye, LayoutTemplate, type LucideIcon, MailX, Sparkles } from "lucide-react";
 import { type ComponentType, lazy } from "react";
 import type { EmailAddress } from "../../../shared/api";
 import type { ExtensionId } from "../../../shared/extensions";
@@ -79,16 +79,20 @@ const AiSettingsDialog = lazy(() => import("./AiSettingsDialog").then((m) => ({ 
 const TrackingSettingsDialog = lazy(() => import("./TrackingSettingsDialog").then((m) => ({ default: m.TrackingSettingsDialog })));
 const TemplatesSettingsDialog = lazy(() => import("./TemplatesSettingsDialog").then((m) => ({ default: m.TemplatesSettingsDialog })));
 const FollowUpsSettingsDialog = lazy(() => import("./FollowUpsSettingsDialog").then((m) => ({ default: m.FollowUpsSettingsDialog })));
+const UnsubscribeSettingsDialog = lazy(() => import("./UnsubscribeSettingsDialog").then((m) => ({ default: m.UnsubscribeSettingsDialog })));
 const ComposeAssist = lazy(() => import("./ai/ComposeAssist").then((m) => ({ default: m.ComposeAssist })));
 const ThreadSummaryPanel = lazy(() => import("./ai/ThreadSummary").then((m) => ({ default: m.ThreadSummaryPanel })));
 const TemplatesPanel = lazy(() => import("./templates/TemplatesPanel").then((m) => ({ default: m.TemplatesPanel })));
 const TemplatesPage = lazy(() => import("./templates/TemplatesPage").then((m) => ({ default: m.TemplatesPage })));
 const FollowUpPanel = lazy(() => import("./followups/FollowUpPanel").then((m) => ({ default: m.FollowUpPanel })));
 const FollowUpsPage = lazy(() => import("./followups/FollowUpsPage").then((m) => ({ default: m.FollowUpsPage })));
+const UnsubscribePanel = lazy(() => import("./unsubscribe/UnsubscribePanel").then((m) => ({ default: m.UnsubscribePanel })));
+const UnsubscribePage = lazy(() => import("./unsubscribe/UnsubscribePage").then((m) => ({ default: m.UnsubscribePage })));
 
 const VIOLET = "text-violet-600 dark:text-violet-400";
 const AMBER = "text-amber-600 dark:text-amber-400";
 const BLUE = "text-blue-600 dark:text-blue-400";
+const ROSE = "text-rose-600 dark:text-rose-400";
 
 /**
  * The browser side of every extension. `Record<ExtensionId, …>` means a new entry in
@@ -123,6 +127,13 @@ export const EXTENSION_UI: Record<ExtensionId, ExtensionUi> = {
 		Settings: FollowUpsSettingsDialog,
 		composer: [{ id: "followup", label: "Follow up", icon: AlarmClock, iconClassName: BLUE, Panel: FollowUpPanel }],
 		page: { label: "Follow-ups", icon: AlarmClock, Component: FollowUpsPage },
+	},
+	unsubscribe: {
+		icon: MailX,
+		tone: "bg-gradient-to-br from-rose-500 to-pink-600 text-white",
+		Settings: UnsubscribeSettingsDialog,
+		thread: [{ id: "unsubscribe", label: "Unsubscribe", icon: MailX, iconClassName: ROSE, Panel: UnsubscribePanel }],
+		page: { label: "Unsubscribe", icon: MailX, Component: UnsubscribePage },
 	},
 };
 

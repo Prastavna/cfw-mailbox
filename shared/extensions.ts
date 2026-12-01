@@ -4,6 +4,8 @@
  * extension that's off adds nothing to the interface and refuses its API calls.
  */
 
+import type { EmailAddress } from "./api";
+
 /** Every extension the app knows about, in launcher order. Adding one starts here. */
 export const EXTENSIONS = {
 	ai: {
@@ -21,6 +23,10 @@ export const EXTENSIONS = {
 	followups: {
 		name: "Follow-ups",
 		description: "Set a reminder when you send, and get the conversation back if nobody replies in a few days.",
+	},
+	unsubscribe: {
+		name: "Unsubscribe",
+		description: "Find a newsletter's unsubscribe link in the message itself, and use one-click where the sender supports it.",
 	},
 } as const satisfies Record<string, { name: string; description: string }>;
 
@@ -119,6 +125,48 @@ export const FOLLOW_UP_LIMITS = {
 	followUps: 200,
 	/** How far ahead a reminder can be pushed, to keep an old client from storing nonsense. */
 	days: 400,
+} as const;
+
+// ---- Unsubscribe ------------------------------------------------------------
+
+export interface UnsubscribeInfo {
+	/** The message the link was read from. */
+	messageId: string;
+	/** Who sent it, so the panel can name them. */
+	sender: EmailAddress;
+	/** The mailing list's ID, when the message declares one. */
+	listId: string | null;
+	/** A page that unsubscribes in the browser. */
+	url: string | null;
+	/** RFC 8058 one-click is offered: an https target and the Post header. */
+	oneClick: boolean;
+	/** An address to write to instead, when the sender offers that. */
+	mailto: string | null;
+}
+
+export interface UnsubscribedSender {
+	id: string;
+	address: string;
+	name: string;
+	/** When the one-click request was made (ms since epoch). */
+	at: number;
+}
+
+export interface UnsubscribeSettings {
+	enabled: boolean;
+	history: UnsubscribedSender[];
+}
+
+export interface UnsubscribeSettingsUpdate {
+	enabled?: boolean;
+}
+
+export const UNSUBSCRIBE_LIMITS = {
+	history: 200,
+	/** How much of the raw message is read: headers only, with room for folding. */
+	headerBytes: 64 * 1024,
+	/** The sender's endpoint must answer within this. */
+	timeoutMs: 8000,
 } as const;
 
 // ---- AI Assistant -----------------------------------------------------------

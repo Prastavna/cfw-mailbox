@@ -14,6 +14,9 @@ import type {
 	TemplatesSettingsUpdate,
 	TrackingSettings,
 	TrackingSettingsUpdate,
+	UnsubscribeInfo,
+	UnsubscribeSettings,
+	UnsubscribeSettingsUpdate,
 } from "../../shared/extensions";
 import { ApiRequestError, apiFetch, apiUrl } from "./api";
 import { API_REDIRECT, handleExpiredSession, isSessionExpired } from "./session";
@@ -26,6 +29,8 @@ export const extensionKeys = {
 	templates: ["extensions", "templates"] as const,
 	followups: ["extensions", "followups"] as const,
 	followUpStatus: (mailboxId: string) => ["extensions", "followups", "status", mailboxId] as const,
+	unsubscribe: ["extensions", "unsubscribe"] as const,
+	unsubscribeInfo: (mailboxId: string, threadId: string) => ["extensions", "unsubscribe", "info", mailboxId, threadId] as const,
 };
 
 export function useExtensions() {
@@ -128,7 +133,45 @@ export function useSnoozeFollowUp(mailboxId: string) {
 	});
 }
 
-export function useAiSettings(enabled = true) {	return useQuery({ queryKey: extensionKeys.ai, queryFn: () => apiFetch<AiSettings>("/extensions/ai"), enabled });
+export function useUnsubscribe(enabled = true) {
+	return useQuery({ queryKey: extensionKeys.unsubscribe, queryFn: () => apiFetch<UnsubscribeSettings>("/extensions/unsubscribe"), enabled });
+}
+
+export function useSaveUnsubscribe() {
+	const queryClient = useQueryClient();
+	return useMutation({
+		mutationFn: (update: UnsubscribeSettingsUpdate) =>
+			apiFetch<UnsubscribeSettings>("/extensions/unsubscribe", { method: "PUT", body: JSON.stringify(update) }),
+		onSuccess: (saved) => {
+			queryClient.setQueryData(extensionKeys.unsubscribe, saved);
+			queryClient.invalidateQueries({ queryKey: extensionKeys.all, exact: true });
+		},
+	});
+}
+
+/** The unsubscribe choices in this conversation's newest received message. */
+export function useUnsubscribeInfo(mailboxId: string, threadId: string, enabled = true) {
+	return useQuery({
+		queryKey: extensionKeys.unsubscribeInfo(mailboxId, threadId),
+		queryFn: () => apiFetch<UnsubscribeInfo>(`/extensions/unsubscribe/info?mailboxId=${encodeURIComponent(mailboxId)}&threadId=${encodeURIComponent(threadId)}`),
+		enabled,
+		retry: false,
+	});
+}
+
+export function useOneClickUnsubscribe(mailboxId: string) {
+	const queryClient = useQueryClient();
+	return useMutation({
+		mutationFn: (messageId: string) =>
+			apiFetch<{ ok: true }>("/extensions/unsubscribe/one-click", { method: "POST", body: JSON.stringify({ mailboxId, messageId }) }),
+		onSuccess: () => {
+			queryClient.invalidateQueries({ queryKey: extensionKeys.unsubscribe });
+		},
+	});
+}
+
+export function useAiSettings(enabled = true) {
+	return useQuery({ queryKey: extensionKeys.ai, queryFn: () => apiFetch<AiSettings>("/extensions/ai"), enabled });
 }
 
 export function useSaveAiSettings() {

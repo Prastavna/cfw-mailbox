@@ -16,6 +16,7 @@ import { getAiSettings, isReady } from "./ai/settings";
 import { followUpsRoutes, getFollowUpsSettings } from "./followups/routes";
 import { getTemplatesSettings, templatesRoutes } from "./templates/routes";
 import { getTrackingSettings, trackingRoutes } from "./tracking/routes";
+import { getUnsubscribeSettings, unsubscribeRoutes } from "./unsubscribe/routes";
 
 export interface ExtensionServer {
 	id: ExtensionId;
@@ -55,6 +56,13 @@ const SERVERS: Record<ExtensionId, Omit<ExtensionServer, "id">> = {
 			return { enabled: followUps.enabled, ready: true };
 		},
 		routes: followUpsRoutes,
+	},
+	unsubscribe: {
+		status: async (env, email) => {
+			const unsubscribe = await getUnsubscribeSettings(env, email);
+			return { enabled: unsubscribe.enabled, ready: true };
+		},
+		routes: unsubscribeRoutes,
 	},
 };
 

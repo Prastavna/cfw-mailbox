@@ -1,7 +1,7 @@
 import type { UIMessage } from "ai";
 import type { Me } from "../../shared/api";
 import { normalizeAddress } from "../../shared/address";
-import { EXTENSIONS, type ExtensionId, type ExtensionInfo, type FollowUpsSettings, type TemplatesSettings } from "../../shared/extensions";
+import { EXTENSIONS, type ExtensionId, type ExtensionInfo, type FollowUpsSettings, type TemplatesSettings, type UnsubscribeSettings } from "../../shared/extensions";
 import * as ai from "./ai";
 import { blobToDataUrl } from "./files";
 import { parseVCards } from "../../shared/vcard";
@@ -45,11 +45,13 @@ export function createDemoServer(world: DemoWorld) {
 	// Every ID in shared/extensions.ts must have a status here, or this record doesn't type-check.
 	const templates: TemplatesSettings = { enabled: false, templates: [] };
 	const followUps: FollowUpsSettings = { enabled: false, followUps: [] };
+	const unsubscribe: UnsubscribeSettings = { enabled: false, history: [] };
 	const demoStatus: Record<ExtensionId, () => { enabled: boolean; ready: boolean }> = {
 		ai: () => ({ enabled: world.ai.enabled, ready: world.isReady }),
 		tracking: () => ({ enabled: world.tracking.enabled, ready: world.tracking.ready }),
 		templates: () => ({ enabled: templates.enabled, ready: true }),
 		followups: () => ({ enabled: followUps.enabled, ready: true }),
+		unsubscribe: () => ({ enabled: unsubscribe.enabled, ready: true }),
 	};
 	on("GET", "/extensions", (): ExtensionInfo[] =>
 		(Object.keys(EXTENSIONS) as ExtensionId[]).map((id) => ({ id, ...EXTENSIONS[id], ...demoStatus[id]() })),
@@ -122,6 +124,25 @@ export function createDemoServer(world: DemoWorld) {
 	on("DELETE", "/extensions/followups/draft/:draft", ({ params }) => {
 		followUps.followUps = followUps.followUps.filter((f) => f.draftId !== params[0]);
 		return followUps;
+	});
+
+	on("GET", "/extensions/unsubscribe", () => unsubscribe);
+	on("PUT", "/extensions/unsubscribe", async ({ body }) => {
+		const update = await body();
+		if (update.enabled !== undefined) unsubscribe.enabled = update.enabled;
+		return unsubscribe;
+	});
+	on("GET", "/extensions/unsubscribe/info", ({ url }) => {
+		const mailbox = mb(url.searchParams.get("mailboxId") ?? "");
+		const thread = mailbox.getThread(url.searchParams.get("threadId") ?? "");
+		if (!thread) throw new HttpError(404, "Thread not found");
+		const message = [...thread.messages].reverse().find((m) => m.hasRaw);
+		if (!message) throw new HttpError(404, "There's no received message here to check.");
+		// The demo keeps no raw messages, so there are no headers to read.
+		return { messageId: message.id, sender: message.from, listId: null, url: null, oneClick: false, mailto: null };
+	});
+	on("POST", "/extensions/unsubscribe/one-click", () => {
+		throw new HttpError(400, "This sender doesn't offer one-click unsubscribe in the demo.");
 	});
 
 	// Mailbox: reading and organising
