@@ -84,7 +84,8 @@ unsubscribeRoutes.get("/info", async (c) => {
 unsubscribeRoutes.post("/one-click", async (c) => {
 	const body = await parseBody(c.req.raw, OneClickBody);
 	const email = c.get("identity").email;
-	await requireMailboxRole(c, body.mailboxId);
+	// One-click POSTs to the sender, so it is a state change: viewers are read-only.
+	await requireMailboxRole(c, body.mailboxId, "member");
 	await rateLimit(c.env.HEAVY_LIMITER, email);
 
 	const settings = await getUnsubscribeSettings(c.env, email);

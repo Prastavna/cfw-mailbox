@@ -2,6 +2,7 @@ import { ExternalLink, Loader2, MailX, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "~/components/ui/button";
 import { useOneClickUnsubscribe, useUnsubscribeInfo } from "~/lib/extensions";
+import { useMailboxContext } from "~/lib/mailbox-context";
 import type { ThreadPanelProps } from "../registry";
 
 /**
@@ -10,13 +11,14 @@ import type { ThreadPanelProps } from "../registry";
  * anything else opens the sender's page or address.
  */
 export function UnsubscribePanel({ mailboxId, threadId, onClose }: ThreadPanelProps) {
+	const { readOnly } = useMailboxContext();
 	const info = useUnsubscribeInfo(mailboxId, threadId);
 	const oneClick = useOneClickUnsubscribe(mailboxId);
 	const data = info.data;
 	const name = data ? data.sender.name || data.sender.address : "";
 
 	const unsubscribe = async () => {
-		if (!data) return;
+		if (!data || readOnly) return;
 		try {
 			await oneClick.mutateAsync(data.messageId);
 			toast(`Unsubscribed from ${name}.`);
@@ -58,12 +60,16 @@ export function UnsubscribePanel({ mailboxId, threadId, onClose }: ThreadPanelPr
 					<p className="text-muted-foreground">From {name}</p>
 
 					{data.oneClick ? (
-						<div className="mt-3 flex flex-wrap items-center gap-2">
-							<Button size="sm" className="rounded-full" onClick={() => void unsubscribe()} disabled={oneClick.isPending}>
-								{oneClick.isPending ? "Unsubscribing…" : "Unsubscribe"}
-							</Button>
-							<span className="text-xs text-muted-foreground">The sender said this one click is enough.</span>
-						</div>
+						readOnly ? (
+							<p className="mt-3 text-muted-foreground">This mailbox is read-only for you, so you can't unsubscribe from here.</p>
+						) : (
+							<div className="mt-3 flex flex-wrap items-center gap-2">
+								<Button size="sm" className="rounded-full" onClick={() => void unsubscribe()} disabled={oneClick.isPending}>
+									{oneClick.isPending ? "Unsubscribing…" : "Unsubscribe"}
+								</Button>
+								<span className="text-xs text-muted-foreground">The sender said this one click is enough.</span>
+							</div>
+						)
 					) : data.url ? (
 						<div className="mt-3 flex flex-wrap items-center gap-2">
 							<Button size="sm" variant="outline" className="rounded-full" asChild>

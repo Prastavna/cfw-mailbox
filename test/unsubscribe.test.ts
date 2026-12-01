@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Mailbox, ThreadPage } from "../shared/api";
 import type { UnsubscribeInfo, UnsubscribeSettings } from "../shared/extensions";
 import { handleInbound } from "../workers/email/inbound";
+import { api } from "../workers/api";
+import { getRegistry } from "../workers/registry/RegistryDO";
 import { isPublicHttpsUrl, parseUnsubscribeHeaders } from "../extensions/unsubscribe/headers";
 import { eml, inbound, makeMailbox } from "./helpers";
 
@@ -114,6 +116,33 @@ describe("the unsubscribe extension", () => {
 
 		const settings = await json<UnsubscribeSettings>("/api/extensions/unsubscribe");
 		expect(settings.history[0]).toMatchObject({ address: "news@example.test", name: "News" });
+	});
+
+	it("refuses one-click for a read-only viewer", async () => {
+		const mb = await makeMailbox();
+		const viewer = "viewer@example.test";
+		expect((await getRegistry(env).setMember(mb.id, viewer, "viewer")).ok).toBe(true);
+		await deliver(mb, { ...news, subject: "Weekly", messageId: "w1@sender.test", text: "Hello", extraHeaders: ONE_CLICK });
+		const page = await json<ThreadPage>(`/api/mailboxes/${mb.id}/threads?label=INBOX`);
+		const info = await json<UnsubscribeInfo>(`/api/extensions/unsubscribe/info?mailboxId=${mb.id}&threadId=${page.threads[0]!.id}`);
+
+		const asViewer = (path: string, init?: RequestInit) =>
+			api.fetch(new Request(`${BASE}${path}`, init), { ...env, DEV_USER_EMAIL: viewer });
+		// A viewer may enable the extension for themselves, but not make the mailbox act.
+		const enabled = await asViewer("/api/extensions/unsubscribe", {
+			method: "PUT",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ enabled: true }),
+		});
+		expect(enabled.status).toBe(200);
+
+		const res = await asViewer("/api/extensions/unsubscribe/one-click", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ mailboxId: mb.id, messageId: info.messageId }),
+		});
+		expect(res.status).toBe(403);
+		expect(calls).toHaveLength(0);
 	});
 
 	it("refuses one-click when the sender didn't offer it", async () => {
