@@ -16,9 +16,16 @@ fixtures, CI or commit messages.
 - Don't hard-code a production hostname as a default. Origins are derived from
   the request (`APP_ORIGIN` falls back to the origin that sent the message);
   examples use `example.com`, `example.test` or `localhost` only.
-- Don't link to hosted copies or mirrors of this app.
+- Don't link to hosted copies or mirrors of this app, except the fake-data demo
+  below.
 - If a change seems to need a new domain, hostname or outbound host, stop and
   ask first.
+
+The one exception is the static demo published by `.github/workflows/pages.yml`
+at the repository's GitHub Pages URL. It answers every API call in the browser
+from invented mail in `app/demo/seed.ts`, talks to no server and carries no real
+domain. Keep it that way: never point the demo at the real API, real mail or a
+production hostname.
 
 ## Commits: this repository only
 
