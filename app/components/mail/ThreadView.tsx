@@ -56,7 +56,7 @@ import { ActionBar } from "./ActionBar";
 import { AttachmentList } from "./AttachmentList";
 import { EmailBody } from "./EmailBody";
 import { SummarizeButton, SummaryCard, useThreadSummary } from "~/components/extensions/ai/ThreadSummary";
-import { useAiReady } from "~/lib/extensions";
+import { useExtensionReady } from "~/lib/extensions";
 import { ContactDialog } from "~/components/contacts/ContactDialog";
 import { useContactFor } from "~/lib/address-book";
 
@@ -95,7 +95,7 @@ export function ThreadView({ mailboxId, mailboxAddress, threadId, backHref, curr
 	const initialised = useRef<string | null>(null);
 	const queryClient = useQueryClient();
 	const [snoozeOpen, setSnoozeOpen] = useState(false);
-	const aiReady = useAiReady();
+	const aiReady = useExtensionReady("ai");
 	const summary = useThreadSummary(mailboxId, threadId);
 
 	useEffect(() => {

@@ -48,9 +48,10 @@ e2e/ai.spec.ts + fake-llm.ts  end-to-end tests against a local fake provider
    abort signal and use `maxRetries: 1`.
 5. **Limits** — `AI_LIMITER` is 20 requests/minute/user. Every AI route calls
    `rateLimit` before doing work.
-6. **UI** — hooks in `app/lib/extensions.ts` (`useAiReady`, `useAiSettings`,
-   `useSaveAiSettings`, `useAiModels`, `useAiRun`, `streamAiText`). The
-   composer/thread/top bar only show AI controls when `useAiReady()` is true.
+6. **UI** — hooks in `app/lib/extensions.ts` (`useExtensionReady("ai")`,
+    `useAiSettings`, `useSaveAiSettings`, `useAiModels`, `useAiRun`,
+    `streamAiText`). The composer/thread/top bar only show AI controls when
+    `useExtensionReady("ai")` is true.
 
 ## Providers
 

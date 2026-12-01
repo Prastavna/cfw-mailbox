@@ -4,7 +4,7 @@ import { APICallError, type LanguageModel } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ThreadPage } from "../shared/api";
-import type { AiSettings, ExtensionInfo } from "../shared/extensions";
+import { EXTENSIONS, type AiSettings, type ExtensionInfo } from "../shared/extensions";
 import { api } from "../workers/api";
 import { handleInbound } from "../workers/email/inbound";
 import { type AiConfig, aiModels } from "../extensions/ai/models";
@@ -98,6 +98,8 @@ describe("AI Assistant settings", () => {
 			expect.objectContaining({ id: "ai", name: "AI Assistant", enabled: false, ready: false }),
 			expect.objectContaining({ id: "tracking", name: "Open Tracking", enabled: false, ready: true }),
 		]);
+		// The endpoint comes from the registry, so a new extension can't be missing here.
+		expect(list.map((e) => e.id).sort()).toEqual(Object.keys(EXTENSIONS).sort());
 		const ai = await (await call("/api/extensions/ai")).json<AiSettings>();
 		expect(ai).toMatchObject({ enabled: false, provider: "anthropic", hasKey: false, canStoreKeys: true });
 	});

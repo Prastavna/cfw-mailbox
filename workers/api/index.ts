@@ -24,7 +24,8 @@ import { addressInDomains, domainOf, isValidAddress, isValidDomain, normalizeAdd
 import { authenticate } from "../auth/access";
 import { exportMbox } from "../email/export";
 import { createZip, uniqueNames, type ZipEntry } from "../email/zip";
-import { extensionRoutes, mailboxAiRoutes } from "../../extensions/ai/routes";
+import { mailboxAiRoutes } from "../../extensions/ai/routes";
+import { extensionRoutes } from "../../extensions/routes";
 import { getTrackingSettings } from "../../extensions/tracking/routes";
 import { HttpError } from "../lib/http";
 import { type AppEnv, parseBody, parseOptionalBody, rateLimit } from "./common";

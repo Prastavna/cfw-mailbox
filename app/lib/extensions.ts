@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ApiError } from "../../shared/api";
-import type { AiModelOption, AiSettings, AiSettingsUpdate, ExtensionInfo, TrackingSettings, TrackingSettingsUpdate } from "../../shared/extensions";
+import type { AiModelOption, AiSettings, AiSettingsUpdate, ExtensionId, ExtensionInfo, TrackingSettings, TrackingSettingsUpdate } from "../../shared/extensions";
 import { ApiRequestError, apiFetch, apiUrl } from "./api";
 import { API_REDIRECT, handleExpiredSession, isSessionExpired } from "./session";
 
@@ -16,18 +16,11 @@ export function useExtensions() {
 	return useQuery({ queryKey: extensionKeys.all, queryFn: () => apiFetch<ExtensionInfo[]>("/extensions"), staleTime: 60_000 });
 }
 
-/** True when the user has turned the AI Assistant on and it has what it needs to run. */
-export function useAiReady(): boolean {
+/** True when the user has turned this extension on and it has what it needs to run. */
+export function useExtensionReady(id: ExtensionId): boolean {
 	const { data } = useExtensions();
-	const ai = data?.find((e) => e.id === "ai");
-	return !!ai?.enabled && ai.ready;
-}
-
-/** True when the user has turned Open Tracking on and the server has a secret. */
-export function useTrackingReady(): boolean {
-	const { data } = useExtensions();
-	const tracking = data?.find((e) => e.id === "tracking");
-	return !!tracking?.enabled && tracking.ready;
+	const extension = data?.find((e) => e.id === id);
+	return !!extension?.enabled && extension.ready;
 }
 
 export function useTrackingSettings(enabled = true) {

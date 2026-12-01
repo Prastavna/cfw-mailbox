@@ -4,7 +4,20 @@
  * extension that's off adds nothing to the interface and refuses its API calls.
  */
 
-export type ExtensionId = "ai" | "tracking";
+/** Every extension the app knows about, in launcher order. Adding one starts here. */
+export const EXTENSIONS = {
+	ai: {
+		name: "AI Assistant",
+		description: "Summarise conversations, draft replies, rewrite text and ask questions about your mail, with your own AI provider.",
+	},
+	tracking: {
+		name: "Open Tracking",
+		description: "See when someone fetches an image in a message you send. Approximate: mail apps and privacy proxies can fetch or block images for you.",
+	},
+} as const satisfies Record<string, { name: string; description: string }>;
+
+/** Derived, so a new entry above is a new ID everywhere (and every switch must handle it). */
+export type ExtensionId = keyof typeof EXTENSIONS;
 
 export interface ExtensionInfo {
 	id: ExtensionId;
@@ -14,17 +27,6 @@ export interface ExtensionInfo {
 	/** Whether the extension has what it needs to run (for AI: a provider, key and model). */
 	ready: boolean;
 }
-
-export const EXTENSIONS: Record<ExtensionId, { name: string; description: string }> = {
-	ai: {
-		name: "AI Assistant",
-		description: "Summarise conversations, draft replies, rewrite text and ask questions about your mail, with your own AI provider.",
-	},
-	tracking: {
-		name: "Open Tracking",
-		description: "See when someone fetches an image in a message you send. Approximate: mail apps and privacy proxies can fetch or block images for you.",
-	},
-};
 
 // ---- Open Tracking ----------------------------------------------------------
 

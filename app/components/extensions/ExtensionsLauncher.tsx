@@ -1,16 +1,12 @@
-import { Eye, Grip, Sparkles } from "lucide-react";
+import { Grip } from "lucide-react";
 import { useState } from "react";
 import type { ExtensionId, ExtensionInfo } from "../../../shared/extensions";
+import { EXTENSION_UI } from "./registry";
 import { Button } from "~/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "~/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
 import { useExtensions } from "~/lib/extensions";
 import { cn } from "~/lib/utils";
-
-const ICONS: Record<ExtensionId, { icon: typeof Sparkles; className: string }> = {
-	ai: { icon: Sparkles, className: "bg-gradient-to-br from-sky-500 via-violet-500 to-fuchsia-500 text-white" },
-	tracking: { icon: Eye, className: "bg-gradient-to-br from-emerald-500 to-teal-600 text-white" },
-};
 
 function status(e: ExtensionInfo) {
 	if (!e.enabled) return "Off";
@@ -44,7 +40,7 @@ export function ExtensionsLauncher({ onOpen }: { onOpen: (id: ExtensionId) => vo
 					) : (
 						<ul className="grid grid-cols-3 gap-1">
 							{data.map((e) => {
-								const { icon: Icon, className } = ICONS[e.id];
+								const { icon: Icon, tone } = EXTENSION_UI[e.id];
 								return (
 									<li key={e.id}>
 										<button
@@ -56,7 +52,7 @@ export function ExtensionsLauncher({ onOpen }: { onOpen: (id: ExtensionId) => vo
 											}}
 											title={e.description}
 										>
-											<span className={cn("flex size-11 items-center justify-center rounded-full", className, !e.enabled && "opacity-50 grayscale")}>
+											<span className={cn("flex size-11 items-center justify-center rounded-full", tone, !e.enabled && "opacity-50 grayscale")}>
 												<Icon className="size-5" aria-hidden />
 											</span>
 											<span className="text-xs leading-tight">{e.name}</span>

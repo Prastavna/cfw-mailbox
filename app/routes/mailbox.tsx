@@ -2,8 +2,7 @@ import { Pencil } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, Outlet, useLocation, useNavigate, useParams } from "react-router";
 import { AskInbox } from "~/components/extensions/ai/AskInbox";
-import { AiSettingsDialog } from "~/components/extensions/AiSettingsDialog";
-import { TrackingSettingsDialog } from "~/components/extensions/TrackingSettingsDialog";
+import { ExtensionHost } from "~/components/extensions/ExtensionHost";
 import { ComposeDock } from "~/components/mail/compose/ComposeWindow";
 import { Header } from "~/components/mail/Header";
 import { SettingsDialog, type SettingsTab } from "~/components/mail/SettingsDialog";
@@ -20,7 +19,7 @@ import type { ExtensionId } from "../../shared/extensions";
 import { useMailActions } from "~/lib/actions";
 import { rememberMailbox, useLabels, useMailboxEvents, useMe } from "~/lib/api";
 import { useComposer } from "~/lib/compose-store";
-import { useAiReady } from "~/lib/extensions";
+import { useExtensionReady } from "~/lib/extensions";
 import { useOfflineSync } from "~/lib/pwa";
 import type { MailboxContext } from "~/lib/mailbox-context";
 import { useShortcuts } from "~/lib/shortcuts";
@@ -74,7 +73,7 @@ function MailboxFrame({ me, mailbox }: { me: Me; mailbox: MailboxAccess }) {
 	const [helpOpen, setHelpOpen] = useState(false);
 	const [openExtension, setOpenExtension] = useState<ExtensionId | null>(null);
 	const [askOpen, setAskOpen] = useState(false);
-	const aiReady = useAiReady();
+	const aiReady = useExtensionReady("ai");
 	const navigate = useNavigate();
 	const go = (slug: string) => () => navigate(`/mail/${mailbox.id}/${slug}`);
 	useShortcuts({
@@ -170,8 +169,7 @@ function MailboxFrame({ me, mailbox }: { me: Me; mailbox: MailboxAccess }) {
 				)}
 				{!readOnly && <ComposeDock mailbox={mailbox} />}
 				<ShortcutsHelp open={helpOpen} onOpenChange={setHelpOpen} />
-				<AiSettingsDialog open={openExtension === "ai"} onOpenChange={(open) => setOpenExtension(open ? "ai" : null)} />
-				<TrackingSettingsDialog open={openExtension === "tracking"} onOpenChange={(open) => setOpenExtension(open ? "tracking" : null)} />
+				<ExtensionHost active={openExtension} onOpenChange={setOpenExtension} />
 				{aiReady && <AskInbox mailboxId={mailbox.id} open={askOpen} onOpenChange={setAskOpen} />}
 				<SettingsDialog
 					mailboxId={mailbox.id}

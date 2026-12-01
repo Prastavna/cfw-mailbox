@@ -7,6 +7,7 @@ app/                 React UI
   routes/            / → last mailbox; /mail/:mailboxId/:folder[/:threadId]
   components/mail/   Header, account switcher, sidebar, thread list, conversation view
   components/extensions/  Extensions launcher (the 9-dot menu) and each extension's UI
+    registry.ts        Which icon and settings dialog each extension gets
     compose/         Compose windows, TipTap editor, recipient chips
   lib/email-html.ts  Sanitises HTML mail for a sandboxed iframe (DOMPurify + CSP)
   lib/compose*.ts    Reply recipients, quoting, signature; compose window store
@@ -27,6 +28,7 @@ workers/
   lib/security-headers.ts  Headers added to every response
   lib/crypto.ts      Encrypts users' secrets (AI keys) with ENCRYPTION_KEY
 extensions/          Optional features, one folder each
+  registry.ts        The server list: /api/extensions, status per user, route mounting
   ai/                AI Assistant: provider config, prompts and routes
   tracking/          Open Tracking: signed pixel URLs and the public /t/ route
 public/sw.js         Service worker: offline app and mail, notifications (app/lib/pwa.ts drives it)
@@ -64,6 +66,33 @@ pnpm test:e2e             # end-to-end, against its own `pnpm dev` on port 5180
 ```
 
 The end-to-end tests keep their data in `.wrangler/e2e-state` and create a fresh mailbox per test, so they never touch your dev mail. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to use a Chromium you already have. The AI Assistant tests talk to a scripted, OpenAI-compatible fake provider that the test run starts on port 5181 (`e2e/fake-llm.ts`), so they need no key. The dev server they start has no remote bindings, so they don't need a Cloudflare login either (Workers AI isn't available there).
+
+## Adding an extension
+
+An extension is a folder plus three registry entries. The types enforce the
+entries: a new ID in `EXTENSIONS` doesn't compile until the server, client and
+demo registries know it.
+
+1. `shared/extensions.ts` — add `id`, `name` and `description` to `EXTENSIONS`.
+   `ExtensionId` is derived from that object.
+2. `extensions/<id>/` — the server side: `routes`, a Hono router mounted at
+   `/api/extensions/<id>`, and `status(env, email)`, which takes the stored row
+   and the env and returns `{ enabled, ready }`.
+3. `extensions/registry.ts` — add both to `SERVERS`. `GET /api/extensions` and
+   the route mounting iterate it, in declaration order.
+4. `app/components/extensions/registry.ts` — add the launcher icon, its colour
+   and the settings component. `ExtensionHost` renders whichever one the launcher
+   picks, so `mailbox.tsx` never changes.
+5. Gate the feature with `useExtensionReady("<id>")` and add its API client
+   hooks to `app/lib/extensions.ts`. Settings live per user in
+   `user_extensions.settings` (JSON, via `RegistryDO.saveUserExtension`); a
+   per-user secret goes in the row's `secret` column, and `ready` reports
+   whether the server has what the extension needs.
+6. `app/demo/server.ts` — the static demo answers `/extensions` from its own
+   `Record<ExtensionId, …>`, so it needs a status for the new ID too.
+
+Extensions are off until the user turns them on, user-scoped, and may not add
+another domain or host.
 
 ## Demo (GitHub Pages)
 

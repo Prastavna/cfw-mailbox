@@ -19,8 +19,6 @@ import {
 	type AiModelOption,
 	type AiSettings,
 	type AiThreadHit,
-	EXTENSIONS,
-	type ExtensionInfo,
 	REWRITE_MODES,
 	type RewriteMode,
 } from "../../shared/extensions";
@@ -30,8 +28,7 @@ import { getMailbox } from "../../workers/mailbox/MailboxDO";
 import { getRegistry } from "../../workers/registry/RegistryDO";
 import { type AiConfig, aiModels, listModels, providerName } from "./models";
 import { chatInstructions, formatThread, rewritePrompt, summarizePrompt, writePrompt } from "./prompts";
-import { getAiSettings, isReady, requireAiConfig, saveAiSettings } from "./settings";
-import { getTrackingSettings, trackingRoutes } from "../tracking/routes";
+import { getAiSettings, requireAiConfig, saveAiSettings } from "./settings";
 
 const SettingsBody = z.object({
 	enabled: z.boolean().optional(),
@@ -150,30 +147,18 @@ function model(c: AppContext, config: AiConfig): LanguageModel {
 
 const common = (c: AppContext) => ({ maxRetries: 1, abortSignal: c.req.raw.signal, onError: () => {} });
 
-// ---- /api/extensions --------------------------------------------------------
+// ---- /api/extensions/ai -----------------------------------------------------
 
-export const extensionRoutes = new Hono<AppEnv>();
+export const aiRoutes = new Hono<AppEnv>();
 
-extensionRoutes.get("/", async (c) => {
-	const email = c.get("identity").email;
-	const ai = await getAiSettings(c.env, email);
-	const tracking = await getTrackingSettings(c.env, email);
-	return c.json<ExtensionInfo[]>([
-		{ id: "ai", ...EXTENSIONS.ai, enabled: ai.enabled, ready: isReady(ai) },
-		{ id: "tracking", ...EXTENSIONS.tracking, enabled: tracking.enabled, ready: tracking.ready },
-	]);
-});
+aiRoutes.get("/", async (c) => c.json<AiSettings>(await getAiSettings(c.env, c.get("identity").email)));
 
-extensionRoutes.route("/tracking", trackingRoutes);
-
-extensionRoutes.get("/ai", async (c) => c.json<AiSettings>(await getAiSettings(c.env, c.get("identity").email)));
-
-extensionRoutes.put("/ai", async (c) => {
+aiRoutes.put("/", async (c) => {
 	const update = await parseBody(c.req.raw, SettingsBody);
 	return c.json<AiSettings>(await saveAiSettings(c.env, c.get("identity").email, update));
 });
 
-extensionRoutes.get("/ai/models", async (c) => {
+aiRoutes.get("/models", async (c) => {
 	await aiBudget(c);
 	const config = await requireAiConfig(c.env, c.get("identity").email, { whileDisabled: true, withoutModel: true });
 	try {
@@ -184,7 +169,7 @@ extensionRoutes.get("/ai/models", async (c) => {
 });
 
 /** A tiny request to check the key and model work. */
-extensionRoutes.post("/ai/test", async (c) => {
+aiRoutes.post("/test", async (c) => {
 	await aiBudget(c);
 	const config = await requireAiConfig(c.env, c.get("identity").email, { whileDisabled: true });
 	try {
@@ -195,7 +180,7 @@ extensionRoutes.post("/ai/test", async (c) => {
 	}
 });
 
-extensionRoutes.post("/ai/rewrite", async (c) => {
+aiRoutes.post("/rewrite", async (c) => {
 	const body = await parseBody(c.req.raw, RewriteBody);
 	await aiBudget(c);
 	const config = await requireAiConfig(c.env, c.get("identity").email);

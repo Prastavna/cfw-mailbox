@@ -1,6 +1,6 @@
 import type { UIMessage } from "ai";
 import type { Me } from "../../shared/api";
-import { EXTENSIONS, type ExtensionInfo } from "../../shared/extensions";
+import { EXTENSIONS, type ExtensionId, type ExtensionInfo } from "../../shared/extensions";
 import * as ai from "./ai";
 import { blobToDataUrl } from "./files";
 import { parseVCards } from "../../shared/vcard";
@@ -41,10 +41,14 @@ export function createDemoServer(world: DemoWorld) {
 	on("DELETE", "/admin/mailboxes/:id/members/:email", ({ params }) => void world.removeMember(params[0]!, decodeURIComponent(params[1]!)));
 
 	// Extensions
-	on("GET", "/extensions", (): ExtensionInfo[] => [
-		{ id: "ai", ...EXTENSIONS.ai, enabled: world.ai.enabled, ready: world.isReady },
-		{ id: "tracking", ...EXTENSIONS.tracking, enabled: world.tracking.enabled, ready: world.tracking.ready },
-	]);
+	// Every ID in shared/extensions.ts must have a status here, or this record doesn't type-check.
+	const demoStatus: Record<ExtensionId, () => { enabled: boolean; ready: boolean }> = {
+		ai: () => ({ enabled: world.ai.enabled, ready: world.isReady }),
+		tracking: () => ({ enabled: world.tracking.enabled, ready: world.tracking.ready }),
+	};
+	on("GET", "/extensions", (): ExtensionInfo[] =>
+		(Object.keys(EXTENSIONS) as ExtensionId[]).map((id) => ({ id, ...EXTENSIONS[id], ...demoStatus[id]() })),
+	);
 	on("GET", "/extensions/ai", () => world.ai);
 	on("PUT", "/extensions/ai", async ({ body }) => {
 		const { apiKey, ...rest } = await body();

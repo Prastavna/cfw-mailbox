@@ -28,7 +28,7 @@ app/components/extensions/
 app/components/mail/compose/
   ComposeWindow.tsx               “Track opens” switch, saved with the draft
 app/components/mail/ThreadView.tsx open status line on sent messages
-app/lib/extensions.ts             useTrackingReady, settings hooks
+app/lib/extensions.ts             useExtensionReady("tracking"), settings hooks
 test/tracking.test.ts             token, send, pixel, cleanup and migration tests
 e2e/tracking.spec.ts              settings, composer and status E2E
 ```
@@ -108,7 +108,8 @@ the composer starts the switch on. An explicit `trackOpens: false` still wins;
 this is a default, not enforcement.
 
 The launcher tile opens `TrackingSettingsDialog`. The composer shows the switch
-only when `useTrackingReady()` is true; a new draft follows `trackByDefault`,
+only when `useExtensionReady("tracking")` is true; a new draft follows
+`trackByDefault`,
 an existing draft keeps its saved choice. A new draft's switch stays disabled
 until the settings load, instead of showing an unknown value as off. The
 conversation shows “Tracking on · no open recorded yet” or “Open recorded ·
