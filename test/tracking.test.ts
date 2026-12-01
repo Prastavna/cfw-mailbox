@@ -328,6 +328,8 @@ describe("migration", () => {
 			sql.exec("ALTER TABLE messages DROP COLUMN tracking_origin");
 			sql.exec("ALTER TABLE messages DROP COLUMN track_opens");
 			sql.exec("ALTER TABLE messages DROP COLUMN queued_by");
+			// v13 added approvals; a v9 database doesn't have it yet.
+			sql.exec("DROP TABLE approvals");
 			sql.exec("DELETE FROM _migrations WHERE version >= 10");
 			runMigrations(state.storage, MAILBOX_MIGRATIONS);
 
@@ -339,6 +341,7 @@ describe("migration", () => {
 			expect(columns).toContain("tracking_origin");
 			expect(columns).toContain("queued_by");
 			expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'message_opens'").toArray()).toHaveLength(1);
+			expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'approvals'").toArray()).toHaveLength(1);
 			expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = 'message_opens_cleanup'").toArray()).toHaveLength(1);
 			expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = 'attachments_fts_insert'").toArray()).toHaveLength(0);
 		});

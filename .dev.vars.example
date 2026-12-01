@@ -28,10 +28,10 @@ REPLY_WEBHOOK_URL=
 # Optional bearer token sent with each reply-webhook request.
 REPLY_WEBHOOK_SECRET=
 
-# Optional MCP endpoint (`/mcp`) for Claude Code, Cursor and other MCP clients. Set a long
-# random token and tell clients `Authorization: Bearer <token>`. Without it, /mcp only accepts
-# a Cloudflare Access identity. MCP_USER_EMAIL is who the token acts as; it defaults to the
-# first address in ADMIN_EMAILS. See docs/mcp.md.
+# Legacy: the shared bearer token for the MCP endpoint (`/mcp`). Prefer API tokens from
+# Advanced → API tokens, which are scoped and can be revoked. Without either, /mcp only
+# accepts a Cloudflare Access identity. MCP_USER_EMAIL is who the legacy token acts as; it
+# defaults to the first address in ADMIN_EMAILS. See docs/mcp.md.
 MCP_TOKEN=
 MCP_USER_EMAIL=
 

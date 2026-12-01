@@ -284,7 +284,14 @@ export interface MailboxSettings {
 	/** Move mail from senders that fail authentication to Spam on arrival. */
 	spamFilter: boolean;
 	vacation: VacationSettings;
+	/** What API tokens may do with sends from this mailbox. */
+	agentSend: AgentSendMode;
+	/** Addresses (`person@example.com`) or whole domains (`@example.com`) tokens may send to without approval. */
+	allowedRecipients: string[];
 }
+
+/** `approve`: hold every send that isn't allowlisted. `draft_only`: tokens may only save drafts. */
+export type AgentSendMode = "approve" | "draft_only" | "auto";
 
 export const DEFAULT_VACATION: VacationSettings = {
 	enabled: false,
@@ -294,6 +301,112 @@ export const DEFAULT_VACATION: VacationSettings = {
 	endAt: null,
 	contactsOnly: false,
 };
+
+// ---- API tokens and agent send approvals ---------------------------------------
+
+/** What a token may do. `admin` covers token and deployment management. */
+export type Scope =
+	| "mail:read"
+	| "mail:send"
+	| "mail:draft"
+	| "mail:organize"
+	| "mailboxes:manage"
+	| "webhooks:manage"
+	| "admin";
+
+export const ALL_SCOPES: readonly Scope[] = [
+	"mail:read",
+	"mail:send",
+	"mail:draft",
+	"mail:organize",
+	"mailboxes:manage",
+	"webhooks:manage",
+	"admin",
+];
+
+export const SCOPE_INFO: Record<Scope, { name: string; description: string }> = {
+	"mail:read": { name: "Read mail", description: "List, search and open conversations, attachments and exports." },
+	"mail:send": { name: "Send", description: "Send drafts and compose-and-send. Sends may wait for approval." },
+	"mail:draft": { name: "Drafts", description: "Create, edit, attach to and discard drafts." },
+	"mail:organize": { name: "Organise", description: "Labels, filters, blocked senders, snooze and message changes." },
+	"mailboxes:manage": { name: "Mailbox settings", description: "Change the mailbox's settings, labels, filters and address book." },
+	"webhooks:manage": { name: "Webhooks", description: "Manage webhook endpoints and delivery logs." },
+	admin: { name: "Administration", description: "Manage API tokens, domains, mailboxes and members." },
+};
+
+/** A token as the API returns it: never the secret or its hash. */
+export interface ApiToken {
+	id: string;
+	name: string;
+	/** The person this token acts as. */
+	email: string;
+	scopes: Scope[];
+	/** Empty means every mailbox the email can access. */
+	mailboxIds: string[];
+	createdBy: string;
+	createdAt: number;
+	expiresAt: number | null;
+	lastUsedAt: number | null;
+	lastUsedIp: string | null;
+	revokedAt: number | null;
+}
+
+export interface CreateApiTokenRequest {
+	name: string;
+	email: string;
+	scopes: Scope[];
+	mailboxIds?: string[];
+	expiresInDays?: number;
+}
+
+export interface CreateApiTokenResponse {
+	/** `ttk_<id>_<secret>`; shown once and never stored. */
+	token: string;
+	tokenInfo: ApiToken;
+}
+
+export type ApprovalStatus = "pending" | "approved" | "rejected" | "sent" | "failed";
+
+/** A token's send waiting for a person to decide. */
+export interface ApprovalSummary {
+	id: string;
+	draftId: string;
+	threadId: string | null;
+	status: ApprovalStatus;
+	to: EmailAddress[];
+	cc: EmailAddress[];
+	bcc: EmailAddress[];
+	subject: string;
+	snippet: string;
+	attachmentCount: number;
+	/** The token ID (or, for the legacy MCP token, its label). */
+	requestedBy: string;
+	/** A display name for the requesting token. */
+	requestedByToken: string | null;
+	createdAt: number;
+	decidedBy: string | null;
+	decidedAt: number | null;
+	error: string | null;
+}
+
+/** A pending send with the draft's body, for preview and editing. */
+export interface ApprovalDetail extends ApprovalSummary {
+	html: string;
+	trackOpens: boolean;
+	attachments: AttachmentInfo[];
+}
+
+/** Returned by a send that was held instead of queued (HTTP 202). */
+export interface ApprovalHold {
+	status: "pending_approval";
+	approvalId: string;
+	mailboxId: string;
+}
+
+/** GET approvals?count=1 */
+export interface ApprovalCount {
+	count: number;
+}
 
 // ---- Organising ----------------------------------------------------------------
 

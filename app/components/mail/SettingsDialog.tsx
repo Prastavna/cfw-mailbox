@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, ShieldAlert, Trash2 } from "lucide-react";
+import { Download, ShieldAlert, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -65,6 +65,8 @@ export function SettingsDialog({ mailboxId, address, labels, open, onOpenChange,
 	const [signature, setSignature] = useState("");
 	const [undoSendSeconds, setUndoSendSeconds] = useState(5);
 	const [spamFilter, setSpamFilter] = useState(true);
+	const [agentSend, setAgentSend] = useState<MailboxSettings["agentSend"]>("approve");
+	const [allowedRecipients, setAllowedRecipients] = useState<string[]>([]);
 	const [vacation, setVacation] = useState<VacationSettings | null>(null);
 	const [firstDay, setFirstDay] = useState("");
 	const [lastDay, setLastDay] = useState("");
@@ -79,6 +81,8 @@ export function SettingsDialog({ mailboxId, address, labels, open, onOpenChange,
 		setSignature(data.signature);
 		setUndoSendSeconds(data.undoSendSeconds);
 		setSpamFilter(data.spamFilter ?? true);
+		setAgentSend(data.agentSend ?? "approve");
+		setAllowedRecipients(data.allowedRecipients ?? []);
 		setVacation(data.vacation);
 		setFirstDay(toDay(data.vacation.startAt));
 		setLastDay(toDay(data.vacation.endAt));
@@ -102,6 +106,8 @@ export function SettingsDialog({ mailboxId, address, labels, open, onOpenChange,
 					signature,
 					undoSendSeconds,
 					spamFilter,
+					agentSend,
+					allowedRecipients,
 					vacation: { ...vacation, startAt: dayStart(firstDay), endAt: dayEnd(lastDay) },
 				}),
 			});
@@ -171,6 +177,25 @@ export function SettingsDialog({ mailboxId, address, labels, open, onOpenChange,
 											))}
 										</select>
 									</div>
+								</div>
+								<div className="grid gap-2">
+									<FieldLabel htmlFor="agent-send">API token sends</FieldLabel>
+									<select
+										id="agent-send"
+										value={agentSend}
+										onChange={(e) => setAgentSend(e.target.value as MailboxSettings["agentSend"])}
+										className="h-8 max-w-sm rounded-md border bg-transparent px-2 text-sm"
+									>
+										<option value="approve">Wait for my approval (unless the recipient is allowed)</option>
+										<option value="draft_only">Only save drafts</option>
+										<option value="auto">Send automatically</option>
+									</select>
+									<p className="text-xs text-muted-foreground">
+										Applies to API tokens and MCP clients. People using the app always send straight away.
+									</p>
+									{agentSend === "approve" && (
+										<AllowedRecipientsEditor value={allowedRecipients} onChange={setAllowedRecipients} />
+									)}
 								</div>
 								<SpamSection mailboxId={mailboxId} enabled={spamFilter} onEnabledChange={setSpamFilter} />
 								<StorageSection mailboxId={mailboxId} />
@@ -274,6 +299,61 @@ function formatBytes(n: number): string {
 		i++;
 	}
 	return `${i === 0 ? n : n.toFixed(n < 10 ? 1 : 0)} ${units[i]}`;
+}
+
+/** Addresses and `@domain` entries tokens may send to without waiting for approval. */
+function AllowedRecipientsEditor({ value, onChange }: { value: string[]; onChange: (next: string[]) => void }) {
+	const [draft, setDraft] = useState("");
+	const add = () => {
+		const entry = draft.trim().toLowerCase();
+		if (!entry) return;
+		onChange([...new Set([...value, entry])]);
+		setDraft("");
+	};
+	return (
+		<div className="grid gap-2">
+			<p className="text-sm font-medium">Allowed recipients</p>
+			{value.length > 0 ? (
+				<ul className="flex flex-wrap gap-1.5" aria-label="Allowed recipients">
+					{value.map((entry) => (
+						<li key={entry} className="flex items-center gap-1 rounded-full bg-muted px-2.5 py-1 font-mono text-xs">
+							{entry}
+							<Button
+								type="button"
+								variant="ghost"
+								size="icon-sm"
+								className="size-4 rounded-full"
+								aria-label={`Remove ${entry}`}
+								onClick={() => onChange(value.filter((v) => v !== entry))}
+							>
+								<X className="size-3" />
+							</Button>
+						</li>
+					))}
+				</ul>
+			) : (
+				<p className="text-xs text-muted-foreground">Nobody yet: every token send waits for approval.</p>
+			)}
+			<div className="flex items-center gap-2">
+				<Input
+					aria-label="Recipient address or @domain to allow"
+					placeholder="person@example.com or @example.com"
+					value={draft}
+					onChange={(e) => setDraft(e.target.value)}
+					onKeyDown={(e) => {
+						if (e.key === "Enter") {
+							e.preventDefault();
+							add();
+						}
+					}}
+					className="h-8 max-w-sm"
+				/>
+				<Button type="button" variant="outline" size="sm" disabled={!draft.trim()} onClick={add}>
+					Allow
+				</Button>
+			</div>
+		</div>
+	);
 }
 
 /** Spam filtering and the senders this mailbox blocks. */

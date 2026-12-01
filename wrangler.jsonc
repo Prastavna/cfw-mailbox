@@ -25,9 +25,10 @@
 	//   TRACKING_SECRET     signs Open Tracking pixels; TRACK_BY_DEFAULT_DOMAINS starts it on
 	//                       for new messages from those domains (apex and subdomains)
 	// Optional: REPLY_WEBHOOK_URL and REPLY_WEBHOOK_SECRET (see .dev.vars.example) forward
-	// plus-addressed replies to your own service. MCP_TOKEN (with MCP_USER_EMAIL) enables
-	// the /mcp endpoint for command-line AI clients (see docs/mcp.md). IMPORT_TOKEN (32+ random
-	// characters) enables the one-off agentic-inbox import endpoint; delete it after migrating.
+	// plus-addressed replies to your own service. MCP_TOKEN (with MCP_USER_EMAIL) is the legacy
+	// shared token for /mcp; API tokens created in the app are preferred (see docs/mcp.md).
+	// IMPORT_TOKEN (32+ random characters) enables the one-off agentic-inbox import endpoint;
+	// delete it after migrating.
 
 	// Per-location request budgets (approximate; see docs/deploying.md "Limits").
 	"ratelimits": [

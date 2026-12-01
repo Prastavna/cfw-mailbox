@@ -1,12 +1,12 @@
 import type { Context } from "hono";
 import type { z } from "zod";
 import type { MailboxRole } from "../../shared/api";
-import type { Identity } from "../auth/access";
+import type { Principal } from "../auth/principal";
 import { HttpError } from "../lib/http";
 
 export type AppEnv = {
 	Bindings: Env;
-	Variables: { identity: Identity; role: MailboxRole };
+	Variables: { identity: Principal; role: MailboxRole };
 };
 
 export type AppContext = Context<AppEnv>;

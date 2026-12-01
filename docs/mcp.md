@@ -6,10 +6,22 @@
 
 Two ways in:
 
-- **Bearer token (command-line clients).** Set the secret `MCP_TOKEN` to a long random string, and optionally `MCP_USER_EMAIL` to say who it acts as (it defaults to the first address in `ADMIN_EMAILS`). Clients send `Authorization: Bearer <token>`. Because it acts as an admin, the token can reach every mailbox; treat it like a password and rotate it if it leaks.
-- **Cloudflare Access.** Without a bearer token, `/mcp` uses the normal Access identity. This is what a browser-based MCP client gets. Access *service tokens* don't carry an email, so CLI clients should use `MCP_TOKEN` instead.
+- **API token (recommended).** Create one in **Advanced → API tokens**, limited to the scopes and mailboxes you choose, and send `Authorization: Bearer ttk_…`. The token acts as the email it was created for; it needs `mail:read` to read, `mail:draft` to save drafts, `mail:send` to send, and `mail:organize` for label or block changes. Its sends follow the mailbox's approval rule (below).
+- **Cloudflare Access.** Without a bearer token, `/mcp` uses the normal Access identity. This is what a browser-based MCP client gets. Access *service tokens* don't carry an email, so CLI clients should use an API token instead.
 
-`/mcp` is never open: either a valid bearer token or a valid Access identity is required. Requests are rate-limited per user, and read-only viewers get the same restrictions as in the app (read and search only).
+The original **`MCP_TOKEN`** still works: it is treated as an all-scope token labelled "Legacy MCP token", acting as `MCP_USER_EMAIL` (or the first admin), and is deprecated in favour of API tokens. Treat it like a password and rotate it if it leaks.
+
+`/mcp` is never open: either a valid token or a valid Access identity is required. Requests are rate-limited per user, and read-only viewers get the same restrictions as in the app (read and search only).
+
+## Send approvals
+
+A token's send is not necessarily a send. When the mailbox's **API token sends** setting is **Wait for my approval** and a recipient is not in the allowed list, `send_draft` and `send_email` return
+
+```json
+{ "status": "pending_approval", "approvalId": "…", "mailboxId": "…" }
+```
+
+and nothing enters the Outbox. A person approves or rejects it under **Approvals** in the web app; there are no approve tools here, by design. With **Send automatically** (or an allowlisted recipient) the tools answer `queued`/`scheduled` as before, and **Only save drafts** makes sends fail with an error. Use `list_pending_sends` and `get_pending_send` to see what is waiting.
 
 Local development needs neither: `pnpm dev` signs you in as `DEV_USER_EMAIL` on localhost, so `http://localhost:5173/mcp` works with no header.
 
@@ -52,6 +64,8 @@ Cursor (`.cursor/mcp.json`):
 | `list_blocked_senders` | The addresses and domains this mailbox blocks |
 | `block_sender` | Block an address or whole domain; its mail goes to Spam |
 | `unblock_sender` | Remove one entry from the block list |
+| `list_pending_sends` | Sends held for a person's approval |
+| `get_pending_send` | One held send with its draft body |
 
 Every tool that takes a mailbox accepts either its ID or its address (e.g. `hello@example.com`).
 

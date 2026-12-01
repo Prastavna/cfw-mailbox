@@ -393,4 +393,25 @@ export const MAILBOX_MIGRATIONS: readonly Migration[] = [
 			ALTER TABLE messages ADD COLUMN queued_by TEXT;
 		`,
 	},
+	{
+		version: 13,
+		name: "agent send approvals",
+		sql: `
+			-- Sends an API token asked for, waiting for a person to approve or reject them.
+			-- The draft itself is the snapshot: editing a pending approval edits the draft.
+			CREATE TABLE approvals (
+				id TEXT PRIMARY KEY,
+				draft_id TEXT NOT NULL,
+				status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected', 'sent', 'failed')),
+				requested_by TEXT NOT NULL,
+				requested_by_token TEXT,
+				created_at INTEGER NOT NULL,
+				decided_by TEXT,
+				decided_at INTEGER,
+				error TEXT
+			);
+			CREATE INDEX idx_approvals_status ON approvals(status, created_at);
+			CREATE INDEX idx_approvals_draft ON approvals(draft_id);
+		`,
+	},
 ];

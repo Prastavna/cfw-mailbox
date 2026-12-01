@@ -1,4 +1,4 @@
-import { BookUser, ChevronDown, EllipsisVertical, Pencil, Plus, SlidersHorizontal } from "lucide-react";
+import { BookUser, ChevronDown, ClipboardCheck, EllipsisVertical, Pencil, Plus, SlidersHorizontal } from "lucide-react";
 import { Suspense, useEffect, useState } from "react";
 import { NavLink, useNavigate, useParams } from "react-router";
 import { toast } from "sonner";
@@ -8,6 +8,7 @@ import { sidebarPages, sidebarPanels } from "~/components/extensions/registry";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "~/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
 import type { MailActions } from "~/lib/actions";
+import { usePendingApprovalCount } from "~/lib/api";
 import { useReadyExtensions } from "~/lib/extensions";
 import { SYSTEM_FOLDERS, UserLabelIcon } from "~/lib/folders";
 import { cn } from "~/lib/utils";
@@ -41,6 +42,7 @@ export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onC
 	const ready = useReadyExtensions();
 	const pages = sidebarPages(ready);
 	const panels = sidebarPanels(ready);
+	const pendingApprovals = usePendingApprovalCount(mailboxId).data?.count ?? 0;
 
 	// Read after mount: the app renders on the server first, where storage doesn't exist.
 	useEffect(() => {
@@ -148,9 +150,15 @@ export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onC
 				)}
 			</div>
 
-			{SYSTEM_FOLDERS.map((f) =>
-				item(`/mail/${mailboxId}/${f.slug}`, f.name, f.icon, countFor(labels?.find((l) => l.id === f.labelId), f.count)),
-			)}
+			{SYSTEM_FOLDERS.flatMap((f) => {
+				const folder = item(`/mail/${mailboxId}/${f.slug}`, f.name, f.icon, countFor(labels?.find((l) => l.id === f.labelId), f.count));
+				// Agent sends waiting for a person, right below Drafts.
+				if (f.slug !== "drafts") return [folder];
+				return [
+					folder,
+					item(`/mail/${mailboxId}/approvals`, "Approvals", ClipboardCheck, pendingApprovals),
+				];
+			})}
 
 			{!collapsed && (
 				<div className="mt-4 mb-1 flex items-center justify-between pr-1 pl-5">

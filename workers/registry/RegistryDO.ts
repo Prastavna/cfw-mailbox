@@ -1,12 +1,12 @@
 import { DurableObject } from "cloudflare:workers";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { drizzle, type DrizzleSqliteDODatabase } from "drizzle-orm/durable-sqlite";
-import type { Domain, Mailbox, MailboxAccess, MailboxRole, Member } from "../../shared/api";
+import type { ApiToken, Domain, Mailbox, MailboxAccess, MailboxRole, Member, Scope } from "../../shared/api";
 import { domainOf, normalizeAddress, normalizeDomain } from "../../shared/address";
 import { runMigrations } from "../lib/migrate";
 import { ok, type Result } from "../lib/result";
 import { generateVapidKeys, type PushSubscriptionKeys, type VapidKeys } from "../push/webpush";
-import { domains, mailboxes, mailboxMembers, pushSubscriptions, REGISTRY_MIGRATIONS, serverKeys, userExtensions } from "./schema";
+import { apiTokens, domains, mailboxes, mailboxMembers, pushSubscriptions, REGISTRY_MIGRATIONS, serverKeys, userExtensions } from "./schema";
 
 /**
  * The single, global directory: which domains this install serves, which
@@ -178,6 +178,61 @@ export class RegistryDO extends DurableObject<Env> {
 			.run();
 	}
 
+	// ---- API tokens -------------------------------------------------------
+
+	async listApiTokens(): Promise<ApiToken[]> {
+		return this.db.select().from(apiTokens).orderBy(desc(apiTokens.createdAt)).all().map(toApiToken);
+	}
+
+	/** The token row, including the secret hash; only the Worker's auth code should see it. */
+	async getApiToken(id: string): Promise<(ApiToken & { secretHash: string }) | null> {
+		const row = this.db.select().from(apiTokens).where(eq(apiTokens.id, id)).get();
+		return row ? { ...toApiToken(row), secretHash: row.secretHash } : null;
+	}
+
+	async createApiToken(input: {
+		id: string;
+		name: string;
+		email: string;
+		scopes: Scope[];
+		mailboxIds: string[];
+		secretHash: string;
+		createdBy: string;
+		expiresAt: number | null;
+	}): Promise<ApiToken> {
+		const row = this.db
+			.insert(apiTokens)
+			.values({
+				id: input.id,
+				name: input.name,
+				userEmail: normalizeAddress(input.email),
+				scopes: JSON.stringify(input.scopes),
+				mailboxIds: JSON.stringify(input.mailboxIds),
+				secretHash: input.secretHash,
+				createdBy: normalizeAddress(input.createdBy),
+				createdAt: Date.now(),
+				expiresAt: input.expiresAt,
+			})
+			.returning()
+			.get();
+		return toApiToken(row!);
+	}
+
+	/** Records a use, at most about once a minute per token. */
+	async touchApiToken(id: string, ip: string | null): Promise<void> {
+		this.db.update(apiTokens).set({ lastUsedAt: Date.now(), lastUsedIp: ip }).where(eq(apiTokens.id, id)).run();
+	}
+
+	async revokeApiToken(id: string): Promise<boolean> {
+		const row = this.db
+			.update(apiTokens)
+			.set({ revokedAt: Date.now() })
+			.where(and(eq(apiTokens.id, id), sql`${apiTokens.revokedAt} IS NULL`))
+			.returning()
+			.get();
+		return !!row;
+	}
+
 	// ---- Push notifications ------------------------------------------------
 
 	private vapid: Promise<VapidKeys> | null = null;
@@ -277,6 +332,22 @@ export interface UserExtension {
 	settings: string;
 	/** Ciphertext, opened in the Worker; the directory never sees plaintext. */
 	secret: string | null;
+}
+
+function toApiToken(row: typeof apiTokens.$inferSelect): ApiToken {
+	return {
+		id: row.id,
+		name: row.name,
+		email: row.userEmail,
+		scopes: JSON.parse(row.scopes) as Scope[],
+		mailboxIds: JSON.parse(row.mailboxIds) as string[],
+		createdBy: row.createdBy,
+		createdAt: row.createdAt,
+		expiresAt: row.expiresAt,
+		lastUsedAt: row.lastUsedAt,
+		lastUsedIp: row.lastUsedIp,
+		revokedAt: row.revokedAt,
+	};
 }
 
 export type { Result };

@@ -5,6 +5,9 @@ import {
 	MAX_SCHEDULE_MS,
 	SCHEDULE_MARGIN_MS,
 	SEND_LIMITS,
+	type ApprovalDetail,
+	type ApprovalStatus,
+	type ApprovalSummary,
 	type BlockedSender,
 	type Contact,
 	type CreateDraftRequest,
@@ -223,7 +226,14 @@ const RESERVED_LABEL_NAMES = new Set(["inbox", "sent", "draft", "drafts", "spam"
 
 const MAX_BATCH = 500;
 
-const DEFAULT_SETTINGS: MailboxSettings = { signature: "", undoSendSeconds: 5, spamFilter: true, vacation: DEFAULT_VACATION };
+const DEFAULT_SETTINGS: MailboxSettings = {
+	signature: "",
+	undoSendSeconds: 5,
+	spamFilter: true,
+	vacation: DEFAULT_VACATION,
+	agentSend: "approve",
+	allowedRecipients: [],
+};
 /** Trash and Spam are emptied of messages that have been there this long. */
 export const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 /** A sender gets at most one vacation reply in this period, like Gmail. */
@@ -266,6 +276,23 @@ type DraftRow = {
 const DRAFT_COLUMNS = `m.id, m.thread_id, m.from_address, m.from_name, m."to", m.cc, m.bcc, m.subject, m.html_body, m.text_body,
 	m.in_reply_to, m."references", m.send_at, m.send_error, m.send_attempts, m.received_at, m.track_opens, m.tracking_origin, m.queued_by,
 	(SELECT group_concat(label_id) FROM message_labels WHERE message_id = m.id) AS label_ids`;
+
+type ApprovalRow = {
+	id: string;
+	draft_id: string;
+	status: ApprovalStatus;
+	requested_by: string;
+	requested_by_token: string | null;
+	created_at: number;
+	decided_by: string | null;
+	decided_at: number | null;
+	error: string | null;
+};
+
+/** A message row plus its snippet, for an approval's preview. */
+type ApprovalMessageRow = DraftRow & { snippet: string };
+
+const APPROVAL_STATUSES: readonly ApprovalStatus[] = ["pending", "approved", "rejected", "sent", "failed"];
 
 /** The label changes a filter makes. */
 function filterDelta(a: FilterActions): { add: string[]; remove: string[] } {
@@ -1129,7 +1156,12 @@ export class MailboxDO extends DurableObject<Env> {
 	async getSettings(): Promise<MailboxSettings> {
 		const rows = this.sql.exec<{ key: string; value: string }>("SELECT key, value FROM settings").toArray();
 		const stored = Object.fromEntries(rows.map((r) => [r.key, JSON.parse(r.value)])) as Partial<MailboxSettings>;
-		return { ...DEFAULT_SETTINGS, ...stored, vacation: { ...DEFAULT_VACATION, ...stored.vacation } };
+		return {
+			...DEFAULT_SETTINGS,
+			...stored,
+			vacation: { ...DEFAULT_VACATION, ...stored.vacation },
+			allowedRecipients: Array.isArray(stored.allowedRecipients) ? stored.allowedRecipients : DEFAULT_SETTINGS.allowedRecipients,
+		};
 	}
 
 	async updateSettings(patch: Partial<MailboxSettings>): Promise<MailboxSettings> {
@@ -1331,6 +1363,11 @@ export class MailboxDO extends DurableObject<Env> {
 				.map((r) => r.r2_key);
 			this.sql.exec("DELETE FROM attachments WHERE message_id = ?", id);
 			this.sql.exec("DELETE FROM message_labels WHERE message_id = ?", id);
+			this.sql.exec(
+				"UPDATE approvals SET status = 'rejected', decided_at = ?, error = 'The draft was deleted' WHERE draft_id = ? AND status = 'pending'",
+				Date.now(),
+				id,
+			);
 			this.sql.exec("DELETE FROM messages WHERE id = ?", id);
 			this.recomputeThread(thread_id);
 			return { threadId: thread_id, keys };
@@ -1406,6 +1443,190 @@ export class MailboxDO extends DurableObject<Env> {
 		return ok(null);
 	}
 
+	// ---- Agent send approvals --------------------------------------------------
+
+	private approvalRow(id: string): ApprovalRow | undefined {
+		return this.sql.exec<ApprovalRow>("SELECT * FROM approvals WHERE id = ?", id).toArray()[0];
+	}
+
+	/** The draft as an approval previews it, whatever label it carries now. */
+	private approvalMessage(id: string): ApprovalMessageRow | undefined {
+		return this.sql.exec<ApprovalMessageRow>(`SELECT ${DRAFT_COLUMNS}, m.snippet FROM messages m WHERE m.id = ?`, id).toArray()[0];
+	}
+
+	private summaryOf(row: ApprovalRow): ApprovalSummary {
+		const message = this.approvalMessage(row.draft_id);
+		return {
+			id: row.id,
+			draftId: row.draft_id,
+			threadId: message?.thread_id ?? null,
+			status: row.status,
+			to: message ? JSON.parse(message.to) : [],
+			cc: message ? JSON.parse(message.cc) : [],
+			bcc: message ? JSON.parse(message.bcc) : [],
+			subject: message?.subject ?? "",
+			snippet: message?.snippet ?? "",
+			attachmentCount: message ? this.attachmentsOf(row.draft_id).filter((a) => a.disposition === "attachment").length : 0,
+			requestedBy: row.requested_by,
+			requestedByToken: row.requested_by_token,
+			createdAt: row.created_at,
+			decidedBy: row.decided_by,
+			decidedAt: row.decided_at,
+			error: row.error,
+		};
+	}
+
+	private detailOf(row: ApprovalRow): ApprovalDetail {
+		const summary = this.summaryOf(row);
+		const message = this.approvalMessage(row.draft_id);
+		return {
+			...summary,
+			html: message?.html_body ?? "",
+			trackOpens: !!message?.track_opens,
+			attachments: message ? this.attachmentsOf(row.draft_id) : [],
+		};
+	}
+
+	/** Pending approvals whose draft was deleted become rejected with an error note. */
+	private expireDraftlessApprovals(): void {
+		this.sql.exec(
+			`UPDATE approvals SET status = 'rejected', decided_at = ?, error = 'The draft was deleted'
+			 WHERE status = 'pending' AND NOT EXISTS (SELECT 1 FROM messages WHERE id = approvals.draft_id)`,
+			Date.now(),
+		);
+	}
+
+	private decide(id: string, status: ApprovalStatus, decidedBy: string, error: string | null): void {
+		this.sql.exec(
+			"UPDATE approvals SET status = ?, decided_by = ?, decided_at = ?, error = ? WHERE id = ?",
+			status,
+			normalizeAddress(decidedBy),
+			Date.now(),
+			error,
+			id,
+		);
+	}
+
+	/** Marks any pending approval for a send as decided, so it can't be approved twice. */
+	private settlePendingApprovals(draftId: string, status: ApprovalStatus, decidedBy: string | null): void {
+		this.sql.exec(
+			`UPDATE approvals SET status = ?, decided_by = coalesce(?, decided_by), decided_at = ?, error = NULL
+			 WHERE draft_id = ? AND status = 'pending'`,
+			status,
+			decidedBy ? normalizeAddress(decidedBy) : null,
+			Date.now(),
+			draftId,
+		);
+	}
+
+	async listApprovals(options: { status?: ApprovalStatus; limit?: number } = {}): Promise<ApprovalSummary[]> {
+		this.expireDraftlessApprovals();
+		const limit = Math.min(Math.max(Math.trunc(options.limit ?? 50), 1), 200);
+		const status = options.status && APPROVAL_STATUSES.includes(options.status) ? options.status : null;
+		const rows = status
+			? this.sql.exec<ApprovalRow>("SELECT * FROM approvals WHERE status = ? ORDER BY created_at DESC LIMIT ?", status, limit).toArray()
+			: this.sql.exec<ApprovalRow>("SELECT * FROM approvals ORDER BY created_at DESC LIMIT ?", limit).toArray();
+		return rows.flatMap((row) => {
+			const summary = this.summaryOf(row);
+			return summary ? [summary] : [];
+		});
+	}
+
+	async countPendingApprovals(): Promise<number> {
+		this.expireDraftlessApprovals();
+		return this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM approvals WHERE status = 'pending'").one().n;
+	}
+
+	async getApproval(id: string): Promise<ApprovalDetail | null> {
+		this.expireDraftlessApprovals();
+		const row = this.approvalRow(id);
+		return row ? this.detailOf(row) : null;
+	}
+
+	/**
+	 * Holds a token's send for a person. One draft has at most one pending approval:
+	 * asking twice returns the same one, so a retrying agent doesn't create a queue.
+	 */
+	async requestApproval(input: { draftId: string; requestedBy: string; requestedByToken: string | null }): Promise<Result<ApprovalDetail>> {
+		const draft = this.readDraft(input.draftId);
+		if (!draft) return fail("not_found", "Draft not found");
+		const existing = this.sql
+			.exec<ApprovalRow>("SELECT * FROM approvals WHERE draft_id = ? AND status = 'pending'", input.draftId)
+			.toArray()[0];
+		if (existing) return ok(this.detailOf(existing)!);
+		const row: ApprovalRow = {
+			id: crypto.randomUUID(),
+			draft_id: input.draftId,
+			status: "pending",
+			requested_by: input.requestedBy,
+			requested_by_token: input.requestedByToken,
+			created_at: Date.now(),
+			decided_by: null,
+			decided_at: null,
+			error: null,
+		};
+		this.sql.exec(
+			`INSERT INTO approvals (id, draft_id, status, requested_by, requested_by_token, created_at, decided_by, decided_at, error)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			row.id,
+			row.draft_id,
+			row.status,
+			row.requested_by,
+			row.requested_by_token,
+			row.created_at,
+			row.decided_by,
+			row.decided_at,
+			row.error,
+		);
+		return ok(this.detailOf(row)!);
+	}
+
+	/** Editing a pending approval edits the draft behind it, so preview and send agree. */
+	async updateApprovalDraft(id: string, fields: Partial<DraftFields>): Promise<Result<ApprovalDetail>> {
+		const row = this.approvalRow(id);
+		if (!row) return fail("not_found", "Approval not found");
+		if (row.status !== "pending") return fail("conflict", "This send was already decided");
+		const draft = this.readDraft(row.draft_id);
+		if (!draft) {
+			this.decide(id, "rejected", row.decided_by ?? row.requested_by, "The draft no longer exists");
+			return fail("conflict", "The draft no longer exists");
+		}
+		const updated = await this.updateDraft(row.draft_id, {
+			to: fields.to ?? draft.to,
+			cc: fields.cc ?? draft.cc,
+			bcc: fields.bcc ?? draft.bcc,
+			subject: fields.subject ?? draft.subject,
+			html: fields.html ?? draft.html,
+			trackOpens: fields.trackOpens,
+		});
+		if (!updated.ok) return updated;
+		return ok(this.detailOf(row)!);
+	}
+
+	/** Sends the draft exactly as it is stored and records the decision. */
+	async approveApproval(id: string, options: { decidedBy: string; trackingOrigin?: string | null }): Promise<Result<SendResult>> {
+		const row = this.approvalRow(id);
+		if (!row) return fail("not_found", "Approval not found");
+		if (row.status !== "pending") return fail("conflict", "This send was already decided");
+		if (!this.readDraft(row.draft_id)) {
+			this.decide(id, "rejected", options.decidedBy, "The draft no longer exists");
+			return fail("conflict", "The draft no longer exists");
+		}
+		const result = await this.sendDraft(row.draft_id, { trackingOrigin: options.trackingOrigin, queuedBy: options.decidedBy });
+		this.decide(id, result.ok ? "sent" : "failed", options.decidedBy, result.ok ? null : result.message);
+		return result;
+	}
+
+	/** Refuses a held send and discards the draft it was going to send. */
+	async rejectApproval(id: string, decidedBy: string, note: string | null = null): Promise<Result<null>> {
+		const row = this.approvalRow(id);
+		if (!row) return fail("not_found", "Approval not found");
+		if (row.status !== "pending") return fail("conflict", "This send was already decided");
+		this.decide(id, "rejected", decidedBy, note);
+		if (this.readDraft(row.draft_id)) await this.discardDraft(row.draft_id);
+		return ok(null);
+	}
+
 	// ---- Sending ---------------------------------------------------------------
 
 	/** IDs being handed to Email Service right now; they can't be cancelled. */
@@ -1443,6 +1664,7 @@ export class MailboxDO extends DurableObject<Env> {
 				options.queuedBy ? normalizeAddress(options.queuedBy) : null,
 				id,
 			);
+			this.settlePendingApprovals(id, "sent", options.queuedBy ?? null);
 			this.refreshThreadLabels(row.thread_id);
 		});
 		this.broadcast({ type: "threads.changed", threadIds: [row.thread_id] });

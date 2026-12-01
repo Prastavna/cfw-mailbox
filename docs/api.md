@@ -5,7 +5,9 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | Method | Path | Who |
 |---|---|---|
 | GET | `/api/health` | anyone |
-| GET | `/api/me` | signed in |
+| GET | `/api/me` | signed in (for a token: its email, mailboxes and `isAdmin` from its scopes) |
+| GET/POST | `/api/tokens` `{name, email, scopes, mailboxIds?, expiresInDays?}` | admin (or a token with the `admin` scope); the secret is in the `POST` response only |
+| DELETE | `/api/tokens/:id` | admin (or `admin` scope); revokes the token |
 | GET/POST/DELETE | `/api/admin/domains[/:domain]` | admin |
 | GET/POST/DELETE | `/api/admin/mailboxes[/:id]` | admin |
 | GET/PUT/DELETE | `/api/admin/mailboxes/:id/members[/:email]` | admin |
@@ -21,8 +23,12 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | POST | `/api/mailboxes/:id/messages/modify` `{changes: [{messageId, addLabelIds, removeLabelIds}]}` | mailbox member (per-message changes and undo) |
 | POST | `/api/mailboxes/:id/threads/delete` `{threadIds}` | mailbox member (Trash/Spam only, permanent) |
 | POST/PATCH/DELETE | `/api/mailboxes/:id/labels[/:labelId]` | mailbox member (user labels) |
-| GET/PATCH | `/api/mailboxes/:id/settings` `{signature, undoSendSeconds, spamFilter, vacation}` | mailbox member |
+| GET/PATCH | `/api/mailboxes/:id/settings` `{signature, undoSendSeconds, spamFilter, vacation, agentSend, allowedRecipients}` | mailbox member |
 | GET | `/api/mailboxes/:id/usage` | mailbox member (message count and sizes) |
+| GET | `/api/mailboxes/:id/approvals?status=pending&limit=` | mailbox member (`count=1` answers `{count}` for the sidebar) |
+| GET/PATCH | `/api/mailboxes/:id/approvals/:approvalId` `{to?, cc?, bcc?, subject?, html?}` | mailbox member (`PATCH` edits the held draft while pending) |
+| POST | `/api/mailboxes/:id/approvals/:approvalId/approve` | mailbox member who is a person, never a token |
+| POST | `/api/mailboxes/:id/approvals/:approvalId/reject` `{note?}` | mailbox member who is a person (discards the draft) |
 | GET/POST | `/api/mailboxes/:id/blocked-senders` `{value}` | mailbox member (address or domain; value returned in the list) |
 | DELETE | `/api/mailboxes/:id/blocked-senders/:blockedId` | mailbox member |
 | GET | `/api/mailboxes/:id/export.mbox` | mailbox member (download everything) |
@@ -70,6 +76,33 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | POST | `/api/push/test` `{endpoint}` | signed in (sends a sample notification) |
 
 `threads?label=` takes a label ID or `ALL` (All Mail). Threads in Trash or Spam are hidden from every other view and from the counts.
+
+## API tokens
+
+A token is sent as `Authorization: Bearer ttk_<id>_<secret>`. It acts as the email it was created for, with these scopes:
+
+| Scope | Allows |
+|---|---|
+| `mail:read` | every `GET`/`HEAD` mailbox route, including search, attachments, exports and the AI assistant |
+| `mail:draft` | creating, editing, attaching to and discarding drafts |
+| `mail:send` | `POST /drafts/:id/send` and `cancel-send` |
+| `mail:organize` / `mailboxes:manage` | labels, filters, blocked senders, snooze, message changes, settings and the address book (either scope) |
+| `webhooks:manage` | the webhook routes |
+| `admin` | `/api/tokens` and `/api/admin/*` |
+
+A token can only use the mailboxes in `mailboxIds`; an empty list means every mailbox its email can open. Requests for any other mailbox answer `404`, so IDs can't be probed. A request that needs a scope the token lacks answers `403`; unknown writes are refused rather than allowed by default. Browser users keep the role checks described above.
+
+## Agent send approvals
+
+`agentSend` on the mailbox decides what a token's send does:
+
+| `agentSend` | Behaviour |
+|---|---|
+| `approve` (default) | if every recipient (To, Cc, Bcc) is in `allowedRecipients` (an address, or `@domain`), send as usual; otherwise hold it and answer `202 {status: "pending_approval", approvalId, mailboxId}` |
+| `draft_only` | `403`; the token may save drafts but not send them |
+| `auto` | send as usual |
+
+A held send does not enter the Outbox. It waits under Approvals until a person approves it (sending the draft exactly as stored) or rejects it (discarding the draft). Only a browser session can decide; tokens answer `403` even with `admin`. Editing a pending approval edits the draft behind it. If the draft is deleted, its approval becomes `rejected` with an error.
 
 `/api/extensions` routes are per user. The few that name a mailbox check access to it like any other mailbox route, and one-click unsubscribe needs write access.
 

@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import type { ApiError, Label, MailboxEvent, Me, ThreadDetail, ThreadPage } from "../../shared/api";
+import type { ApiError, ApprovalCount, Label, MailboxEvent, Me, ThreadDetail, ThreadPage } from "../../shared/api";
 import { noteResponseSource } from "./connection";
 import { API_REDIRECT, handleExpiredSession, isSessionExpired } from "./session";
 
@@ -50,6 +50,8 @@ export const queryKeys = {
 	labels: (mailboxId: string) => ["mailbox", mailboxId, "labels"] as const,
 	threads: (mailboxId: string, labelId: string) => ["mailbox", mailboxId, "threads", labelId] as const,
 	thread: (mailboxId: string, threadId: string) => ["mailbox", mailboxId, "thread", threadId] as const,
+	approvals: (mailboxId: string) => ["mailbox", mailboxId, "approvals"] as const,
+	approvalCount: (mailboxId: string) => ["mailbox", mailboxId, "approvals", "count"] as const,
 };
 
 export const PAGE_SIZE = 50;
@@ -60,6 +62,15 @@ export function useMe() {
 
 export function useLabels(mailboxId: string) {
 	return useQuery({ queryKey: queryKeys.labels(mailboxId), queryFn: () => apiFetch<Label[]>(`/mailboxes/${mailboxId}/labels`) });
+}
+
+/** How many token sends are waiting for this mailbox's people. */
+export function usePendingApprovalCount(mailboxId: string) {
+	return useQuery({
+		queryKey: queryKeys.approvalCount(mailboxId),
+		queryFn: () => apiFetch<ApprovalCount>(`/mailboxes/${mailboxId}/approvals?count=1`),
+		staleTime: 30_000,
+	});
 }
 
 /** Cache key segment for a search's results, alongside label IDs. */

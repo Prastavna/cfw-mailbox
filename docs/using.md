@@ -30,6 +30,20 @@ Attachments open in a preview first: images, PDFs and plain text (HTML, SVG and 
 
 The printer button in a conversation's toolbar prints the whole thread: headers, sanitised bodies and the attachment names.
 
+## API tokens and agent send approvals
+
+An admin creates **API tokens** under **Advanced → API tokens** (the Advanced item is at the bottom of the sidebar). Each token has a name, acts as one person's email, and carries only the scopes you tick: read mail, send, edit drafts, organise (labels, filters, blocked senders, settings), manage webhooks, or administer. You can also limit it to a few mailboxes. The secret (`ttk_…`) is shown once, in a dialog with a **Copy** button; the list afterwards shows only the name, scopes, mailboxes, when it was created, when it was last used and whether it expires. **Revoke** stops it immediately.
+
+A token's send follows the mailbox's **Settings → General → API token sends** choice:
+
+- **Wait for my approval** (the default): the message waits under **Approvals** (below Drafts in the sidebar) instead of going out. Every recipient must be in the allowed-recipients list — an address such as `person@example.com`, or a whole domain such as `@example.com` — for it to send straight away.
+- **Only save drafts**: tokens can add to Drafts but can't send.
+- **Send automatically**: tokens send as a person would.
+
+Approvals shows what is waiting: recipients, subject, body and attachment names. **Approve and send** sends the draft exactly as stored, **Edit** opens it in the composer (saving your changes back to the same draft), and **Reject** discards it. The decision is always a person's: a token can't approve its own send, even an admin one. If someone deletes the draft, the approval is marked rejected.
+
+People using the app are never held: their own sends go out as usual.
+
 ## Organising
 
 - **Snooze** hides a conversation from the Inbox until a time you pick (presets or any date and time) and shows it under **Snoozed**. When the time comes, the mailbox's Durable Object alarm puts it back at the top of the Inbox, unread. A new message in the conversation, or moving it to the Inbox, Trash or Spam, ends the snooze early.

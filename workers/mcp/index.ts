@@ -1,10 +1,11 @@
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import type { EmailAddress, Mailbox, ThreadDetail, ThreadSummary } from "../../shared/api";
+import type { EmailAddress, Mailbox, Scope, ThreadDetail, ThreadSummary } from "../../shared/api";
 import { isValidAddress, normalizeAddress } from "../../shared/address";
-import { adminEmails, authenticate, type Identity } from "../auth/access";
-import { tokensMatch } from "../lib/crypto";
+import { authenticateRequest, canUseMailbox, hasScope, isAdminPerson, isAgent, type Principal } from "../auth/principal";
+import { adminEmails } from "../auth/access";
 import { HttpError } from "../lib/http";
+import { sendDraftAs } from "../mailbox/agent-send";
 import { getMailbox } from "../mailbox/MailboxDO";
 import { getRegistry } from "../registry/RegistryDO";
 import { rateLimit } from "../api/common";
@@ -13,11 +14,12 @@ import { rateLimit } from "../api/common";
  * The MCP endpoint at `/mcp`: read, search, draft and send mail from Claude
  * Code, Cursor and other Model Context Protocol clients.
  *
- * Authentication is either the regular Cloudflare Access identity (a browser
- * or a client that can present the Access JWT) or `Authorization: Bearer
- * $MCP_TOKEN` for command-line clients, which acts as `MCP_USER_EMAIL` (or
- * the first admin). Tool calls go through the same registry checks as the
- * HTTP API, so a read-only viewer cannot send or change anything.
+ * Authentication is the regular Cloudflare Access identity (a browser or a
+ * client that can present the Access JWT), an API token (`ttk_…`), or the
+ * legacy `Authorization: Bearer $MCP_TOKEN` for command-line clients. Tool
+ * calls go through the same registry checks as the HTTP API, so a read-only
+ * viewer cannot send or change anything, and a token only reaches its scopes
+ * and mailboxes.
  */
 
 type ToolResult = { content: { type: "text"; text: string }[]; isError?: true };
@@ -47,15 +49,22 @@ function must<T>(result: { ok: true; value: T } | { ok: false; message: string }
 
 const mailboxArg = z.string().min(1).describe("Mailbox ID or address, e.g. user@example.com");
 
-/** A mailbox the caller may use, after checking access and (for writes) the role. */
-async function access(env: Env, identity: Identity, mailboxIdOrAddress: string, write: boolean) {
+type Need = "read" | "draft" | "send" | "organize";
+
+const NEED_SCOPE: Record<Need, Scope> = { read: "mail:read", draft: "mail:draft", send: "mail:send", organize: "mail:organize" };
+
+/** A mailbox the caller may use, after checking access and (for writes) the role and scope. */
+async function access(env: Env, principal: Principal, mailboxIdOrAddress: string, need: Need) {
 	const registry = getRegistry(env);
 	const mailbox: Mailbox | null =
 		(await registry.getMailbox(mailboxIdOrAddress)) ?? (await registry.resolveAddress(mailboxIdOrAddress));
-	if (!mailbox) throw new Error(`Mailbox "${mailboxIdOrAddress}" not found`);
-	const role = await registry.roleFor(mailbox.id, identity.email, identity.isAdmin);
+	if (!mailbox || !canUseMailbox(principal, mailbox.id)) throw new Error(`Mailbox "${mailboxIdOrAddress}" not found`);
+	if (isAgent(principal) && !hasScope(principal, NEED_SCOPE[need])) {
+		throw new Error(`This token doesn't have the ${NEED_SCOPE[need]} scope`);
+	}
+	const role = await registry.roleFor(mailbox.id, principal.email, isAdminPerson(principal, adminEmails(env)));
 	if (!role) throw new Error(`You don't have access to ${mailbox.address}`);
-	if (write && role === "viewer") throw new Error(`${mailbox.address} is read-only for you`);
+	if (need !== "read" && role === "viewer") throw new Error(`${mailbox.address} is read-only for you`);
 	return { mailbox, stub: getMailbox(env, mailbox.id), role };
 }
 
@@ -138,7 +147,7 @@ function textToHtml(value: string): string {
 		.join("");
 }
 
-function buildServer(env: Env, identity: Identity): McpServer {
+function buildServer(env: Env, principal: Principal): McpServer {
 	const server = new McpServer({ name: "cfw-mailbox", version: "1.0.0" });
 
 	server.registerTool(
@@ -149,7 +158,9 @@ function buildServer(env: Env, identity: Identity): McpServer {
 		},
 		async () =>
 			run(async () => {
-				const mailboxes = await getRegistry(env).mailboxesFor(identity.email, identity.isAdmin);
+				const mailboxes = (
+					await getRegistry(env).mailboxesFor(principal.email, isAdminPerson(principal, adminEmails(env)))
+				).filter((m) => canUseMailbox(principal, m.id));
 				return mailboxes.map((m) => ({ id: m.id, address: m.address, displayName: m.displayName, role: m.role }));
 			}),
 	);
@@ -167,7 +178,7 @@ function buildServer(env: Env, identity: Identity): McpServer {
 		},
 		async ({ mailboxId, label, limit, cursor }) =>
 			run(async () => {
-				const { stub } = await access(env, identity, mailboxId, false);
+				const { stub } = await access(env, principal, mailboxId, "read");
 				const page = await stub.listThreads({ labelId: await labelIdFor(stub, label), limit, cursor });
 				return { threads: page.threads.map(threadSummary), nextCursor: page.nextCursor };
 			}),
@@ -188,7 +199,7 @@ function buildServer(env: Env, identity: Identity): McpServer {
 		},
 		async ({ mailboxId, query, limit, cursor, tzOffsetMinutes }) =>
 			run(async () => {
-				const { stub } = await access(env, identity, mailboxId, false);
+				const { stub } = await access(env, principal, mailboxId, "read");
 				const page = must(await stub.search({ query, limit, cursor, tzOffsetMinutes }));
 				return { threads: page.threads.map(threadSummary), nextCursor: page.nextCursor };
 			}),
@@ -207,7 +218,7 @@ function buildServer(env: Env, identity: Identity): McpServer {
 		},
 		async ({ mailboxId, threadId, includeHtml }) =>
 			run(async () => {
-				const { stub } = await access(env, identity, mailboxId, false);
+				const { stub } = await access(env, principal, mailboxId, "read");
 				const detail = await stub.getThread(threadId);
 				if (!detail) throw new Error("Conversation not found");
 				return threadDetail(detail, includeHtml);
@@ -222,7 +233,7 @@ function buildServer(env: Env, identity: Identity): McpServer {
 		},
 		async ({ mailboxId }) =>
 			run(async () => {
-				const { stub } = await access(env, identity, mailboxId, false);
+				const { stub } = await access(env, principal, mailboxId, "read");
 				return stub.listLabels();
 			}),
 	);
@@ -245,7 +256,7 @@ function buildServer(env: Env, identity: Identity): McpServer {
 		},
 		async ({ mailboxId, to, cc, bcc, subject, text: bodyText, html, replyToMessageId }) =>
 			run(async () => {
-				const { mailbox, stub } = await access(env, identity, mailboxId, true);
+				const { mailbox, stub } = await access(env, principal, mailboxId, "draft");
 				if (!bodyText && !html) throw new Error("Write text or html");
 				const draft = must(
 					await stub.createDraft({
@@ -282,7 +293,7 @@ function buildServer(env: Env, identity: Identity): McpServer {
 		},
 		async ({ mailboxId, draftId, to, cc, bcc, subject, text: bodyText, html }) =>
 			run(async () => {
-				const { stub } = await access(env, identity, mailboxId, true);
+				const { stub } = await access(env, principal, mailboxId, "draft");
 				const current = await stub.getDraft(draftId);
 				if (!current) throw new Error("Draft not found");
 				const draft = must(
@@ -310,8 +321,19 @@ function buildServer(env: Env, identity: Identity): McpServer {
 		},
 		async ({ mailboxId, draftId, at }) =>
 			run(async () => {
-				const { stub } = await access(env, identity, mailboxId, true);
-				const result = must(await stub.sendDraft(draftId, { at: at ? Date.parse(at) : undefined, queuedBy: identity.email }));
+				const { stub } = await access(env, principal, mailboxId, "send");
+				const result = must(
+					await sendDraftAs({
+						env,
+						principal,
+						mailboxId,
+						stub,
+						draftId,
+						at: at ? Date.parse(at) : undefined,
+					}),
+				);
+				// Held for approval: return the 202 shape, not a send result.
+				if ("approvalId" in result) return result;
 				return { status: result.status, draftId: result.draftId, threadId: result.threadId, sendAt: iso(result.sendAt) };
 			}),
 	);
@@ -334,7 +356,8 @@ function buildServer(env: Env, identity: Identity): McpServer {
 		},
 		async ({ mailboxId, to, cc, bcc, subject, text: bodyText, html, replyToMessageId, at }) =>
 			run(async () => {
-				const { mailbox, stub } = await access(env, identity, mailboxId, true);
+				const { mailbox, stub } = await access(env, principal, mailboxId, "draft");
+				if (isAgent(principal) && !hasScope(principal, "mail:send")) throw new Error("This token doesn't have the mail:send scope");
 				if (!bodyText && !html) throw new Error("Write text or html");
 				const draft = must(
 					await stub.createDraft({
@@ -350,7 +373,10 @@ function buildServer(env: Env, identity: Identity): McpServer {
 						},
 					}),
 				);
-				const result = must(await stub.sendDraft(draft.id, { at: at ? Date.parse(at) : undefined, queuedBy: identity.email }));
+				const result = must(
+					await sendDraftAs({ env, principal, mailboxId, stub, draftId: draft.id, at: at ? Date.parse(at) : undefined }),
+				);
+				if ("approvalId" in result) return result;
 				return { status: result.status, draftId: draft.id, threadId: result.threadId, sendAt: iso(result.sendAt) };
 			}),
 	);
@@ -369,7 +395,7 @@ function buildServer(env: Env, identity: Identity): McpServer {
 		},
 		async ({ mailboxId, threadId, addLabels, removeLabels }) =>
 			run(async () => {
-				const { stub } = await access(env, identity, mailboxId, true);
+				const { stub } = await access(env, principal, mailboxId, "organize");
 				const result = must(await stub.modifyThreads([threadId], addLabels, removeLabels));
 				return { changes: result.changes.length, labels: addLabels, removed: removeLabels };
 			}),
@@ -383,7 +409,7 @@ function buildServer(env: Env, identity: Identity): McpServer {
 		},
 		async ({ mailboxId }) =>
 			run(async () => {
-				const { stub } = await access(env, identity, mailboxId, false);
+				const { stub } = await access(env, principal, mailboxId, "read");
 				return stub.listBlockedSenders();
 			}),
 	);
@@ -399,7 +425,7 @@ function buildServer(env: Env, identity: Identity): McpServer {
 		},
 		async ({ mailboxId, value }) =>
 			run(async () => {
-				const { stub } = await access(env, identity, mailboxId, true);
+				const { stub } = await access(env, principal, mailboxId, "organize");
 				return must(await stub.blockSender(value));
 			}),
 	);
@@ -412,39 +438,80 @@ function buildServer(env: Env, identity: Identity): McpServer {
 		},
 		async ({ mailboxId, blockedId }) =>
 			run(async () => {
-				const { stub } = await access(env, identity, mailboxId, true);
+				const { stub } = await access(env, principal, mailboxId, "organize");
 				must(await stub.unblockSender(blockedId));
 				return { unblocked: true };
+			}),
+	);
+
+	server.registerTool(
+		"list_pending_sends",
+		{
+			description: "Sends held for a person's approval, newest first. Approving happens in the web app, not here.",
+			inputSchema: z.object({
+				mailboxId: mailboxArg,
+				limit: z.number().int().min(1).max(100).default(20),
+			}),
+		},
+		async ({ mailboxId, limit }) =>
+			run(async () => {
+				const { stub } = await access(env, principal, mailboxId, "read");
+				const approvals = await stub.listApprovals({ status: "pending", limit });
+				return approvals.map((a) => ({
+					id: a.id,
+					draftId: a.draftId,
+					to: people(a.to),
+					cc: people(a.cc),
+					bcc: people(a.bcc),
+					subject: a.subject,
+					snippet: a.snippet,
+					attachments: a.attachmentCount,
+					requestedBy: a.requestedByToken ?? a.requestedBy,
+					createdAt: iso(a.createdAt),
+				}));
+			}),
+	);
+
+	server.registerTool(
+		"get_pending_send",
+		{
+			description: "One held send with the draft's body, for a person to review in the web app.",
+			inputSchema: z.object({ mailboxId: mailboxArg, approvalId: z.string().min(1) }),
+		},
+		async ({ mailboxId, approvalId }) =>
+			run(async () => {
+				const { stub } = await access(env, principal, mailboxId, "read");
+				const approval = await stub.getApproval(approvalId);
+				if (!approval) throw new Error("Pending send not found");
+				return {
+					id: approval.id,
+					draftId: approval.draftId,
+					status: approval.status,
+					to: people(approval.to),
+					cc: people(approval.cc),
+					bcc: people(approval.bcc),
+					subject: approval.subject,
+					html: approval.html,
+					attachments: approval.attachments.map((a) => ({ id: a.id, filename: a.filename, mimeType: a.mimeType, size: a.size })),
+					requestedBy: approval.requestedByToken ?? approval.requestedBy,
+					createdAt: iso(approval.createdAt),
+				};
 			}),
 	);
 
 	return server;
 }
 
-async function identityFor(request: Request, env: Env): Promise<Identity> {
-	const expected = env.MCP_TOKEN;
-	const header = request.headers.get("authorization") ?? "";
-	if (expected && header.toLowerCase().startsWith("bearer ")) {
-		if (await tokensMatch(header.slice(7).trim(), expected)) {
-			const email = env.MCP_USER_EMAIL || [...adminEmails(env)][0];
-			if (!email) throw new HttpError(500, "Set MCP_USER_EMAIL (or ADMIN_EMAILS) to say who the MCP token acts as");
-			const normalized = normalizeAddress(email);
-			return { email: normalized, isAdmin: adminEmails(env).has(normalized) };
-		}
-	}
-	return authenticate(request, env);
-}
-
 export async function handleMcp(request: Request, env: Env): Promise<Response> {
-	let identity: Identity;
+	let principal: Principal;
 	try {
-		identity = await identityFor(request, env);
-		await rateLimit(env.API_LIMITER, identity.email);
+		principal = await authenticateRequest(request, env);
+		await rateLimit(env.API_LIMITER, principal.email);
 	} catch (err) {
 		if (err instanceof HttpError) return new Response(JSON.stringify({ error: err.message }), { status: err.status, headers: { "Content-Type": "application/json" } });
 		throw err;
 	}
 
-	const handler = createMcpHandler(() => buildServer(env, identity));
+	const handler = createMcpHandler(() => buildServer(env, principal));
 	return handler.fetch(request);
 }

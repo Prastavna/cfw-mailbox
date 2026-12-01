@@ -2,7 +2,13 @@ import { type Context, Hono } from "hono";
 import { z } from "zod";
 import {
 	ADDRESS_BOOK_LIMITS,
+	type ApiToken,
+	type ApprovalCount,
+	type ApprovalDetail,
+	type ApprovalStatus,
+	type ApprovalSummary,
 	type Contact,
+	type CreateApiTokenResponse,
 	type DraftDetail,
 	type ImportContactsResult,
 	type OtherContact,
@@ -14,14 +20,17 @@ import {
 	type MailboxUsage,
 	type Me,
 	type ModifyResult,
+	ALL_SCOPES,
 	SEND_LIMITS,
+	type Scope,
 	type SendResult,
 	type ThreadDetail,
 	type ThreadPage,
 	UNDO_SEND_CHOICES,
 } from "../../shared/api";
 import { addressInDomains, domainOf, isValidAddress, isValidDomain, normalizeAddress } from "../../shared/address";
-import { authenticate } from "../auth/access";
+import { authenticateRequest, canUseMailbox, hashTokenSecret, hasScope, isAdminPerson, isAgent, newTokenSecret, TOKEN_PREFIX } from "../auth/principal";
+import { adminEmails } from "../auth/access";
 import { exportMbox } from "../email/export";
 import { createZip, uniqueNames, type ZipEntry } from "../email/zip";
 import { mailboxAiRoutes } from "../../extensions/ai/routes";
@@ -34,6 +43,7 @@ import { pushRoutes } from "./push";
 import { MAX_QUERY_LENGTH } from "../../shared/search";
 import { messageKeys } from "../mailbox/keys";
 import { getMailbox, SOCKET_MAILBOX_HEADER, SOCKET_USER_HEADER } from "../mailbox/MailboxDO";
+import { sendDraftAs } from "../mailbox/agent-send";
 import { getRegistry, type Result } from "../registry/RegistryDO";
 
 
@@ -130,6 +140,19 @@ const SettingsBody = z.object({
 		.int()
 		.refine((n) => (UNDO_SEND_CHOICES as readonly number[]).includes(n), "Unsupported undo-send delay")
 		.optional(),
+	agentSend: z.enum(["approve", "draft_only", "auto"]).optional(),
+	allowedRecipients: z
+		.array(
+			z
+				.string()
+				.trim()
+				.max(320)
+				.transform((value) => normalizeAddress(value))
+				.refine((value) => (value.startsWith("@") ? isValidDomain(value.slice(1)) : isValidAddress(value)), "Enter an address or @domain"),
+		)
+		.max(1000)
+		.optional()
+		.transform((values) => (values ? [...new Set(values)] : values)),
 });
 const SnoozeBody = z.object({
 	threadIds: z.array(Id).min(1).max(500),
@@ -153,6 +176,37 @@ const ContactsQuery = z.object({
 	limit: z.coerce.number().int().min(1).max(20).default(8),
 });
 const BlockSenderBody = z.object({ value: z.string().trim().min(1, "Enter an address or domain").max(320) });
+
+const CreateApiTokenBody = z.object({
+	name: z.string().trim().min(1, "Give the token a name").max(100),
+	email: addressSchema,
+	scopes: z.array(z.enum(ALL_SCOPES)).min(1, "Choose at least one scope").max(ALL_SCOPES.length),
+	mailboxIds: z.array(Id).max(1000).default([]),
+	/** Days until it stops working; omitted means it doesn't expire. */
+	expiresInDays: z.number().int().min(1).max(3650).optional(),
+});
+const ApprovalQuery = z.object({
+	status: z.enum(["pending", "approved", "rejected", "sent", "failed"]).optional(),
+	limit: z.coerce.number().int().min(1).max(200).default(50),
+	/** `count=1` answers `{count}` for the sidebar badge instead of a list. */
+	count: z
+		.union([z.literal("1"), z.literal("true")])
+		.optional()
+		.transform((value) => value !== undefined),
+});
+const ApprovalEditBody = z
+	.object({
+		to: z.array(Recipient).max(SEND_LIMITS.recipients).optional(),
+		cc: z.array(Recipient).max(SEND_LIMITS.recipients).optional(),
+		bcc: z.array(Recipient).max(SEND_LIMITS.recipients).optional(),
+		subject: z.string().max(SEND_LIMITS.subjectChars).optional(),
+		html: z.string().max(MAX_DRAFT_HTML, "The message is too long").optional(),
+	})
+	.refine(
+		(body) => body.to !== undefined || body.cc !== undefined || body.bcc !== undefined || body.subject !== undefined || body.html !== undefined,
+		"Nothing to update",
+	);
+const ApprovalNoteBody = z.object({ note: z.string().trim().max(1000).optional() });
 
 const SavedContactBody = z.object({
 	name: z.string().max(ADDRESS_BOOK_LIMITS.name).default(""),
@@ -252,18 +306,83 @@ api.use("*", async (c, next) => {
 
 // Everything below requires a signed-in user, and each user has a request budget.
 api.use("*", async (c, next) => {
-	const identity = await authenticate(c.req.raw, c.env);
+	const identity = await authenticateRequest(c.req.raw, c.env);
 	c.set("identity", identity);
 	await rateLimit(c.env.API_LIMITER, identity.email);
 	await next();
 });
 
+/** What a token needs for a request. Browser users are checked by their role instead. */
+type Requirement = { any: Scope[] } | "deny";
+
+const READ: Requirement = { any: ["mail:read"] };
+const DRAFT: Requirement = { any: ["mail:draft"] };
+const ORGANISE: Requirement = { any: ["mail:organize", "mailboxes:manage"] };
+
+/**
+ * An explicit table, not a default-allow: a route added later is closed to
+ * tokens until it is described here.
+ */
+export function requiredScopes(method: string, path: string): Requirement {
+	if (path === "/tokens" || path.startsWith("/tokens/")) return { any: ["admin"] };
+	if (path === "/admin" || path.startsWith("/admin/")) return { any: ["admin"] };
+	if (path === "/webhooks" || path.startsWith("/webhooks/")) return { any: ["webhooks:manage"] };
+	if (method === "GET" || method === "HEAD") return READ;
+
+	const mailbox = /^\/mailboxes\/[^/]+(\/.*)?$/.exec(path);
+	if (mailbox) {
+		const suffix = mailbox[1] ?? "";
+		if (suffix === "/drafts" || suffix.startsWith("/drafts/")) {
+			if (/^\/drafts\/[^/]+\/(send|cancel-send)$/.test(suffix)) return { any: ["mail:send"] };
+			return DRAFT;
+		}
+		if (suffix === "/approvals" || suffix.startsWith("/approvals/")) {
+			// Only a person may decide; a token with every scope included is refused.
+			if (/\/(approve|reject)$/.test(suffix)) return "deny";
+			return DRAFT;
+		}
+		// The AI assistant only reads mail, even though its requests are POSTs.
+		if (suffix === "/ai" || suffix.startsWith("/ai/")) return READ;
+		if (
+			[
+				"/threads",
+				"/messages",
+				"/labels",
+				"/filters",
+				"/blocked-senders",
+				"/address-book",
+				"/settings",
+			].some((prefix) => suffix === prefix || suffix.startsWith(`${prefix}/`))
+		) {
+			return ORGANISE;
+		}
+		return "deny";
+	}
+	return "deny";
+}
+
+api.use("*", async (c, next) => {
+	const identity = c.get("identity");
+	if (isAgent(identity)) {
+		const requirement = requiredScopes(c.req.method, c.req.path.replace(/^\/api/, ""));
+		if (requirement === "deny") throw new HttpError(403, "This API token may not do that");
+		if (!requirement.any.some((scope) => hasScope(identity, scope))) {
+			throw new HttpError(403, `This API token needs the ${requirement.any.join(" or ")} scope`);
+		}
+	}
+	await next();
+});
+
 api.get("/me", async (c) => {
-	const { email, isAdmin } = c.get("identity");
-	const mailboxes = await getRegistry(c.env).mailboxesFor(email, isAdmin);
+	const identity = c.get("identity");
+	const isAdmin = isAdminPerson(identity, adminEmails(c.env));
+	const mailboxes = (await getRegistry(c.env).mailboxesFor(identity.email, isAdmin)).filter((mailbox) =>
+		canUseMailbox(identity, mailbox.id),
+	);
 	return c.json<Me>({
-		email,
-		isAdmin,
+		email: identity.email,
+		// What the /api/me caller itself may administer (a token needs the admin scope).
+		isAdmin: identity.isAdmin,
 		mailboxes: mailboxes.map((mailbox) => ({
 			...mailbox,
 			trackingByDefault: addressInDomains(mailbox.address, c.env.TRACK_BY_DEFAULT_DOMAINS),
@@ -322,6 +441,54 @@ admin.delete("/mailboxes/:id/members/:email", async (c) => {
 
 api.route("/admin", admin);
 
+// ---- API tokens: personal, scoped credentials -----------------------------
+
+function requireTokenAdmin(c: Context<AppEnv>): void {
+	const identity = c.get("identity");
+	const allowed = identity.kind === "token" ? hasScope(identity, "admin") : identity.isAdmin;
+	if (!allowed) throw new HttpError(403, "Admins only");
+}
+
+api.get("/tokens", async (c) => {
+	requireTokenAdmin(c);
+	return c.json<ApiToken[]>(await getRegistry(c.env).listApiTokens());
+});
+
+api.post("/tokens", async (c) => {
+	requireTokenAdmin(c);
+	const body = await parseBody(c.req.raw, CreateApiTokenBody);
+	const registry = getRegistry(c.env);
+	const email = normalizeAddress(body.email);
+	const isAdmin = adminEmails(c.env).has(email);
+	if (!isAdmin && (await registry.mailboxesFor(email, false)).length === 0) {
+		throw new HttpError(400, `${email} can't open any mailbox`);
+	}
+	const mailboxIds = [...new Set(body.mailboxIds)];
+	for (const id of mailboxIds) {
+		if (!(await registry.getMailbox(id))) throw new HttpError(400, `Mailbox ${id} not found`);
+	}
+	const secret = newTokenSecret();
+	const id = crypto.randomUUID();
+	const tokenInfo = await registry.createApiToken({
+		id,
+		name: body.name,
+		email,
+		scopes: [...new Set(body.scopes)],
+		mailboxIds,
+		secretHash: await hashTokenSecret(secret),
+		createdBy: c.get("identity").email,
+		expiresAt: body.expiresInDays ? Date.now() + body.expiresInDays * 86_400_000 : null,
+	});
+	return c.json<CreateApiTokenResponse>({ token: `${TOKEN_PREFIX}${id}_${secret}`, tokenInfo }, 201);
+});
+
+api.delete("/tokens/:id", async (c) => {
+	requireTokenAdmin(c);
+	const revoked = await getRegistry(c.env).revokeApiToken(c.req.param("id"));
+	if (!revoked) throw new HttpError(404, "Token not found or already revoked");
+	return c.body(null, 204);
+});
+
 // ---- Extensions (each user's own; off until they turn them on) ------------------
 
 api.route("/extensions", extensionRoutes);
@@ -334,8 +501,11 @@ api.route("/push", pushRoutes);
 
 const mailbox = new Hono<AppEnv>();
 mailbox.use("*", async (c, next) => {
-	const { email, isAdmin } = c.get("identity");
-	const role = await getRegistry(c.env).roleFor(c.req.param("mailboxId")!, email, isAdmin);
+	const identity = c.get("identity");
+	const mailboxId = c.req.param("mailboxId")!;
+	// A token restricted to some mailboxes gets 404 elsewhere, so IDs can't be probed.
+	if (!canUseMailbox(identity, mailboxId)) throw new HttpError(404, "Mailbox not found");
+	const role = await getRegistry(c.env).roleFor(mailboxId, identity.email, isAdminPerson(identity, adminEmails(c.env)));
 	// 404 rather than 403, so mailbox IDs can't be probed.
 	if (!role) throw new HttpError(404, "Mailbox not found");
 	c.set("role", role);
@@ -569,6 +739,57 @@ mailbox.patch("/settings", async (c) => {
 	return c.json<MailboxSettings>(await mailboxStub(c).updateSettings(await parseBody(c.req.raw, SettingsBody)));
 });
 
+// ---- Agent send approvals ---------------------------------------------------
+
+/** The public origin for a tracked send, when this person has tracking on. */
+async function trackingOriginFor(c: Context<AppEnv>, trackOpens: boolean): Promise<string | null> {
+	if (!trackOpens) return null;
+	const settings = await getTrackingSettings(c.env, c.get("identity").email);
+	return settings.enabled && settings.ready ? publicOrigin(c) : null;
+}
+
+function requirePerson(c: Context<AppEnv>, action: string): void {
+	if (isAgent(c.get("identity"))) throw new HttpError(403, `Only a person can ${action}`);
+}
+
+mailbox.get("/approvals", async (c) => {
+	const query = ApprovalQuery.safeParse(c.req.query());
+	if (!query.success) throw new HttpError(400, query.error.issues.map((i) => i.message).join("; "));
+	const stub = mailboxStub(c);
+	if (query.data.count) return c.json<ApprovalCount>({ count: await stub.countPendingApprovals() });
+	return c.json<ApprovalSummary[]>(await stub.listApprovals({ status: query.data.status, limit: query.data.limit }));
+});
+
+mailbox.get("/approvals/:approvalId", async (c) => {
+	const approval = await mailboxStub(c).getApproval(c.req.param("approvalId"));
+	if (!approval) throw new HttpError(404, "Approval not found");
+	return c.json<ApprovalDetail>(approval);
+});
+
+mailbox.patch("/approvals/:approvalId", async (c) => {
+	const body = await parseBody(c.req.raw, ApprovalEditBody);
+	return c.json<ApprovalDetail>(unwrap(await mailboxStub(c).updateApprovalDraft(c.req.param("approvalId"), body)));
+});
+
+mailbox.post("/approvals/:approvalId/approve", async (c) => {
+	requirePerson(c, "approve a send");
+	await heavy(c);
+	const stub = mailboxStub(c);
+	const approval = await stub.getApproval(c.req.param("approvalId"));
+	if (!approval) throw new HttpError(404, "Approval not found");
+	const trackingOrigin = await trackingOriginFor(c, approval.trackOpens);
+	return c.json<SendResult>(
+		unwrap(await stub.approveApproval(approval.id, { decidedBy: c.get("identity").email, trackingOrigin })),
+	);
+});
+
+mailbox.post("/approvals/:approvalId/reject", async (c) => {
+	requirePerson(c, "reject a send");
+	const body = await parseOptionalBody(c.req.raw, ApprovalNoteBody);
+	unwrap(await mailboxStub(c).rejectApproval(c.req.param("approvalId"), c.get("identity").email, body?.note ?? null));
+	return c.body(null, 204);
+});
+
 mailbox.post("/drafts", async (c) => {
 	const request = await parseBody(c.req.raw, CreateDraftBody);
 	const mailboxId = c.req.param("mailboxId")!;
@@ -631,18 +852,22 @@ mailbox.post("/drafts/:draftId/send", async (c) => {
 	await heavy(c);
 	const body = await parseOptionalBody(c.req.raw, SendBody);
 	const stub = mailboxStub(c);
+	const identity = c.get("identity");
 	const draft = await stub.getDraft(c.req.param("draftId"));
-
-	let trackingOrigin: string | null = null;
-	if (draft?.trackOpens) {
-		const settings = await getTrackingSettings(c.env, c.get("identity").email);
-		if (settings.enabled && settings.ready) trackingOrigin = publicOrigin(c);
-	}
-	// sendDraft still runs when getDraft returns null, so an already-sent draft
-	// answers 409 and an unknown one 404, as before.
-	return c.json<SendResult>(
-		unwrap(await stub.sendDraft(c.req.param("draftId"), { at: body?.at, trackingOrigin, queuedBy: c.get("identity").email })),
+	const trackingOrigin = await trackingOriginFor(c, !!draft?.trackOpens);
+	const result = unwrap(
+		await sendDraftAs({
+			env: c.env,
+			principal: identity,
+			mailboxId: c.req.param("mailboxId")!,
+			stub,
+			draftId: c.req.param("draftId"),
+			at: body?.at,
+			trackingOrigin,
+		}),
 	);
+	// A held agent send answers 202 with the approval to watch; a queued or sent one as before.
+	return c.json(result, "approvalId" in result ? 202 : 200);
 });
 mailbox.post("/drafts/:draftId/cancel-send", async (c) => {
 	return c.json<DraftDetail>(unwrap(await mailboxStub(c).cancelSend(c.req.param("draftId"))));

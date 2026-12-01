@@ -1,5 +1,5 @@
 import type { UIMessage } from "ai";
-import type { Me } from "../../shared/api";
+import type { ApprovalStatus, Me } from "../../shared/api";
 import { normalizeAddress } from "../../shared/address";
 import {
 	EXTENSIONS,
@@ -48,6 +48,11 @@ export function createDemoServer(world: DemoWorld) {
 		return world.setMember(params[0]!, email, role);
 	});
 	on("DELETE", "/admin/mailboxes/:id/members/:email", ({ params }) => void world.removeMember(params[0]!, decodeURIComponent(params[1]!)));
+
+	// API tokens (demo: listed and managed, never accepted as credentials)
+	on("GET", "/tokens", () => world.listTokens());
+	on("POST", "/tokens", async ({ body }) => world.createToken(await body()), 201);
+	on("DELETE", "/tokens/:id", ({ params }) => void world.revokeToken(params[0]!));
 
 	// Extensions
 	// Every ID in shared/extensions.ts must have a status here, or this record doesn't type-check.
@@ -218,6 +223,26 @@ export function createDemoServer(world: DemoWorld) {
 	on("GET", "/mailboxes/:id/settings", ({ params }) => mb(params[0]).settings);
 	on("PATCH", "/mailboxes/:id/settings", async ({ params, body }) => mb(params[0]).updateSettings(await body()));
 	on("GET", "/mailboxes/:id/usage", ({ params }) => mb(params[0]).usage());
+
+	// Mailbox: agent send approvals
+	on("GET", "/mailboxes/:id/approvals", ({ params, url }) => {
+		const box = mb(params[0]);
+		if (url.searchParams.get("count")) return { count: box.countPendingApprovals() };
+		return box.listApprovals((url.searchParams.get("status") as ApprovalStatus | null) ?? undefined, Number(url.searchParams.get("limit") ?? 50));
+	});
+	on("GET", "/mailboxes/:id/approvals/:approval", ({ params }) => {
+		const approval = mb(params[0]).getApproval(params[1]!);
+		if (!approval) throw new HttpError(404, "Approval not found");
+		return approval;
+	});
+	on("PATCH", "/mailboxes/:id/approvals/:approval", async ({ params, body }) =>
+		mb(params[0]).updateApprovalDraft(params[1]!, await body()),
+	);
+	on("POST", "/mailboxes/:id/approvals/:approval/approve", ({ params }) => mb(params[0]).approveApproval(params[1]!, world.user.email));
+	on("POST", "/mailboxes/:id/approvals/:approval/reject", async ({ params, body }) => {
+		const payload = await body().catch(() => null);
+		mb(params[0]).rejectApproval(params[1]!, world.user.email, payload?.note ?? null);
+	});
 
 	// Mailbox: writing
 	on("POST", "/mailboxes/:id/drafts", async ({ params, body }) => mb(params[0]).createDraft(await body()), 201);

@@ -27,6 +27,8 @@ Mail to `user+tag@domain` is filed under `user@domain`. If `REPLY_WEBHOOK_URL` i
 
 Limits follow Email Service: 50 recipients, 32 attachments and 25 MB per message.
 
+A send by an API token goes through the same path, with one guard in front of it (`workers/mailbox/agent-send.ts`): if the mailbox's `agentSend` is `draft_only` it is refused; if it is `approve` and any recipient is outside `allowedRecipients`, the draft stays a draft and an `approvals` row is written instead of an `OUTBOX` label. A person approves it later, which calls the same send path. Approvals live in the mailbox's SQLite database and mirror the draft (editing one edits the draft), so there is no second copy to drift.
+
 ## Open tracking
 
 Open Tracking is an optional per-user extension, off until someone turns it on. When a draft has tracking on, `buildEmail` adds a 1×1 image to the HTML part at send time only, pointing at `/t/<mailbox>/<message>.<signature>.gif`. The public route checks an HMAC before touching the mailbox, returns the same image for invalid tokens, and records the first/last fetch and a count in the mailbox's Durable Object. Stored drafts, thread HTML and mbox exports never contain the pixel, and the plain-text part is untouched. The signature is derived from `TRACKING_SECRET`; rotating it stops opens being recorded for mail that was already sent. A deployment can set `TRACK_BY_DEFAULT_DOMAINS` so new messages from those domains (apex and subdomains) start tracked; an explicit composer choice, including turning it off, still wins.
@@ -45,7 +47,7 @@ HTML mail is sanitised with DOMPurify, which strips scripts, event handlers, for
 
 ## Security
 
-- **Sign-in:** every API request must carry a valid Cloudflare Access token for this application, checked by the Worker itself; mailbox access is then checked per mailbox, and unknown or forbidden mailboxes answer 404.
+- **Sign-in:** every API request must carry a valid Cloudflare Access token for this application, checked by the Worker itself; mailbox access is then checked per mailbox, and unknown or forbidden mailboxes answer 404. A `ttk_` API token authenticates as the person it belongs to, within its scopes and mailbox list; only a SHA-256 hash of its secret is stored, compared in constant time. The legacy `MCP_TOKEN` still works as an all-scope token.
 - **Cross-site requests:** state-changing requests must be JSON (which forces a CORS preflight) and come from the app's own origin; WebSocket upgrades must too.
 - **Pages** are sent with a per-request nonce Content Security Policy (no inline scripts without the nonce, no framing, no plugins) and `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy` and, over HTTPS, HSTS. Static files get the same via `public/_headers`.
 - **Notifications** are end-to-end encrypted for the subscribed browser (RFC 8291) and signed with this install's VAPID key (RFC 8292). They're only sent to people who can still open the mailbox, and only to known push services.

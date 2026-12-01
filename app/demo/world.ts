@@ -1,4 +1,4 @@
-import type { Domain, EmailAddress, Mailbox, MailboxAccess, MailboxRole, Member } from "../../shared/api";
+import type { ApiToken, Domain, EmailAddress, Mailbox, MailboxAccess, MailboxRole, Member, Scope } from "../../shared/api";
 import { AI_PROVIDERS, type AiSettings, type TrackingSettings } from "../../shared/extensions";
 import { seedAttachmentFile } from "./files";
 import { DEMO_DOMAINS, DEMO_USER, EXTRA_MEMBERS, LIVE_MAIL, type Person, SEED_MAILBOXES, type SeedMailbox } from "./seed";
@@ -20,6 +20,8 @@ export class DemoWorld {
 		canStoreKeys: true,
 	};
 	tracking: TrackingSettings = { enabled: false, trackByDefault: false, ready: false };
+	/** API tokens live only in the demo: no secret is ever checked here. */
+	tokens: ApiToken[] = [];
 	/** Threads that already got a simulated answer, so each conversation gets one. */
 	private answered = new Set<string>();
 	summaries = new Map<string, string>();
@@ -29,6 +31,8 @@ export class DemoWorld {
 		this.domains = DEMO_DOMAINS.map((domain) => ({ domain, createdAt: created }));
 		for (const seed of SEED_MAILBOXES) this.seedMailbox(seed, created);
 		for (const m of EXTRA_MEMBERS) this.members.push({ mailboxId: m.mailboxId, userEmail: m.email, role: m.role, createdAt: created });
+		this.seedTokens(created);
+		this.seedApprovals();
 		setInterval(() => {
 			for (const { store } of this.mailboxes.values()) store.tick();
 		}, 10_000);
@@ -110,6 +114,49 @@ export class DemoWorld {
 		if (before === this.members.length) throw new HttpError(404, "Member not found");
 	}
 
+	// ---- API tokens ---------------------------------------------------------------
+
+	listTokens(): ApiToken[] {
+		return [...this.tokens].sort((a, b) => b.createdAt - a.createdAt);
+	}
+
+	createToken(input: {
+		name: string;
+		email: string;
+		scopes: Scope[];
+		mailboxIds?: string[];
+		expiresInDays?: number;
+	}): { token: string; tokenInfo: ApiToken } {
+		const email = input.email.trim().toLowerCase();
+		const isAdmin = email === this.user.email;
+		if (!isAdmin && !this.members.some((m) => m.userEmail === email)) throw new HttpError(400, `${email} can't open any mailbox`);
+		const mailboxIds = input.mailboxIds ?? [];
+		for (const id of mailboxIds) if (!this.mailboxes.has(id)) throw new HttpError(400, `Mailbox ${id} not found`);
+		const id = `tok-${uid().slice(0, 8)}`;
+		const tokenInfo: ApiToken = {
+			id,
+			name: input.name,
+			email,
+			scopes: input.scopes,
+			mailboxIds,
+			createdBy: this.user.email,
+			createdAt: Date.now(),
+			expiresAt: input.expiresInDays ? Date.now() + input.expiresInDays * 86_400_000 : null,
+			lastUsedAt: null,
+			lastUsedIp: null,
+			revokedAt: null,
+		};
+		this.tokens.push(tokenInfo);
+		// Not a real credential: the demo never accepts it.
+		return { token: `ttk_${id}_${uid().replace(/-/g, "")}`, tokenInfo };
+	}
+
+	revokeToken(id: string): void {
+		const token = this.tokens.find((t) => t.id === id);
+		if (!token || token.revokedAt !== null) throw new HttpError(404, "Token not found or already revoked");
+		token.revokedAt = Date.now();
+	}
+
 	// ---- Mail flow ----------------------------------------------------------------
 
 	private addStore(info: Mailbox): DemoMailbox {
@@ -159,6 +206,64 @@ export class DemoWorld {
 	}
 
 	// ---- Seeding ------------------------------------------------------------------------
+
+	private seedTokens(created: number) {
+		const firstMailbox = SEED_MAILBOXES[0]?.id ?? "";
+		const token = (over: Partial<ApiToken> & Pick<ApiToken, "id" | "name" | "scopes" | "mailboxIds">): ApiToken => ({
+			email: this.user.email,
+			createdBy: this.user.email,
+			createdAt: created + 30 * 86_400_000,
+			expiresAt: null,
+			lastUsedAt: null,
+			lastUsedIp: null,
+			revokedAt: null,
+			...over,
+		});
+		this.tokens = [
+			token({
+				id: "tok-demo-claude",
+				name: "Claude Desktop",
+				scopes: ["mail:read", "mail:draft", "mail:send"],
+				mailboxIds: [],
+				lastUsedAt: Date.now() - 2 * 3_600_000,
+				lastUsedIp: "203.0.113.10",
+			}),
+			token({
+				id: "tok-demo-reports",
+				name: "Monthly reports",
+				scopes: ["mail:read"],
+				mailboxIds: firstMailbox ? [firstMailbox] : [],
+				lastUsedAt: Date.now() - 26 * 3_600_000,
+				lastUsedIp: "203.0.113.24",
+				expiresAt: Date.now() + 300 * 86_400_000,
+			}),
+			token({
+				id: "tok-demo-old",
+				name: "Retired script",
+				scopes: ["mail:read"],
+				mailboxIds: [],
+				revokedAt: Date.now() - 7 * 86_400_000,
+			}),
+		];
+	}
+
+	private seedApprovals() {
+		const first = this.mailboxes.get(SEED_MAILBOXES[0]?.id ?? "")?.store;
+		if (!first) return;
+		const one = first.createDraft({
+			to: [{ name: "Jordan Lee", address: "jordan@example.org" }],
+			subject: "Invoice 4471 is ready",
+			html: "<p>Hi Jordan,</p><p>Attached is invoice 4471 for October. Let me know if anything looks off.</p><p>Thanks,<br>Alex</p>",
+		});
+		first.requestApproval({ draftId: one.id, requestedBy: "tok-demo-claude", requestedByToken: "Claude Desktop" });
+		const two = first.createDraft({
+			to: [{ name: "Priya Shah", address: "priya@example.net" }],
+			cc: [{ name: "Sam Ortiz", address: "sam@example.net" }],
+			subject: "Re: Q4 planning notes",
+			html: "<p>Hi Priya,</p><p>Here are the notes from our planning session. The timeline moved by a week.</p>",
+		});
+		first.requestApproval({ draftId: two.id, requestedBy: "tok-demo-reports", requestedByToken: "Monthly reports" });
+	}
 
 	private seedMailbox(seed: SeedMailbox, created: number) {
 		const domain = seed.address.split("@")[1]!;

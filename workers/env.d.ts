@@ -14,9 +14,9 @@ interface CfwMailboxSecrets {
 	APP_ORIGIN?: string;
 	/** Comma-separated domains whose new messages start with Open Tracking on (e.g. school.example). */
 	TRACK_BY_DEFAULT_DOMAINS: string;
-	/** Optional bearer token for the MCP endpoint (`/mcp`). */
+	/** Legacy shared bearer token for the MCP endpoint (`/mcp`); API tokens are preferred. */
 	MCP_TOKEN: string;
-	/** Optional email the MCP token acts as. Defaults to the first admin. */
+	/** Optional email the legacy MCP token acts as. Defaults to the first admin. */
 	MCP_USER_EMAIL: string;
 	/** Optional; enables /internal/import when at least 32 characters. Unset after migrating. */
 	IMPORT_TOKEN: string;

@@ -62,6 +62,32 @@ export const pushSubscriptions = sqliteTable(
 	(t) => [index("idx_push_user").on(t.userEmail)],
 );
 
+/**
+ * Personal API tokens for scripts, agents and MCP clients. Only a SHA-256 hash of
+ * the secret is stored; the token itself is shown once when it is created.
+ */
+export const apiTokens = sqliteTable(
+	"api_tokens",
+	{
+		/** The middle part of `ttk_<id>_<secret>`. */
+		id: text("id").primaryKey(),
+		name: text("name").notNull(),
+		userEmail: text("user_email").notNull(),
+		/** JSON array of Scope. */
+		scopes: text("scopes").notNull(),
+		/** JSON array of mailbox IDs; empty means every mailbox the email can access. */
+		mailboxIds: text("mailbox_ids").notNull(),
+		secretHash: text("secret_hash").notNull(),
+		createdBy: text("created_by").notNull(),
+		createdAt: integer("created_at").notNull(),
+		expiresAt: integer("expires_at"),
+		lastUsedAt: integer("last_used_at"),
+		lastUsedIp: text("last_used_ip"),
+		revokedAt: integer("revoked_at"),
+	},
+	(t) => [index("idx_tokens_user").on(t.userEmail)],
+);
+
 /** Keys this install generates for itself (the VAPID key pair). */
 export const serverKeys = sqliteTable("server_keys", {
 	name: text("name").primaryKey(),
@@ -150,6 +176,27 @@ export const REGISTRY_MIGRATIONS: readonly Migration[] = [
 			DROP TABLE mailbox_members;
 			ALTER TABLE mailbox_members_new RENAME TO mailbox_members;
 			CREATE INDEX idx_members_user ON mailbox_members(user_email);
+		`,
+	},
+	{
+		version: 5,
+		name: "api tokens",
+		sql: `
+			CREATE TABLE api_tokens (
+				id TEXT PRIMARY KEY,
+				name TEXT NOT NULL,
+				user_email TEXT NOT NULL,
+				scopes TEXT NOT NULL,
+				mailbox_ids TEXT NOT NULL,
+				secret_hash TEXT NOT NULL,
+				created_by TEXT NOT NULL,
+				created_at INTEGER NOT NULL,
+				expires_at INTEGER,
+				last_used_at INTEGER,
+				last_used_ip TEXT,
+				revoked_at INTEGER
+			);
+			CREATE INDEX idx_tokens_user ON api_tokens(user_email);
 		`,
 	},
 ];

@@ -1,6 +1,9 @@
 import {
 	ADDRESS_BOOK_LIMITS,
 	ALL_MAIL,
+	type ApprovalDetail,
+	type ApprovalStatus,
+	type ApprovalSummary,
 	type ImportContactsResult,
 	type OtherContact,
 	type SavedContact,
@@ -85,6 +88,19 @@ interface StoredThread {
 	snoozedUntil: number | null;
 }
 
+/** A token's send waiting for a person, mirroring the approvals table. */
+export interface StoredApproval {
+	id: string;
+	draftId: string;
+	status: ApprovalStatus;
+	requestedBy: string;
+	requestedByToken: string | null;
+	createdAt: number;
+	decidedBy: string | null;
+	decidedAt: number | null;
+	error: string | null;
+}
+
 const SYSTEM_LABELS = ["INBOX", "SENT", "DRAFT", "SPAM", "TRASH", "STARRED", "IMPORTANT", "UNREAD", "OUTBOX", "SNOOZED", "MUTED"];
 const LATEST_MESSAGE_ONLY = new Set(["STARRED", "UNREAD"]);
 const RESERVED_LABEL_NAMES = new Set(["inbox", "sent", "draft", "drafts", "spam", "trash", "starred", "important", "unread", "all mail", "all", "muted"]);
@@ -102,7 +118,15 @@ export class DemoMailbox {
 	filters: MailFilter[] = [];
 	contacts = new Map<string, { name: string; address: string; sent: number; received: number; last: number }>();
 	savedContacts: SavedContact[] = [];
-	settings: MailboxSettings = { signature: "", undoSendSeconds: 5, spamFilter: true, vacation: DEFAULT_VACATION };
+	approvals: StoredApproval[] = [];
+	settings: MailboxSettings = {
+		signature: "",
+		undoSendSeconds: 5,
+		spamFilter: true,
+		vacation: DEFAULT_VACATION,
+		agentSend: "approve",
+		allowedRecipients: [],
+	};
 	blockedSenders: BlockedSender[] = [];
 	private listeners = new Set<(e: MailboxEvent) => void>();
 	private sendTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -817,6 +841,130 @@ export class DemoMailbox {
 		this.changed([m.threadId]);
 		this.onSent?.(m);
 		return { status: "sent", draftId: id, threadId: m.threadId, sendAt: now, tracking: "off" };
+	}
+
+	// ---- Agent send approvals ----------------------------------------------------------------
+
+	private approvalSummary(a: StoredApproval): ApprovalSummary | null {
+		const m = this.messages.get(a.draftId);
+		if (!m) return null;
+		return {
+			id: a.id,
+			draftId: a.draftId,
+			threadId: m.threadId,
+			status: a.status,
+			to: m.to,
+			cc: m.cc,
+			bcc: m.bcc,
+			subject: m.subject,
+			snippet: makeSnippet(m.text, m.html),
+			attachmentCount: m.attachments.filter((x) => x.disposition === "attachment").length,
+			requestedBy: a.requestedBy,
+			requestedByToken: a.requestedByToken,
+			createdAt: a.createdAt,
+			decidedBy: a.decidedBy,
+			decidedAt: a.decidedAt,
+			error: a.error,
+		};
+	}
+
+	private approvalDetail(a: StoredApproval): ApprovalDetail | null {
+		const summary = this.approvalSummary(a);
+		const m = this.messages.get(a.draftId);
+		if (!summary || !m) return null;
+		return { ...summary, html: m.html ?? "", trackOpens: false, attachments: m.attachments.map(({ dataUrl: _, ...x }) => x) };
+	}
+
+	private expireApprovals() {
+		for (const a of this.approvals) {
+			if (a.status === "pending" && !this.messages.has(a.draftId)) {
+				Object.assign(a, { status: "rejected", decidedAt: Date.now(), error: "The draft was deleted" });
+			}
+		}
+	}
+
+	listApprovals(status?: ApprovalStatus, limit = 50): ApprovalSummary[] {
+		this.expireApprovals();
+		return this.approvals
+			.filter((a) => !status || a.status === status)
+			.sort((a, b) => b.createdAt - a.createdAt)
+			.slice(0, Math.max(1, Math.min(limit, 200)))
+			.flatMap((a) => {
+				const summary = this.approvalSummary(a);
+				return summary ? [summary] : [];
+			});
+	}
+
+	countPendingApprovals(): number {
+		this.expireApprovals();
+		return this.approvals.filter((a) => a.status === "pending").length;
+	}
+
+	getApproval(id: string): ApprovalDetail | null {
+		this.expireApprovals();
+		const a = this.approvals.find((x) => x.id === id);
+		return a ? this.approvalDetail(a) : null;
+	}
+
+	requestApproval(input: { draftId: string; requestedBy: string; requestedByToken: string | null }): ApprovalDetail {
+		if (!this.messages.has(input.draftId) || !this.messages.get(input.draftId)!.labels.has("DRAFT")) {
+			throw new HttpError(404, "Draft not found");
+		}
+		const existing = this.approvals.find((a) => a.draftId === input.draftId && a.status === "pending");
+		if (existing) return this.approvalDetail(existing)!;
+		const approval: StoredApproval = {
+			id: uid(),
+			draftId: input.draftId,
+			status: "pending",
+			requestedBy: input.requestedBy,
+			requestedByToken: input.requestedByToken,
+			createdAt: Date.now(),
+			decidedBy: null,
+			decidedAt: null,
+			error: null,
+		};
+		this.approvals.push(approval);
+		return this.approvalDetail(approval)!;
+	}
+
+	updateApprovalDraft(id: string, fields: Partial<DraftFields>): ApprovalDetail {
+		const a = this.approvals.find((x) => x.id === id);
+		if (!a) throw new HttpError(404, "Approval not found");
+		if (a.status !== "pending") throw new HttpError(409, "This send was already decided");
+		const current = this.getDraft(a.draftId);
+		if (!current) {
+			Object.assign(a, { status: "rejected", decidedAt: Date.now(), error: "The draft no longer exists" });
+			throw new HttpError(409, "The draft no longer exists");
+		}
+		this.updateDraft(a.draftId, {
+			to: fields.to ?? current.to,
+			cc: fields.cc ?? current.cc,
+			bcc: fields.bcc ?? current.bcc,
+			subject: fields.subject ?? current.subject,
+			html: fields.html ?? current.html,
+		});
+		return this.approvalDetail(a)!;
+	}
+
+	approveApproval(id: string, decidedBy: string): SendResult {
+		const a = this.approvals.find((x) => x.id === id);
+		if (!a) throw new HttpError(404, "Approval not found");
+		if (a.status !== "pending") throw new HttpError(409, "This send was already decided");
+		if (!this.getDraft(a.draftId)) {
+			Object.assign(a, { status: "rejected", decidedBy, decidedAt: Date.now(), error: "The draft no longer exists" });
+			throw new HttpError(409, "The draft no longer exists");
+		}
+		const result = this.sendDraft(a.draftId);
+		Object.assign(a, { status: "sent", decidedBy, decidedAt: Date.now(), error: null });
+		return result;
+	}
+
+	rejectApproval(id: string, decidedBy: string, note: string | null): void {
+		const a = this.approvals.find((x) => x.id === id);
+		if (!a) throw new HttpError(404, "Approval not found");
+		if (a.status !== "pending") throw new HttpError(409, "This send was already decided");
+		Object.assign(a, { status: "rejected", decidedBy, decidedAt: Date.now(), error: note });
+		if (this.messages.get(a.draftId)?.labels.has("DRAFT")) this.discardDraft(a.draftId);
 	}
 
 	// ---- Snooze ------------------------------------------------------------------------------
