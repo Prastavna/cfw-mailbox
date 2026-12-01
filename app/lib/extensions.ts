@@ -23,6 +23,12 @@ export function useExtensionReady(id: ExtensionId): boolean {
 	return !!extension?.enabled && extension.ready;
 }
 
+/** The extensions that are on and ready: what the UI slots render, by ID. */
+export function useReadyExtensions(): ReadonlySet<ExtensionId> {
+	const { data } = useExtensions();
+	return new Set((data ?? []).filter((e) => e.enabled && e.ready).map((e) => e.id));
+}
+
 export function useTrackingSettings(enabled = true) {
 	return useQuery({ queryKey: extensionKeys.tracking, queryFn: () => apiFetch<TrackingSettings>("/extensions/tracking"), enabled });
 }

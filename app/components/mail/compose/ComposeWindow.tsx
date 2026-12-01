@@ -1,6 +1,6 @@
 import type { Editor } from "@tiptap/react";
-import { AlertCircle, CalendarClock, ChevronDown, Ellipsis, Eye, Loader2, Maximize2, Minimize2, Minus, Paperclip, Sparkles, Trash2, Type, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { AlertCircle, CalendarClock, ChevronDown, Ellipsis, Eye, Loader2, Maximize2, Minimize2, Minus, Paperclip, Trash2, Type, X } from "lucide-react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { toast } from "sonner";
 import { isValidAddress } from "../../../../shared/address";
@@ -15,11 +15,12 @@ import { attachmentUrl } from "~/lib/api";
 import { invalidAddresses, splitDraftHtml } from "~/lib/compose";
 import { type ComposeWindow, draftsApi, useComposer, useComposeStore } from "~/lib/compose-store";
 import { renderEmailHtml } from "~/lib/email-html";
-import { useExtensionReady, useTrackingSettings } from "~/lib/extensions";
+import { useExtensionReady, useReadyExtensions, useTrackingSettings } from "~/lib/extensions";
 import { formatSize } from "~/lib/format";
 import { presetTime, snoozeLabel } from "~/lib/snooze";
 import { schedulePresets } from "~/lib/schedule";
-import { ComposeAssist } from "~/components/extensions/ai/ComposeAssist";
+import { composerActions } from "~/components/extensions/registry";
+import { ToolbarButton } from "~/components/mail/ToolbarButton";
 import { cn } from "~/lib/utils";
 import { RenderBoundary } from "~/components/mail/EmailBody";
 import { FormattingToolbar, RichEditor } from "./RichEditor";
@@ -203,10 +204,12 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 	const [sending, setSending] = useState(false);
 	const [picking, setPicking] = useState(false);
 	const [editor, setEditor] = useState<Editor | null>(null);
-	const aiReady = useExtensionReady("ai");
 	const trackingReady = useExtensionReady("tracking");
+	const ready = useReadyExtensions();
+	const actions = composerActions(ready);
+	const [openAction, setOpenAction] = useState<string | null>(null);
+	const open = actions.find((a) => a.id === openAction);
 	const { data: trackingSettings, isError: trackingSettingsFailed } = useTrackingSettings(trackingReady);
-	const [assistOpen, setAssistOpen] = useState(false);
 	const [trackOpens, setTrackOpens] = useState(initial.trackOpens);
 	// Saves can run after unmount (closing saves), so they read the editor through a ref.
 	const editorRef = useRef<Editor | null>(null);
@@ -585,15 +588,17 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 				)}
 			</div>
 
-			{aiReady && assistOpen && editor && (
-				<ComposeAssist
-					editor={editor}
-					mailboxId={mailbox.id}
-					parentMessageId={initial.parent?.messageId}
-					subject={subject}
-					to={[...to, ...cc].map((a) => a.address)}
-					onClose={() => setAssistOpen(false)}
-				/>
+			{open && editor && (
+				<Suspense fallback={null}>
+					<open.Panel
+						editor={editor}
+						mailboxId={mailbox.id}
+						parentMessageId={initial.parent?.messageId}
+						subject={subject}
+						to={[...to, ...cc].map((a) => a.address)}
+						onClose={() => setOpenAction(null)}
+					/>
+				</Suspense>
 			)}
 			{showToolbar && <FormattingToolbar editor={editor} />}
 			<footer className="flex shrink-0 items-center gap-1 px-3 pt-1 pb-3">
@@ -627,27 +632,27 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 						</DropdownMenuContent>
 					</DropdownMenu>
 				</div>
-				<ToolTipButton label="Formatting options" pressed={showToolbar} onClick={() => setShowToolbar((v) => !v)}>
+				<ToolbarButton label="Formatting options" pressed={showToolbar} onClick={() => setShowToolbar((v) => !v)}>
 					<Type />
-				</ToolTipButton>
+				</ToolbarButton>
 				{trackingReady && (
-					<ToolTipButton
+					<ToolbarButton
 						label={trackOpens ? "Tracking opens" : "Track opens"}
 						pressed={trackOpens}
 						disabled={!trackingDefaultKnown}
 						onClick={toggleTracking}
 					>
 						<Eye className={trackOpens ? "text-emerald-600 dark:text-emerald-400" : undefined} />
-					</ToolTipButton>
+					</ToolbarButton>
 				)}
-				<ToolTipButton label="Attach files" onClick={() => fileRef.current?.click()}>
+				<ToolbarButton label="Attach files" onClick={() => fileRef.current?.click()}>
 					<Paperclip />
-				</ToolTipButton>
-				{aiReady && (
-					<ToolTipButton label="Help me write" pressed={assistOpen} onClick={() => setAssistOpen((v) => !v)}>
-						<Sparkles className="text-violet-600 dark:text-violet-400" />
-					</ToolTipButton>
-				)}
+				</ToolbarButton>
+				{actions.map((a) => (
+					<ToolbarButton key={a.id} label={a.label} pressed={openAction === a.id} onClick={() => setOpenAction((v) => (v === a.id ? null : a.id))}>
+						<a.icon className={a.iconClassName} />
+					</ToolbarButton>
+				))}
 				<input
 					ref={fileRef}
 					type="file"
@@ -662,46 +667,12 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 				<span className="ml-2 flex-1 truncate text-xs text-muted-foreground" aria-live="polite">
 					{statusText}
 				</span>
-				<ToolTipButton label="Discard draft" onClick={() => void discard()}>
+				<ToolbarButton label="Discard draft" onClick={() => void discard()}>
 					<Trash2 />
-				</ToolTipButton>
+				</ToolbarButton>
 			</footer>
 			<SchedulePicker open={picking} onOpenChange={setPicking} onSchedule={(at) => void send(at)} />
 		</div>
-	);
-}
-
-function ToolTipButton({
-	label,
-	onClick,
-	pressed,
-	disabled,
-	children,
-}: {
-	label: string;
-	onClick: () => void;
-	pressed?: boolean;
-	disabled?: boolean;
-	children: React.ReactNode;
-}) {
-	return (
-		<Tooltip>
-			<TooltipTrigger asChild>
-				<Button
-					type="button"
-					variant="ghost"
-					size="icon"
-					aria-label={label}
-					aria-pressed={pressed}
-					disabled={disabled}
-					onClick={onClick}
-					className={cn("rounded-full [&_svg]:size-[18px]", pressed && "bg-mail-active text-mail-active-foreground")}
-				>
-					{children}
-				</Button>
-			</TooltipTrigger>
-			<TooltipContent>{label}</TooltipContent>
-		</Tooltip>
 	);
 }
 

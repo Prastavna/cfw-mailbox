@@ -18,7 +18,7 @@ import {
 	UserPlus,
 } from "lucide-react";
 import { toast } from "sonner";
-import { useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import type { Label, MessageDetail } from "../../../shared/api";
 import { Avatar, AvatarFallback } from "~/components/ui/avatar";
@@ -55,8 +55,8 @@ import { cn } from "~/lib/utils";
 import { ActionBar } from "./ActionBar";
 import { AttachmentList } from "./AttachmentList";
 import { EmailBody } from "./EmailBody";
-import { SummarizeButton, SummaryCard, useThreadSummary } from "~/components/extensions/ai/ThreadSummary";
-import { useExtensionReady } from "~/lib/extensions";
+import { threadActions } from "~/components/extensions/registry";
+import { useReadyExtensions } from "~/lib/extensions";
 import { ContactDialog } from "~/components/contacts/ContactDialog";
 import { useContactFor } from "~/lib/address-book";
 
@@ -95,12 +95,16 @@ export function ThreadView({ mailboxId, mailboxAddress, threadId, backHref, curr
 	const initialised = useRef<string | null>(null);
 	const queryClient = useQueryClient();
 	const [snoozeOpen, setSnoozeOpen] = useState(false);
-	const aiReady = useExtensionReady("ai");
-	const summary = useThreadSummary(mailboxId, threadId);
+	const ready = useReadyExtensions();
+	const extensionActions = threadActions(ready);
+	const [openAction, setOpenAction] = useState<string | null>(null);
+	const open = extensionActions.find((a) => a.id === openAction);
 
 	useEffect(() => {
 		listCursor.lastThreadId = threadId;
 	}, [threadId]);
+	// A panel belongs to the conversation it was opened on.
+	useEffect(() => setOpenAction(null), [threadId]);
 
 	/** j/k: the next older or newer conversation in the list this one came from. */
 	const step = (by: number) => {
@@ -226,9 +230,29 @@ export function ThreadView({ mailboxId, mailboxAddress, threadId, backHref, curr
 									{c.name}
 								</Badge>
 							))}
-							{aiReady && messages.length > 0 && <SummarizeButton state={summary.state} onClick={summary.summarize} />}
+							{extensionActions.length > 0 && messages.length > 0 && (
+								<div className="ml-auto flex items-center gap-2">
+									{extensionActions.map((a) => (
+										<Button
+											key={a.id}
+											variant="outline"
+											size="sm"
+											className="rounded-full"
+											aria-pressed={openAction === a.id}
+											onClick={() => setOpenAction((v) => (v === a.id ? null : a.id))}
+										>
+											<a.icon className={a.iconClassName} aria-hidden />
+											{a.label}
+										</Button>
+									))}
+								</div>
+							)}
 						</header>
-						{aiReady && <SummaryCard state={summary.state} onRetry={summary.summarize} onClose={summary.reset} />}
+						{open && (
+							<Suspense fallback={null}>
+								<open.Panel mailboxId={mailboxId} threadId={threadId} onClose={() => setOpenAction(null)} />
+							</Suspense>
+						)}
 
 						{messages.map((m, i) => {
 							if (fold && i >= fold.from && i < fold.to) {

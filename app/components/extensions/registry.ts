@@ -1,27 +1,126 @@
-import { Eye, Sparkles } from "lucide-react";
-import type { ComponentType } from "react";
+import type { Editor } from "@tiptap/react";
+import { Eye, type LucideIcon, Sparkles } from "lucide-react";
+import { type ComponentType, lazy } from "react";
+import type { MailboxContext } from "~/lib/mailbox-context";
 import type { ExtensionId } from "../../../shared/extensions";
-import { AiSettingsDialog } from "./AiSettingsDialog";
-import { TrackingSettingsDialog } from "./TrackingSettingsDialog";
 
 export interface ExtensionSettingsProps {
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
 }
 
+/** What a composer action's panel receives: the draft it is working on. */
+export interface ComposerPanelProps {
+	mailboxId: string;
+	/** The message being replied to or forwarded. */
+	parentMessageId?: string;
+	subject: string;
+	to: string[];
+	editor: Editor;
+	onClose: () => void;
+}
+
+/**
+ * A button in the composer footer that opens a panel above the editor.
+ * The host owns the button and the open/closed state; the extension owns the panel.
+ */
+export interface ComposerAction {
+	id: string;
+	label: string;
+	icon: LucideIcon;
+	iconClassName?: string;
+	Panel: ComponentType<ComposerPanelProps>;
+}
+
+/** What a thread action's panel receives. */
+export interface ThreadPanelProps {
+	mailboxId: string;
+	threadId: string;
+	onClose: () => void;
+}
+
+/** A button in the open conversation's header that opens a panel below it. */
+export interface ThreadAction {
+	id: string;
+	label: string;
+	icon: LucideIcon;
+	iconClassName?: string;
+	Panel: ComponentType<ThreadPanelProps>;
+}
+
+/** An extension's own page, linked from the sidebar. */
+export interface ExtensionPage {
+	label: string;
+	icon: LucideIcon;
+	Component: ComponentType<MailboxContext>;
+}
+
 export interface ExtensionUi {
 	/** The launcher tile's icon, and its colour. */
-	icon: typeof Sparkles;
+	icon: LucideIcon;
 	tone: string;
-	/** What opens when the user picks the extension in the launcher. */
+	/**
+	 * Opened from the launcher. Loaded on first use, so an extension's settings
+	 * code is not in the initial bundle.
+	 */
 	Settings: ComponentType<ExtensionSettingsProps>;
+	composer?: ComposerAction[];
+	thread?: ThreadAction[];
+	page?: ExtensionPage;
 }
+
+// Each extension's UI is loaded when first used, not when the app starts.
+const AiSettingsDialog = lazy(() => import("./AiSettingsDialog").then((m) => ({ default: m.AiSettingsDialog })));
+const TrackingSettingsDialog = lazy(() => import("./TrackingSettingsDialog").then((m) => ({ default: m.TrackingSettingsDialog })));
+const ComposeAssist = lazy(() => import("./ai/ComposeAssist").then((m) => ({ default: m.ComposeAssist })));
+const ThreadSummaryPanel = lazy(() => import("./ai/ThreadSummary").then((m) => ({ default: m.ThreadSummaryPanel })));
+
+const VIOLET = "text-violet-600 dark:text-violet-400";
 
 /**
  * The browser side of every extension. `Record<ExtensionId, …>` means a new entry in
  * `shared/extensions.ts` doesn't type-check until its UI is here too.
+ *
+ * An extension adds its own surfaces here; the host renders whatever is listed, in
+ * this order, and only while the extension is on and ready.
  */
 export const EXTENSION_UI: Record<ExtensionId, ExtensionUi> = {
-	ai: { icon: Sparkles, tone: "bg-gradient-to-br from-sky-500 via-violet-500 to-fuchsia-500 text-white", Settings: AiSettingsDialog },
-	tracking: { icon: Eye, tone: "bg-gradient-to-br from-emerald-500 to-teal-600 text-white", Settings: TrackingSettingsDialog },
+	ai: {
+		icon: Sparkles,
+		tone: "bg-gradient-to-br from-sky-500 via-violet-500 to-fuchsia-500 text-white",
+		Settings: AiSettingsDialog,
+		composer: [{ id: "assist", label: "Help me write", icon: Sparkles, iconClassName: VIOLET, Panel: ComposeAssist }],
+		thread: [{ id: "summary", label: "Summarise", icon: Sparkles, iconClassName: VIOLET, Panel: ThreadSummaryPanel }],
+	},
+	tracking: {
+		icon: Eye,
+		tone: "bg-gradient-to-br from-emerald-500 to-teal-600 text-white",
+		Settings: TrackingSettingsDialog,
+	},
 };
+
+/** Extensions in launcher order. */
+const ids = () => Object.keys(EXTENSION_UI) as ExtensionId[];
+
+/** Ready extensions' composer actions, in launcher order. */
+export function composerActions(ready: ReadonlySet<ExtensionId>): ComposerAction[] {
+	return ids().flatMap((id) => (ready.has(id) ? (EXTENSION_UI[id].composer ?? []) : []));
+}
+
+/** Ready extensions' conversation actions, in launcher order. */
+export function threadActions(ready: ReadonlySet<ExtensionId>): ThreadAction[] {
+	return ids().flatMap((id) => (ready.has(id) ? (EXTENSION_UI[id].thread ?? []) : []));
+}
+
+/** Ready extensions' own pages, linked from the sidebar. */
+export function sidebarPages(ready: ReadonlySet<ExtensionId>): (ExtensionPage & { id: ExtensionId })[] {
+	return ids().flatMap((id) => {
+		const page = ready.has(id) ? EXTENSION_UI[id].page : undefined;
+		return page ? [{ id, ...page }] : [];
+	});
+}
+
+/** The page an extension registered, if any. */
+export function extensionPage(id: string): ExtensionPage | undefined {
+	return EXTENSION_UI[id as ExtensionId]?.page;
+}

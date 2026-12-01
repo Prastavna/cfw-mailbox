@@ -7,7 +7,7 @@ app/                 React UI
   routes/            / → last mailbox; /mail/:mailboxId/:folder[/:threadId]
   components/mail/   Header, account switcher, sidebar, thread list, conversation view
   components/extensions/  Extensions launcher (the 9-dot menu) and each extension's UI
-    registry.ts        Which icon and settings dialog each extension gets
+    registry.ts        Each extension's icon, settings and the surfaces it adds
     compose/         Compose windows, TipTap editor, recipient chips
   lib/email-html.ts  Sanitises HTML mail for a sandboxed iframe (DOMPurify + CSP)
   lib/compose*.ts    Reply recipients, quoting, signature; compose window store
@@ -69,7 +69,7 @@ The end-to-end tests keep their data in `.wrangler/e2e-state` and create a fresh
 
 ## Adding an extension
 
-An extension is a folder plus three registry entries. The types enforce the
+An extension is a folder plus a few registry entries. The types enforce the
 entries: a new ID in `EXTENSIONS` doesn't compile until the server, client and
 demo registries know it.
 
@@ -81,14 +81,27 @@ demo registries know it.
 3. `extensions/registry.ts` — add both to `SERVERS`. `GET /api/extensions` and
    the route mounting iterate it, in declaration order.
 4. `app/components/extensions/registry.ts` — add the launcher icon, its colour
-   and the settings component. `ExtensionHost` renders whichever one the launcher
-   picks, so `mailbox.tsx` never changes.
-5. Gate the feature with `useExtensionReady("<id>")` and add its API client
-   hooks to `app/lib/extensions.ts`. Settings live per user in
+   and the settings component (load it with `lazy()` so it stays out of the
+   initial bundle). The host renders whichever one the launcher picks, so
+   `mailbox.tsx` never changes.
+5. Optionally give it surfaces in the same entry, which the host renders in
+   launcher order and only while the extension is on and ready:
+   - `composer` — a footer button plus a panel above the editor
+     (`ComposerAction`; e.g. AI's "Help me write").
+   - `thread` — a header button plus a panel above the conversation
+     (`ThreadAction`; e.g. AI's "Summarise").
+   - `page` — its own page at `/mail/:mailboxId/ext/<id>`, linked from the
+     sidebar. The component receives `MailboxContext` as props.
+
+   Draft fields the core composer saves (like tracking's `trackOpens` switch)
+   stay in the composer: those are part of the draft, not an add-on surface.
+6. Gate anything you render yourself with `useExtensionReady("<id>")` (or
+   `useReadyExtensions()` for a set) and add your API client hooks to
+   `app/lib/extensions.ts`. Settings live per user in
    `user_extensions.settings` (JSON, via `RegistryDO.saveUserExtension`); a
    per-user secret goes in the row's `secret` column, and `ready` reports
    whether the server has what the extension needs.
-6. `app/demo/server.ts` — the static demo answers `/extensions` from its own
+7. `app/demo/server.ts` — the static demo answers `/extensions` from its own
    `Record<ExtensionId, …>`, so it needs a status for the new ID too.
 
 Extensions are off until the user turns them on, user-scoped, and may not add

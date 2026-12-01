@@ -50,7 +50,9 @@ e2e/ai.spec.ts + fake-llm.ts  end-to-end tests against a local fake provider
    `rateLimit` before doing work.
 6. **UI** — hooks in `app/lib/extensions.ts` (`useExtensionReady("ai")`,
     `useAiSettings`, `useSaveAiSettings`, `useAiModels`, `useAiRun`,
-    `streamAiText`). The composer/thread/top bar only show AI controls when
+    `streamAiText`). The composer's "Help me write" and the conversation's
+    "Summarise" (button plus panel) are declared as surfaces in
+    `app/components/extensions/registry.ts` and only rendered while
     `useExtensionReady("ai")` is true.
 
 ## Providers

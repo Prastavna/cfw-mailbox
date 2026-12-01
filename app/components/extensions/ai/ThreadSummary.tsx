@@ -1,26 +1,41 @@
 import { Loader2, RotateCcw, Sparkles, Square, X } from "lucide-react";
-import { useEffect } from "react";
+import { useCallback, useEffect } from "react";
+import type { ThreadPanelProps } from "../registry";
 import { Button } from "~/components/ui/button";
 import { type AiRunState, useAiRun } from "~/lib/extensions";
 
 /** "Summarise" for the open conversation. Runs only when clicked; forgotten when you leave the thread. */
 export function useThreadSummary(mailboxId: string, threadId: string) {
 	const { state, run, reset } = useAiRun();
-	useEffect(() => reset, [threadId, reset]);
-	return { state, summarize: () => void run(`/mailboxes/${mailboxId}/ai/summarize`, { threadId }), reset };
+	const summarize = useCallback(() => void run(`/mailboxes/${mailboxId}/ai/summarize`, { threadId }), [mailboxId, threadId, run]);
+	return { state, summarize, reset };
 }
 
-export function SummarizeButton({ state, onClick }: { state: AiRunState; onClick: () => void }) {
-	const busy = state.status === "running";
+/**
+ * The panel behind the header's "Summarise" button: runs when opened and shows the
+ * answer above the conversation. The button itself belongs to the host (see the registry).
+ * `summarize` is stable per conversation, so React's double-invoked development effects
+ * only ask once more instead of leaving the panel idle.
+ */
+export function ThreadSummaryPanel({ mailboxId, threadId, onClose }: ThreadPanelProps) {
+	const { state, summarize, reset } = useThreadSummary(mailboxId, threadId);
+	useEffect(() => {
+		summarize();
+	}, [summarize]);
+
 	return (
-		<Button variant="outline" size="sm" className="ml-auto rounded-full" onClick={onClick} disabled={busy}>
-			{busy ? <Loader2 className="animate-spin" aria-hidden /> : <Sparkles className="text-violet-600 dark:text-violet-400" aria-hidden />}
-			Summarise
-		</Button>
+		<SummaryCard
+			state={state}
+			onRetry={summarize}
+			onClose={() => {
+				reset();
+				onClose();
+			}}
+		/>
 	);
 }
 
-export function SummaryCard({ state, onRetry, onClose }: { state: AiRunState; onRetry: () => void; onClose: () => void }) {
+function SummaryCard({ state, onRetry, onClose }: { state: AiRunState; onRetry: () => void; onClose: () => void }) {
 	if (state.status === "idle") return null;
 	const text = state.text;
 	return (

@@ -4,9 +4,11 @@ import { NavLink, useNavigate, useParams } from "react-router";
 import { toast } from "sonner";
 import type { Label } from "../../../shared/api";
 import { Button } from "~/components/ui/button";
+import { sidebarPages } from "~/components/extensions/registry";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "~/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
 import type { MailActions } from "~/lib/actions";
+import { useReadyExtensions } from "~/lib/extensions";
 import { SYSTEM_FOLDERS, UserLabelIcon } from "~/lib/folders";
 import { cn } from "~/lib/utils";
 import { ConfirmDialog, LabelDialog } from "./LabelDialog";
@@ -33,6 +35,7 @@ export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onC
 	const [removing, setRemoving] = useState<Label | null>(null);
 	const navigate = useNavigate();
 	const { folder } = useParams();
+	const pages = sidebarPages(useReadyExtensions());
 
 	const item = (to: string, name: string, Icon: typeof UserLabelIcon, count: number, opts: { color?: string | null; menu?: React.ReactNode } = {}) => {
 		const link = (
@@ -143,7 +146,10 @@ export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onC
 				item(`/mail/${mailboxId}/${l.id}`, l.name, UserLabelIcon, l.unread, { color: l.color, menu: readOnly ? undefined : labelMenu(l) }),
 			)}
 
-			<div className={cn("mt-4 border-t pt-3", collapsed && "w-12")}>{item(`/mail/${mailboxId}/contacts`, "Contacts", BookUser, 0)}</div>
+			<div className={cn("mt-4 border-t pt-3", collapsed && "w-12")}>
+				{item(`/mail/${mailboxId}/contacts`, "Contacts", BookUser, 0)}
+				{pages.map((p) => item(`/mail/${mailboxId}/ext/${p.id}`, p.label, p.icon, 0))}
+			</div>
 
 			<LabelDialog
 				open={dialog !== null}
