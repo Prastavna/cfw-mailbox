@@ -188,11 +188,14 @@ export interface CalendarEvent {
 
 export interface CalendarSettings {
 	enabled: boolean;
+	/** Show a mini month, with today's events, at the bottom of the sidebar. */
+	sidebar: boolean;
 	events: CalendarEvent[];
 }
 
 export interface CalendarSettingsUpdate {
 	enabled?: boolean;
+	sidebar?: boolean;
 	events?: CalendarEvent[];
 }
 

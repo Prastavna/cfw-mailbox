@@ -34,7 +34,7 @@ extensions/          Optional features, one folder each
   templates/         Templates: saved messages, per user
   followups/         Follow-ups: per-user reminders set when sending
   unsubscribe/       Unsubscribe: List-Unsubscribe headers, one-click where offered
-  calendar/          Calendar: per-user events in a month grid
+  calendar/          Calendar: per-user events in a month grid, plus an optional sidebar mini month
 public/sw.js         Service worker: offline app and mail, notifications (app/lib/pwa.ts drives it)
 test/                Vitest tests that run in workerd (fixtures/: mail as real clients send it)
 e2e/                 Playwright tests against `pnpm dev`

@@ -16,8 +16,8 @@ export function CalendarSettingsDialog({ open, onOpenChange }: { open: boolean; 
 				<DialogHeader>
 					<DialogTitle>Calendar</DialogTitle>
 					<DialogDescription>
-						A personal month in the sidebar for events you want to remember. It isn't shared with the mailbox, and nothing is sent or synced
-						anywhere.
+						A personal calendar for events you want to remember, with its own page. It isn't shared with the mailbox, and nothing is sent or
+						synced anywhere.
 					</DialogDescription>
 				</DialogHeader>
 				{data ? <CalendarForm key={String(open)} saved={data} onDone={() => onOpenChange(false)} /> : <Loader2 className="mx-auto my-8 animate-spin text-muted-foreground" />}
@@ -29,12 +29,13 @@ export function CalendarSettingsDialog({ open, onOpenChange }: { open: boolean; 
 function CalendarForm({ saved, onDone }: { saved: CalendarSettings; onDone: () => void }) {
 	const save = useSaveCalendar();
 	const [enabled, setEnabled] = useState(saved.enabled);
+	const [sidebar, setSidebar] = useState(saved.sidebar);
 
 	const submit = async (e: React.FormEvent) => {
 		e.preventDefault();
 		try {
-			await save.mutateAsync({ enabled });
-			toast(enabled ? "Calendar is on. It's in the sidebar." : "Calendar is off.");
+			await save.mutateAsync({ enabled, sidebar });
+			toast(enabled ? "Calendar is on." : "Calendar is off.");
 			onDone();
 		} catch (err) {
 			toast.error(`Couldn't save: ${(err as Error).message}`);
@@ -42,13 +43,21 @@ function CalendarForm({ saved, onDone }: { saved: CalendarSettings; onDone: () =
 	};
 
 	return (
-		<form onSubmit={submit} className="flex flex-col gap-5">
+		<form onSubmit={submit} className="flex flex-col gap-3">
 			<label className="flex items-center justify-between gap-4 rounded-lg border p-3">
 				<span className="flex flex-col gap-0.5">
 					<span className="text-sm font-medium">Turn on Calendar</span>
-					<span className="text-xs text-muted-foreground">Adds your calendar as a page in the sidebar.</span>
+					<span className="text-xs text-muted-foreground">Gives your calendar its own page, linked from the sidebar.</span>
 				</span>
 				<Switch checked={enabled} onCheckedChange={setEnabled} aria-label="Turn on Calendar" />
+			</label>
+
+			<label className="flex items-center justify-between gap-4 rounded-lg border p-3">
+				<span className="flex flex-col gap-0.5">
+					<span className="text-sm font-medium">Mini calendar in the sidebar</span>
+					<span className="text-xs text-muted-foreground">A month with today's events, below the sidebar links. The Calendar page stays.</span>
+				</span>
+				<Switch checked={sidebar} onCheckedChange={setSidebar} disabled={!enabled} aria-label="Show a mini calendar in the sidebar" />
 			</label>
 
 			{enabled && saved.events.length > 0 && (

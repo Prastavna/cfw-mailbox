@@ -22,7 +22,7 @@ const event = (over: Partial<CalendarEvent> = {}): CalendarEvent => ({
 });
 
 beforeEach(async () => {
-	await settings({ enabled: false, events: [] });
+	await settings({ enabled: false, sidebar: false, events: [] });
 });
 
 describe("calendar dates", () => {
@@ -46,17 +46,26 @@ describe("calendar dates", () => {
 });
 
 describe("the calendar extension", () => {
-	it("stores events and keeps them when turned off", async () => {
-		const saved = await settings({ enabled: true, events: [event(), event({ date: "2026-12-02", time: "09:30", title: "Stand-up" })] });
+	it("stores events and the sidebar choice, and keeps both when turned off", async () => {
+		const saved = await settings({ enabled: true, sidebar: true, events: [event(), event({ date: "2026-12-02", time: "09:30", title: "Stand-up" })] });
 		expect(saved.status).toBe(200);
+		expect(saved.body.sidebar).toBe(true);
 		expect(saved.body.events).toHaveLength(2);
 
 		const off = await settings({ enabled: false });
 		expect(off.body.enabled).toBe(false);
+		expect(off.body.sidebar).toBe(true);
 		expect(off.body.events).toHaveLength(2);
 
 		const read = (await (await call("/api/extensions/calendar")).json()) as CalendarSettings;
+		expect(read.sidebar).toBe(true);
 		expect(read.events.map((e) => e.title)).toEqual(["Dentist", "Stand-up"]);
+	});
+
+	it("leaves the sidebar choice alone when only events change", async () => {
+		await settings({ enabled: true, sidebar: true, events: [event()] });
+		const saved = await settings({ events: [event({ title: "Later" })] });
+		expect(saved.body.sidebar).toBe(true);
 	});
 
 	it("rejects a date that doesn't exist and an empty title", async () => {

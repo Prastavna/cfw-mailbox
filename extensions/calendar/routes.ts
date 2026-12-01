@@ -25,34 +25,37 @@ const EventBody = z.object({
 
 const SettingsBody = z.object({
 	enabled: z.boolean().optional(),
+	sidebar: z.boolean().optional(),
 	events: z.array(EventBody).max(CALENDAR_LIMITS.events, `You can keep ${CALENDAR_LIMITS.events} events`).optional(),
 });
 
 interface StoredCalendar {
 	events: CalendarEvent[];
+	sidebar?: boolean;
 }
 
 /** Each user's own calendar. It isn't shared with the mailbox; turning the extension off keeps it. */
 export async function getCalendarSettings(env: Env, email: string): Promise<CalendarSettings> {
 	const row = await getRegistry(env).getUserExtension(email, "calendar");
-	if (!row) return { enabled: false, events: [] };
+	if (!row) return { enabled: false, sidebar: false, events: [] };
 	let stored: Partial<StoredCalendar> = {};
 	try {
 		stored = JSON.parse(row.settings) as Partial<StoredCalendar>;
 	} catch {
 		// A row from an older version, or a corrupted one: start clean.
 	}
-	return { enabled: row.enabled, events: stored.events ?? [] };
+	return { enabled: row.enabled, sidebar: stored.sidebar ?? false, events: stored.events ?? [] };
 }
 
 export async function saveCalendarSettings(env: Env, email: string, update: CalendarSettingsUpdate): Promise<CalendarSettings> {
 	const current = await getCalendarSettings(env, email);
 	const events = (update.events ?? current.events).map((e) => ({ ...e, createdAt: e.createdAt ?? Date.now() }));
-	const settings = JSON.stringify({ events } satisfies StoredCalendar);
+	const sidebar = update.sidebar ?? current.sidebar;
+	const settings = JSON.stringify({ events, sidebar } satisfies StoredCalendar);
 	if (settings.length > CALENDAR_LIMITS.bytes) throw new HttpError(413, "Your calendar has outgrown its space. Remove an event or shorten a note.");
 	const enabled = update.enabled ?? current.enabled;
 	await getRegistry(env).saveUserExtension(email, "calendar", { enabled, settings, secret: null });
-	return { enabled, events };
+	return { enabled, sidebar, events };
 }
 
 export const calendarRoutes = new Hono<AppEnv>();

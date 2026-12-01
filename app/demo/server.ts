@@ -54,7 +54,7 @@ export function createDemoServer(world: DemoWorld) {
 	const templates: TemplatesSettings = { enabled: false, templates: [] };
 	const followUps: FollowUpsSettings = { enabled: false, followUps: [] };
 	const unsubscribe: UnsubscribeSettings = { enabled: false, history: [] };
-	const calendar: CalendarSettings = { enabled: false, events: [] };
+	const calendar: CalendarSettings = { enabled: false, sidebar: false, events: [] };
 	const demoStatus: Record<ExtensionId, () => { enabled: boolean; ready: boolean }> = {
 		ai: () => ({ enabled: world.ai.enabled, ready: world.isReady }),
 		tracking: () => ({ enabled: world.tracking.enabled, ready: world.tracking.ready }),
@@ -159,6 +159,7 @@ export function createDemoServer(world: DemoWorld) {
 	on("PUT", "/extensions/calendar", async ({ body }) => {
 		const update = await body();
 		if (update.enabled !== undefined) calendar.enabled = update.enabled;
+		if (update.sidebar !== undefined) calendar.sidebar = update.sidebar;
 		if (update.events) calendar.events = update.events.map((e: { createdAt?: number }) => ({ ...e, createdAt: e.createdAt ?? Date.now() }));
 		return calendar;
 	});

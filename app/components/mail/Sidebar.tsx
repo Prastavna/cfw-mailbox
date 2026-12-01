@@ -1,10 +1,10 @@
 import { BookUser, EllipsisVertical, Pencil, Plus } from "lucide-react";
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import { NavLink, useNavigate, useParams } from "react-router";
 import { toast } from "sonner";
 import type { Label } from "../../../shared/api";
 import { Button } from "~/components/ui/button";
-import { sidebarPages } from "~/components/extensions/registry";
+import { sidebarPages, sidebarPanels } from "~/components/extensions/registry";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "~/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
 import type { MailActions } from "~/lib/actions";
@@ -35,7 +35,9 @@ export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onC
 	const [removing, setRemoving] = useState<Label | null>(null);
 	const navigate = useNavigate();
 	const { folder } = useParams();
-	const pages = sidebarPages(useReadyExtensions());
+	const ready = useReadyExtensions();
+	const pages = sidebarPages(ready);
+	const panels = sidebarPanels(ready);
 
 	const item = (to: string, name: string, Icon: typeof UserLabelIcon, count: number, opts: { color?: string | null; menu?: React.ReactNode } = {}) => {
 		const link = (
@@ -150,6 +152,17 @@ export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onC
 				{item(`/mail/${mailboxId}/contacts`, "Contacts", BookUser, 0)}
 				{pages.map((p) => item(`/mail/${mailboxId}/ext/${p.id}`, p.label, p.icon, 0))}
 			</div>
+
+			{panels.length > 0 && (
+				// `empty:hidden` keeps the separator out of the way when no panel has anything to show.
+				<div className="mt-4 border-t pt-3 empty:hidden">
+					{panels.map((panel) => (
+						<Suspense key={panel.id} fallback={null}>
+							<panel.Component mailboxId={mailboxId} collapsed={collapsed} onNavigate={onNavigate} />
+						</Suspense>
+					))}
+				</div>
+			)}
 
 			<LabelDialog
 				open={dialog !== null}

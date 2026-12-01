@@ -1,5 +1,6 @@
 import { CalendarDays, ChevronLeft, ChevronRight, Pencil, Plus, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router";
 import { toast } from "sonner";
 import { dateKey, eventsOn, formatEventTime, fromDateKey, isSameDay, monthGrid } from "../../../../shared/calendar";
 import { CALENDAR_LIMITS, type CalendarEvent } from "../../../../shared/extensions";
@@ -13,13 +14,23 @@ import { useCalendar, useSaveCalendar } from "~/lib/extensions";
 import type { MailboxContext } from "~/lib/mailbox-context";
 import { cn } from "~/lib/utils";
 
+/** A `?date=` value from the sidebar, when it's a real YYYY-MM-DD. */
+function requestedDate(value: string | null): Date | null {
+	if (!value) return null;
+	const date = fromDateKey(value);
+	return dateKey(date) === value ? date : null;
+}
+
 /** The sidebar page: a personal month, and the events in it. */
 export function CalendarPage({ mailbox }: MailboxContext) {
 	const { data, isPending, isError } = useCalendar();
 	const save = useSaveCalendar();
+	const [params] = useSearchParams();
+	const dateParam = params.get("date");
 	const now = new Date();
-	const [month, setMonth] = useState(() => new Date(now.getFullYear(), now.getMonth(), 1));
-	const [selected, setSelected] = useState(() => dateKey(now));
+	const initial = requestedDate(dateParam);
+	const [month, setMonth] = useState(() => new Date((initial ?? now).getFullYear(), (initial ?? now).getMonth(), 1));
+	const [selected, setSelected] = useState(() => dateKey(initial ?? now));
 	const [editing, setEditing] = useState<{ event?: CalendarEvent; date: string } | null>(null);
 	const [deleting, setDeleting] = useState<CalendarEvent | null>(null);
 	const events = data?.events ?? [];
@@ -27,6 +38,14 @@ export function CalendarPage({ mailbox }: MailboxContext) {
 	useEffect(() => {
 		document.title = `Calendar - ${mailbox.address} - Mail`;
 	}, [mailbox.address]);
+
+	// The sidebar's mini calendar opens a date with ?date=; follow it, including while already here.
+	useEffect(() => {
+		const requested = requestedDate(dateParam);
+		if (!requested) return;
+		setMonth(new Date(requested.getFullYear(), requested.getMonth(), 1));
+		setSelected(dateKey(requested));
+	}, [dateParam]);
 
 	const days = monthGrid(month.getFullYear(), month.getMonth());
 	const weekdays = days.slice(0, 7).map((d) => d.toLocaleDateString(undefined, { weekday: "short" }));

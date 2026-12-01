@@ -60,6 +60,21 @@ export interface ExtensionPage {
 	Component: ComponentType<MailboxContext>;
 }
 
+/** What a panel at the bottom of the sidebar receives. */
+export interface SidebarPanelProps {
+	mailboxId: string;
+	/** The sidebar is showing icons only, so there's no room for the panel. */
+	collapsed: boolean;
+	/** Called after following a link, to close the sidebar on a phone. */
+	onNavigate?: () => void;
+}
+
+/** A panel an extension adds below the sidebar's links. */
+export interface SidebarPanel {
+	id: string;
+	Component: ComponentType<SidebarPanelProps>;
+}
+
 export interface ExtensionUi {
 	/** The launcher tile's icon, and its colour. */
 	icon: LucideIcon;
@@ -72,6 +87,7 @@ export interface ExtensionUi {
 	composer?: ComposerAction[];
 	thread?: ThreadAction[];
 	page?: ExtensionPage;
+	sidebar?: SidebarPanel[];
 }
 
 // Each extension's UI is loaded when first used, not when the app starts.
@@ -90,6 +106,7 @@ const FollowUpsPage = lazy(() => import("./followups/FollowUpsPage").then((m) =>
 const UnsubscribePanel = lazy(() => import("./unsubscribe/UnsubscribePanel").then((m) => ({ default: m.UnsubscribePanel })));
 const UnsubscribePage = lazy(() => import("./unsubscribe/UnsubscribePage").then((m) => ({ default: m.UnsubscribePage })));
 const CalendarPage = lazy(() => import("./calendar/CalendarPage").then((m) => ({ default: m.CalendarPage })));
+const SidebarCalendar = lazy(() => import("./calendar/SidebarCalendar").then((m) => ({ default: m.SidebarCalendar })));
 
 const VIOLET = "text-violet-600 dark:text-violet-400";
 const AMBER = "text-amber-600 dark:text-amber-400";
@@ -142,6 +159,7 @@ export const EXTENSION_UI: Record<ExtensionId, ExtensionUi> = {
 		tone: "bg-gradient-to-br from-teal-500 to-cyan-600 text-white",
 		Settings: CalendarSettingsDialog,
 		page: { label: "Calendar", icon: CalendarDays, Component: CalendarPage },
+		sidebar: [{ id: "calendar", Component: SidebarCalendar }],
 	},
 };
 
@@ -164,6 +182,11 @@ export function sidebarPages(ready: ReadonlySet<ExtensionId>): (ExtensionPage & 
 		const page = ready.has(id) ? EXTENSION_UI[id].page : undefined;
 		return page ? [{ id, ...page }] : [];
 	});
+}
+
+/** Ready extensions' panels for the bottom of the sidebar. */
+export function sidebarPanels(ready: ReadonlySet<ExtensionId>): (SidebarPanel & { extension: ExtensionId })[] {
+	return ids().flatMap((id) => (ready.has(id) ? (EXTENSION_UI[id].sidebar ?? []).map((panel) => ({ ...panel, extension: id })) : []));
 }
 
 /** The page an extension registered, if any. */
