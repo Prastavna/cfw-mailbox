@@ -119,17 +119,17 @@ describe("settings", () => {
 
 describe("domain defaults", () => {
 	it("matches the apex and its subdomains, not a lookalike", () => {
-		expect(addressInDomains("me@school-thik-karo.com", "school-thik-karo.com")).toBe(true);
-		expect(addressInDomains("me@mails.school-thik-karo.com", "school-thik-karo.com")).toBe(true);
-		expect(addressInDomains("me@notschool-thik-karo.com", "school-thik-karo.com")).toBe(false);
+		expect(addressInDomains("me@school.example", "school.example")).toBe(true);
+		expect(addressInDomains("me@mail.school.example", "school.example")).toBe(true);
+		expect(addressInDomains("me@notschool.example", "school.example")).toBe(false);
 		expect(addressInDomains("me@example.test", "")).toBe(false);
 	});
 
 	it("starts new drafts tracked for a configured domain, unless the sender turns it off", async () => {
 		const registry = getRegistry(env);
-		await registry.addDomain("school-thik-karo.com");
+		await registry.addDomain("school.example");
 		const created = await registry.createMailbox({
-			address: `me-${crypto.randomUUID().slice(0, 8)}@school-thik-karo.com`,
+			address: `me-${crypto.randomUUID().slice(0, 8)}@school.example`,
 			displayName: "Me",
 		});
 		expect(created.ok).toBe(true);
