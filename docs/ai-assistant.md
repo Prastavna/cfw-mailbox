@@ -1,6 +1,6 @@
 # AI Assistant
 
-Extensions live in the 9-dot menu at the top right. Each user turns them on for themselves; until they do, nothing about them appears in the app and their API refuses requests. The first one is the **AI Assistant**:
+The AI Assistant is one of the [extensions](extensions.md) in the 9-dot menu. Each user turns it on for themselves; until then it adds nothing to the app and its API refuses requests. It adds:
 
 - **Summarise** a conversation (button next to its subject).
 - **Help me write** in the composer: describe the email or reply and get a draft; or select text and shorten it, make it more formal or friendly, fix its grammar, or describe your own change. The result is shown first and goes into the message only when you click Insert or Replace.

@@ -25,8 +25,23 @@ Self-hosted, Gmail-style webmail that runs entirely on your own Cloudflare accou
 - Trash and Spam empty themselves after 30 days; download any mailbox as mbox
 - Installable app with new-mail notifications, offline reading and swipe actions on phones
 - Admin page at `/admin` for domains, mailboxes and members
-- Optional **AI Assistant** (bring your own key): summarise, draft replies, rewrite, ask your inbox
+- Six optional extensions, each turned on per user from the 9-dot menu (see below)
 - Optional **MCP endpoint** at `/mcp`: let Claude Code, Cursor and other MCP clients read, search, draft and send mail
+
+## Extensions
+
+Optional features live behind the **9-dot menu** at the top right. Each person turns them on for themselves: until then an extension adds nothing to the interface and its API refuses requests. Settings are per user, not per mailbox, and turning one off keeps its data.
+
+| Extension | What it does |
+|---|---|
+| **AI Assistant** | Summarise a conversation, draft replies, rewrite text, or ask questions about the mailbox with your own provider. [Details](docs/ai-assistant.md) |
+| **Open Tracking** | Record when a mail app fetches an image in a message you chose to track. Approximate by design. [How it works](docs/architecture.md#open-tracking) |
+| **Templates** | Save messages you send often and insert them with `{{name}}`, `{{first}}`, `{{email}}` and `{{company}}` filled in. |
+| **Follow-ups** | Pick 2, 3 or 7 days when sending; conversations nobody answers come back under Follow-ups. |
+| **Unsubscribe** | Use the sender's `List-Unsubscribe` link, with true one-click where it's offered. |
+| **Calendar** | A personal month with events, plus an optional mini month in the sidebar. |
+
+Extensions never add another host or domain. See [Extensions](docs/extensions.md) for the details.
 
 ## Quick start
 
@@ -35,15 +50,16 @@ pnpm install
 pnpm dev
 ```
 
-This signs you in as `dev@example.com` (an admin) on `localhost`. Open <http://localhost:5173/admin> to add a domain and a mailbox. Sending is simulated locally.
+This signs you in as `dev@example.com` (an admin) on `localhost`. Open <http://localhost:5173/admin> to add a domain and a mailbox. Sending is simulated locally. Extensions are in the 9-dot menu at the top right.
 
 ## Docs
 
 - [Deploying](docs/deploying.md): setup, limits, backups
 - [Development](docs/development.md): code layout, local dev, tests, the demo
-- [Using the mailbox](docs/using.md): actions, search operators, snooze, filters, contacts, the installed app, shortcuts
+- [Using the mailbox](docs/using.md): actions, search operators, snooze, filters, contacts, extensions, the installed app, shortcuts
+- [Extensions](docs/extensions.md): the six optional features and how to turn them on
 - [How it works](docs/architecture.md): receiving, sending, safe rendering, security
-- [AI Assistant](docs/ai-assistant.md): the extension and its providers
+- [AI Assistant](docs/ai-assistant.md): providers, keys and prompts for the AI extension
 - [MCP server](docs/mcp.md): use mail from Claude Code, Cursor and other MCP clients
 - [API](docs/api.md): HTTP endpoints
 - [Agent skills](skills/README.md): install the project and extension skills with `npx skills add`

@@ -5,10 +5,11 @@
 ```
 app/                 React UI
   routes/            / → last mailbox; /mail/:mailboxId/:folder[/:threadId]
+    extension-page.tsx  /mail/:mailboxId/ext/:extensionId, from the UI registry
   components/mail/   Header, account switcher, sidebar, thread list, conversation view
-  components/extensions/  Extensions launcher (the 9-dot menu) and each extension's UI
-    registry.ts        Each extension's icon, settings and the surfaces it adds
     compose/         Compose windows, TipTap editor, recipient chips
+  components/extensions/  Extensions launcher (the 9-dot menu), ExtensionHost and each extension's UI
+    registry.ts        Each extension's icon, settings and the surfaces it adds
   lib/email-html.ts  Sanitises HTML mail for a sandboxed iframe (DOMPurify + CSP)
   lib/compose*.ts    Reply recipients, quoting, signature; compose window store
   lib/shortcuts.ts   Keyboard shortcuts
@@ -16,6 +17,7 @@ app/                 React UI
 shared/              Types and helpers used by both browser and Worker
 workers/
   app.ts             Worker entry: /api → Hono, everything else → React Router
+  index.ts           Dispatch: /api, /t/ (tracking), /internal/import, /mcp
   api/               HTTP API
   auth/access.ts     Cloudflare Access JWT verification (+ local dev mode)
   registry/          RegistryDO: domains, mailboxes, members (one global instance)
@@ -23,6 +25,7 @@ workers/
                      search, snooze, contacts and address book, filters, vacation replies, Trash purge
   email/inbound.ts   Email Routing handler
   email/outbound.ts  Builds Email Service payloads; explains send errors
+  mcp/               MCP server served at /mcp
   push/              Web Push: VAPID and payload encryption (webpush.ts), new-mail notifications
   email/export.ts    mbox export (mbox.ts: mboxrd escaping; mime.ts: rebuilds sent mail)
   lib/security-headers.ts  Headers added to every response
@@ -86,8 +89,8 @@ demo registries know it.
    the route mounting iterate it, in declaration order.
 4. `app/components/extensions/registry.ts` — add the launcher icon, its colour
    and the settings component (load it with `lazy()` so it stays out of the
-   initial bundle). The host renders whichever one the launcher picks, so
-   `mailbox.tsx` never changes.
+   initial bundle). `ExtensionHost` opens whichever settings the launcher picks,
+   so `mailbox.tsx` never changes.
 5. Optionally give it surfaces in the same entry, which the host renders in
    launcher order and only while the extension is on and ready:
    - `composer` — a footer button plus a panel above the editor
@@ -95,7 +98,11 @@ demo registries know it.
    - `thread` — a header button plus a panel above the conversation
      (`ThreadAction`; e.g. AI's "Summarise").
    - `page` — its own page at `/mail/:mailboxId/ext/<id>`, linked from the
-     sidebar. The component receives `MailboxContext` as props.
+     sidebar. `app/routes/extension-page.tsx` serves it; the component receives
+     `MailboxContext` as props.
+   - `sidebar` — a panel at the bottom of the sidebar (`SidebarPanel`; e.g.
+     Calendar's mini month). It receives `collapsed`, so it can stay out of the
+     way when the sidebar shows icons only.
 
    Draft fields the core composer saves (like tracking's `trackOpens` switch)
    stay in the composer: those are part of the draft, not an add-on surface.

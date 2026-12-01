@@ -48,6 +48,17 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | POST | `/api/extensions/ai/test` | signed in (a tiny request to check the key and model) |
 | POST | `/api/extensions/ai/rewrite` `{text, mode?, instructions?}` | signed in, AI on (streams plain text) |
 | GET/PUT | `/api/extensions/tracking` `{enabled, trackByDefault}` | signed in (own settings; `ready` says whether the server has a secret) |
+| GET/PUT | `/api/extensions/templates` `{enabled, templates}` | signed in (own templates; up to 100) |
+| GET/PUT | `/api/extensions/followups` `{enabled, followUps}` | signed in (own reminders) |
+| GET | `/api/extensions/followups/status?mailboxId=` | mailbox member (reminders with their subject and whether they were answered) |
+| POST | `/api/extensions/followups` `{mailboxId, threadId, draftId, dueAt}` | mailbox member (due at most 400 days ahead) |
+| PATCH | `/api/extensions/followups/:id` `{dueAt}` | signed in (own reminder) |
+| DELETE | `/api/extensions/followups/:id` | signed in (own reminder) |
+| DELETE | `/api/extensions/followups/draft/:draftId` | signed in (removes a reminder when its send is undone) |
+| GET/PUT | `/api/extensions/unsubscribe` `{enabled}` | signed in (own setting and history) |
+| GET | `/api/extensions/unsubscribe/info?mailboxId=&threadId=` | mailbox member (the newest received message's unsubscribe options) |
+| POST | `/api/extensions/unsubscribe/one-click` `{mailboxId, messageId}` | mailbox member (RFC 8058 POST to the sender's own link; viewers refused) |
+| GET/PUT | `/api/extensions/calendar` `{enabled, sidebar, events}` | signed in (own calendar; up to 500 events) |
 | GET (public) | `/t/:mailboxId/:messageId.:signature.gif` | anyone with the URL (the Open Tracking pixel; no API auth) |
 | POST | `/api/mailboxes/:id/ai/summarize` `{threadId}` | mailbox member, AI on (streams plain text) |
 | POST | `/api/mailboxes/:id/ai/write` `{instructions, parentMessageId?, subject?, to?, current?}` | mailbox member, AI on (streams plain text) |
@@ -59,5 +70,7 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | POST | `/api/push/test` `{endpoint}` | signed in (sends a sample notification) |
 
 `threads?label=` takes a label ID or `ALL` (All Mail). Threads in Trash or Spam are hidden from every other view and from the counts.
+
+`/api/extensions` routes are per user. The few that name a mailbox check access to it like any other mailbox route, and one-click unsubscribe needs write access.
 
 Open tracking is opt-in per draft. The send route reads `trackOpens` from the saved draft and enables the pixel only when the sender's Open Tracking extension is on and the server has `TRACKING_SECRET`. A message detail includes `openTracking: {opens, firstOpenedAt, lastOpenedAt} | null`; the timestamps are null until the first fetch. Sending a draft whose preference is on while tracking is unavailable still sends it, with `SendResult.tracking: "off"`.

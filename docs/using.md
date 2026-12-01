@@ -40,6 +40,17 @@ The printer button in a conversation's toolbar prints the whole thread: headers,
 - **Spam filtering** is deliberately simple and local. Mail from senders that fail authentication (DMARC failed, or SPF failed and DKIM didn't authenticate either) is filed as Spam on arrival; the setting is under Settings → General. You can also **block a sender** from a message's More menu (or in Settings), by address or whole domain. A warning sits above messages that were blocked or failed authentication, with a **Block sender** button. Spam filtering is not a substitute for a full anti-spam service: it never inspects the body.
 - **Trash and Spam** are emptied automatically: a message is deleted for good, with its files in R2, 30 days after it was moved there.
 
+## Extensions
+
+Six optional features are off until you turn them on from the 9-dot menu at the top right. They belong to you, not to a mailbox, and turning one off keeps its data. Each has a short guide in [Extensions](extensions.md).
+
+- **AI Assistant** — summarise a conversation, write or rewrite in the composer, or ask your inbox a question. It can only read, and each user brings a provider key or uses Workers AI.
+- **Open Tracking** — add a hidden image to a message you choose to track and see when it was fetched. Proxies and image blocking make the count approximate.
+- **Templates** — save messages you send often, then insert one in the composer with `{{name}}`, `{{first}}`, `{{email}}` and `{{company}}` filled in.
+- **Follow-ups** — set a reminder when you send; the Follow-ups page shows what's due and what has been answered.
+- **Unsubscribe** — use the sender's own unsubscribe link from the conversation header, with true one-click where they offer it.
+- **Calendar** — keep a personal month of events, with an optional mini month at the bottom of the sidebar.
+
 ## Shared mailboxes
 
 An admin can give someone access to a mailbox as **Owner**, **Member** or **Viewer**. Owners and members can send, change labels and edit the mailbox's settings. A **Viewer** is a read-only delegate: they can open and search mail, preview attachments, use the read-only AI assistant and change their own device settings (notifications, offline mail), but every change to the mailbox itself — sending, archiving, starring, labels, filters, contacts, settings — is refused by the server, not just hidden in the interface.

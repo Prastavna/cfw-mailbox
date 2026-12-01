@@ -15,7 +15,8 @@ Access for sign-in.
 
 - `docs/architecture.md` — how receiving, sending, notifications, security and
   open tracking work.
-- `docs/development.md` — layout and local commands.
+- `docs/development.md` — layout, local commands and the extension checklist.
+- `docs/extensions.md` — what the six optional features do and where each lives.
 - `docs/api.md` — every API route and who may call it.
 - `docs/deploying.md` — Access, Email Routing/Service, secrets and limits.
 
@@ -27,9 +28,9 @@ recent React Router 8 and AI SDK 7 releases.
 ```
 app/                    React UI
   routes/mailbox.tsx    The signed-in shell: header, sidebar, dialogs, shortcuts
-  routes/               /, /mail/:mailboxId/:folder[/:threadId], admin, contacts
-  components/mail/      Header, sidebar, thread list, conversation view, settings
-  components/extensions Extensions launcher and each extension's UI
+  routes/               /, /mail/:mailboxId/:folder[/:threadId], ext/:extensionId, admin
+  components/mail/      Header, sidebar, thread list, conversation view, settings, compose
+  components/extensions Launcher, ExtensionHost and each extension's UI and surfaces
   lib/                  API client, compose store, sanitising, PWA, hooks
 shared/                 Types and helpers used by both browser and Worker
 workers/
@@ -40,11 +41,11 @@ workers/
   mailbox/              MailboxDO, schema migrations, search, keys
   registry/             RegistryDO: domains, mailboxes, members, user extensions
   email/                inbound, outbound, MIME, mbox/zip export, reply webhook
+  mcp/                  MCP server served at /mcp
   push/                 Web Push (VAPID, encrypted payloads)
   lib/                  crypto, migrations, HTTP errors, security headers
 extensions/             Optional features, one folder per extension
-  ai/                   AI Assistant backend
-  tracking/             Open Tracking backend
+  ai/  tracking/  templates/  followups/  unsubscribe/  calendar/
 skills/                 Agent skills (installable with `npx skills add`)
 test/                   Vitest tests running in workerd
 e2e/                    Playwright tests against `pnpm dev`
@@ -126,15 +127,20 @@ e2e/                    Playwright tests against `pnpm dev`
 
 ### Add or change an extension
 
-1. Add the id and metadata to `shared/extensions.ts` (`ExtensionId`,
-   `EXTENSIONS`) and the settings type.
-2. Put backend routes/settings under `extensions/<id>/`; store per-user state in
+1. Add the id and metadata to `shared/extensions.ts` (`EXTENSIONS`) and its
+   settings/limit types; `ExtensionId` is derived from that object.
+2. Backend: `extensions/<id>/` with `routes` (mounted at
+   `/api/extensions/<id>`) and `status(env, email)`; register both in
+   `extensions/registry.ts`'s `SERVERS`. Store per-user state in
    `registry.user_extensions`.
-3. Add the launcher icon in `app/components/extensions/ExtensionsLauncher.tsx`
-   and a settings dialog; route the dialog from `app/routes/mailbox.tsx`.
-4. Add hooks to `app/lib/extensions.ts` and E2E coverage.
+3. UI: add the tile (icon, tone, lazy `Settings`) and any surfaces to
+   `EXTENSION_UI` in `app/components/extensions/registry.ts`. Surfaces are
+   `composer`, `thread`, `page` (served by `app/routes/extension-page.tsx`) and
+   `sidebar`. `ExtensionHost` opens settings, so `mailbox.tsx` needs no change.
+4. Add hooks to `app/lib/extensions.ts`, a status to `app/demo/server.ts`, and
+   tests (Vitest plus E2E for the serial per-user settings).
 5. Gate every API call on `enabled` (and `ready`, if the feature needs a secret
-   or provider).
+   or provider), and every surface on `useExtensionReady`.
 
 ### Change the send path
 

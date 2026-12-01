@@ -2,9 +2,11 @@
 
 Three skills for coding agents working on this repository:
 
-- **`cfw-mailbox`** — project architecture, layout, conventions, commands and pitfalls.
+- **`cfw-mailbox`** — project architecture, layout, conventions, commands and pitfalls. It also covers the extension system and the four extensions without a dedicated skill (Templates, Follow-ups, Unsubscribe, Calendar).
 - **`cfw-mailbox-ai-assistant`** — the AI Assistant extension: providers, encrypted keys, streaming routes and UI.
 - **`cfw-mailbox-open-tracking`** — the Open Tracking extension: pixel tokens, the public `/t/` route, counts and privacy.
+
+The user-facing overview of all six is [docs/extensions.md](../docs/extensions.md).
 
 Install them with the [skills CLI](https://github.com/vercel-labs/skills):
 
