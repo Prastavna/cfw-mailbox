@@ -1,12 +1,42 @@
 import { DurableObject } from "cloudflare:workers";
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { drizzle, type DrizzleSqliteDODatabase } from "drizzle-orm/durable-sqlite";
 import type { ApiToken, Domain, Mailbox, MailboxAccess, MailboxRole, Member, Scope } from "../../shared/api";
+import {
+	type WebhookDelivery,
+	type WebhookDeliverySummary,
+	type WebhookEndpoint,
+	type WebhookEvent,
+	type WebhookEventType,
+} from "../../shared/webhooks";
 import { domainOf, normalizeAddress, normalizeDomain } from "../../shared/address";
+import { checkOutboundUrl } from "../../shared/outbound-url";
+import { openSecret, sealSecret } from "../lib/crypto";
 import { runMigrations } from "../lib/migrate";
 import { ok, type Result } from "../lib/result";
 import { generateVapidKeys, type PushSubscriptionKeys, type VapidKeys } from "../push/webpush";
-import { apiTokens, domains, mailboxes, mailboxMembers, pushSubscriptions, REGISTRY_MIGRATIONS, serverKeys, userExtensions } from "./schema";
+import {
+	nextAttemptAtFor,
+	nextFailureState,
+	resetFailureState,
+	WEBHOOK_CLAIM_MS,
+	WEBHOOK_MAX_ATTEMPTS,
+	WEBHOOK_TIMEOUT_MS,
+	webhookHeaders,
+} from "../webhooks/delivery";
+import { webhookTransport } from "../webhooks/transport";
+import {
+	apiTokens,
+	domains,
+	mailboxes,
+	mailboxMembers,
+	pushSubscriptions,
+	REGISTRY_MIGRATIONS,
+	serverKeys,
+	userExtensions,
+	webhookDeliveries,
+	webhookEndpoints,
+} from "./schema";
 
 /**
  * The single, global directory: which domains this install serves, which
@@ -324,6 +354,607 @@ export class RegistryDO extends DurableObject<Env> {
 			.filter((r) => members.has(r.userEmail) || (exists && adminSet.has(r.userEmail)))
 			.map((r) => ({ endpoint: r.endpoint, p256dh: r.p256dh, auth: r.auth, userEmail: r.userEmail }));
 	}
+
+	// ---- Webhook endpoints -------------------------------------------------
+
+	private endpointRow(id: string): typeof webhookEndpoints.$inferSelect | undefined {
+		return this.db.select().from(webhookEndpoints).where(eq(webhookEndpoints.id, id)).get();
+	}
+
+	async listWebhookEndpoints(): Promise<WebhookEndpoint[]> {
+		const rows = this.db.select().from(webhookEndpoints).orderBy(asc(webhookEndpoints.createdAt)).all();
+		return rows.map((row) => toWebhookEndpoint(row, this.lastDelivery(row.id)));
+	}
+
+	async getWebhookEndpoint(id: string): Promise<WebhookEndpoint | null> {
+		const row = this.endpointRow(id);
+		return row ? toWebhookEndpoint(row, this.lastDelivery(row.id)) : null;
+	}
+
+	/** The sealed secret is only read by the delivery code and tests. */
+	async getWebhookSecret(id: string): Promise<string | null> {
+		const row = this.endpointRow(id);
+		return row ? openSecret(this.env, row.secretSealed, `webhook:${id}`) : null;
+	}
+
+	async createWebhookEndpoint(input: {
+		name: string;
+		url: string;
+		events: WebhookEventType[];
+		mailboxIds: string[];
+		secret: string;
+		createdBy: string;
+	}): Promise<WebhookEndpoint> {
+		const id = crypto.randomUUID();
+		const secretSealed = await sealSecret(this.env, input.secret, `webhook:${id}`);
+		const row = this.db
+			.insert(webhookEndpoints)
+			.values({
+				id,
+				name: input.name,
+				url: input.url,
+				events: JSON.stringify(input.events),
+				mailboxIds: JSON.stringify(input.mailboxIds),
+				secretSealed,
+				enabled: true,
+				createdAt: Date.now(),
+				createdBy: normalizeAddress(input.createdBy),
+			})
+			.returning()
+			.get();
+		return toWebhookEndpoint(row!, null);
+	}
+
+	async updateWebhookEndpoint(
+		id: string,
+		patch: Partial<{ name: string; url: string; events: WebhookEventType[]; mailboxIds: string[]; enabled: boolean }>,
+	): Promise<WebhookEndpoint | null> {
+		const values: Partial<typeof webhookEndpoints.$inferInsert> = {};
+		if (patch.name !== undefined) values.name = patch.name;
+		if (patch.url !== undefined) values.url = patch.url;
+		if (patch.events !== undefined) values.events = JSON.stringify(patch.events);
+		if (patch.mailboxIds !== undefined) values.mailboxIds = JSON.stringify(patch.mailboxIds);
+		if (patch.enabled !== undefined) {
+			values.enabled = patch.enabled;
+			// Turning it back on gives it a fresh chance; turning it off stops time-based work.
+			if (patch.enabled) Object.assign(values, resetFailureState(), { disabledAt: null });
+			else values.disabledAt = Date.now();
+		}
+		if (!Object.keys(values).length) return this.getWebhookEndpoint(id);
+		const row = this.db.update(webhookEndpoints).set(values).where(eq(webhookEndpoints.id, id)).returning().get();
+		if (!row) return null;
+		// A disabled endpoint should not keep retrying; its pending deliveries are settled.
+		if (row.enabled === false) {
+			this.db
+				.update(webhookDeliveries)
+				.set({ status: "failed", nextAttemptAt: null, error: "The endpoint is disabled", updatedAt: Date.now() })
+				.where(and(eq(webhookDeliveries.endpointId, id), eq(webhookDeliveries.status, "pending")))
+				.run();
+			await this.scheduleWebhookAlarm();
+		}
+		return toWebhookEndpoint(row, this.lastDelivery(id));
+	}
+
+	async deleteWebhookEndpoint(id: string): Promise<boolean> {
+		const deleted = this.ctx.storage.transactionSync(() => {
+			this.db.delete(webhookDeliveries).where(eq(webhookDeliveries.endpointId, id)).run();
+			const row = this.db.delete(webhookEndpoints).where(eq(webhookEndpoints.id, id)).returning().get();
+			return !!row;
+		});
+		if (deleted) await this.scheduleWebhookAlarm();
+		return deleted;
+	}
+
+	/** Replaces the signing secret; the old one stops verifying immediately. */
+	async rotateWebhookSecret(id: string, secret: string): Promise<boolean> {
+		const secretSealed = await sealSecret(this.env, secret, `webhook:${id}`);
+		const row = this.db.update(webhookEndpoints).set({ secretSealed }).where(eq(webhookEndpoints.id, id)).returning().get();
+		return !!row;
+	}
+
+	// ---- Webhook fan-out and delivery --------------------------------------
+
+	/**
+	 * Turns events from one mailbox into pending deliveries for every enabled
+	 * endpoint that wants that type and covers the mailbox. The unique
+	 * `(endpoint_id, event_id)` index makes a retried fan-out a no-op.
+	 */
+	async enqueueWebhookEvents(mailboxId: string, events: WebhookEvent[]): Promise<number> {
+		if (!events.length) return 0;
+		const endpoints = this.db.select().from(webhookEndpoints).where(eq(webhookEndpoints.enabled, true)).all();
+		const now = Date.now();
+		let created = 0;
+		const touched = new Set<string>();
+		this.ctx.storage.transactionSync(() => {
+			for (const endpoint of endpoints) {
+				const wanted = new Set(JSON.parse(endpoint.events) as WebhookEventType[]);
+				const scope = JSON.parse(endpoint.mailboxIds) as string[];
+				if (scope.length && !scope.includes(mailboxId)) continue;
+				for (const event of events) {
+					if (!wanted.has(event.type)) continue;
+					const inserted = this.db
+						.insert(webhookDeliveries)
+						.values({
+							id: crypto.randomUUID(),
+							endpointId: endpoint.id,
+							eventId: event.id,
+							type: event.type,
+							payload: JSON.stringify(event),
+							status: "pending",
+							attempts: 0,
+							nextAttemptAt: now,
+							createdAt: now,
+							updatedAt: now,
+						})
+						.onConflictDoNothing()
+						.returning({ id: webhookDeliveries.id })
+						.get();
+					if (inserted) {
+						created++;
+						touched.add(endpoint.id);
+					}
+				}
+			}
+			// Each endpoint keeps the newest 100 deliveries; the log is for debugging, not history.
+			for (const id of touched) {
+				this.ctx.storage.sql.exec(
+					`DELETE FROM webhook_deliveries WHERE endpoint_id = ?1 AND id NOT IN (
+						SELECT id FROM webhook_deliveries WHERE endpoint_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT 100
+					)`,
+					id,
+				);
+			}
+		});
+		if (created) await this.scheduleWebhookAlarm();
+		return created;
+	}
+
+	async listWebhookDeliveries(endpointId: string, limit = 50): Promise<WebhookDelivery[]> {
+		const capped = Math.min(Math.max(Math.trunc(limit), 1), 100);
+		return this.db
+			.select()
+			.from(webhookDeliveries)
+			.where(eq(webhookDeliveries.endpointId, endpointId))
+			.orderBy(desc(webhookDeliveries.createdAt))
+			.limit(capped)
+			.all()
+			.map(toWebhookDelivery);
+	}
+
+	async getWebhookDelivery(id: string): Promise<WebhookDelivery | null> {
+		const row = this.deliveryRow(id);
+		return row ? toWebhookDelivery(row) : null;
+	}
+
+	/** Sends a sample event now and returns what the endpoint answered. */
+	async testWebhookEndpoint(id: string): Promise<{ deliveryId: string; result: WebhookAttemptResult } | null> {
+		const endpoint = this.endpointRow(id);
+		if (!endpoint) return null;
+		const mailboxIds = JSON.parse(endpoint.mailboxIds) as string[];
+		const firstMailbox = mailboxIds[0] ? await this.getMailbox(mailboxIds[0]) : null;
+		const now = Date.now();
+		const event: WebhookEvent = {
+			id: `evt_test_${crypto.randomUUID()}`,
+			type: "message.received",
+			created_at: now,
+			mailbox: mailboxIds[0] ?? "test",
+			data: {
+				id: "test-message",
+				thread_id: "test-thread",
+				from: "sender@example.com",
+				from_name: "Example Sender",
+				to: [firstMailbox?.address ?? "you@example.com"],
+				cc: [],
+				subject: "Test webhook",
+				snippet: "This is a test event from the Webhooks panel.",
+				has_attachments: false,
+				labels: ["INBOX", "UNREAD"],
+				folder: "inbox",
+				spam: false,
+				detail: { reason: "Test delivery" },
+			},
+		};
+		const deliveryId = crypto.randomUUID();
+		this.db
+			.insert(webhookDeliveries)
+			.values({
+				id: deliveryId,
+				endpointId: id,
+				eventId: event.id,
+				type: event.type,
+				payload: JSON.stringify(event),
+				status: "pending",
+				attempts: 0,
+				nextAttemptAt: now,
+				createdAt: now,
+				updatedAt: now,
+			})
+			.run();
+		// A test attempt is still a delivery; keep the log bounded like any other.
+		this.ctx.storage.sql.exec(
+			`DELETE FROM webhook_deliveries WHERE endpoint_id = ?1 AND id NOT IN (
+				SELECT id FROM webhook_deliveries WHERE endpoint_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT 100
+			)`,
+			id,
+		);
+		const result = await this.attemptDelivery(deliveryId, now, { force: true, ignoreEnabled: true });
+		return { deliveryId, result: result ?? failedAttempt(deliveryId, "The delivery could not be created") };
+	}
+
+	/** Puts a settled delivery back in the queue and tries it once now. */
+	async retryWebhookDelivery(deliveryId: string): Promise<WebhookAttemptResult | null> {
+		const row = this.deliveryRow(deliveryId);
+		if (!row) return null;
+		const now = Date.now();
+		this.db
+			.update(webhookDeliveries)
+			.set({ status: "pending", attempts: 0, nextAttemptAt: now, error: null, responseStatus: null, updatedAt: now })
+			.where(eq(webhookDeliveries.id, deliveryId))
+			.run();
+		return this.attemptDelivery(deliveryId, now, { force: true, ignoreEnabled: true });
+	}
+
+	private deliveryRow(id: string): typeof webhookDeliveries.$inferSelect | undefined {
+		return this.db.select().from(webhookDeliveries).where(eq(webhookDeliveries.id, id)).get();
+	}
+
+	private lastDelivery(endpointId: string): WebhookDeliverySummary | null {
+		const row = this.db
+			.select()
+			.from(webhookDeliveries)
+			.where(eq(webhookDeliveries.endpointId, endpointId))
+			.orderBy(desc(webhookDeliveries.createdAt))
+			.limit(1)
+			.get();
+		if (!row) return null;
+		const { payload: _payload, ...summary } = row;
+		return {
+			id: summary.id,
+			eventId: summary.eventId,
+			type: summary.type as WebhookEventType,
+			status: summary.status as WebhookDelivery["status"],
+			attempts: summary.attempts,
+			responseStatus: summary.responseStatus,
+			updatedAt: summary.updatedAt,
+		};
+	}
+
+	/**
+	 * Makes one HTTP attempt for a pending delivery. Public so the alarm, the
+	 * "Send test" button, a manual retry and tests all use the same path.
+	 */
+	async attemptDelivery(
+		deliveryId: string,
+		now = Date.now(),
+		options: { force?: boolean; ignoreEnabled?: boolean } = {},
+	): Promise<WebhookAttemptResult | null> {
+		let row = this.deliveryRow(deliveryId);
+		if (!row) return null;
+		if (row.status !== "pending") return settledAttempt(row);
+		if (!options.force && row.nextAttemptAt !== null && row.nextAttemptAt > now) return settledAttempt(row);
+
+		const endpoint = this.endpointRow(row.endpointId);
+		if (!endpoint) return this.settle(deliveryId, "failed", now, { error: "The endpoint was deleted" });
+		if (!endpoint.enabled && !options.ignoreEnabled) {
+			return this.settle(deliveryId, "failed", now, { error: "The endpoint is disabled" });
+		}
+
+		const attempts = row.attempts + 1;
+		// Re-check before every send: a saved endpoint's host may later change meaning.
+		const allowed = checkOutboundUrl(endpoint.url, { appOrigin: this.env.APP_ORIGIN });
+		if (!allowed.ok) {
+			return this.failAttempt(deliveryId, endpoint.id, attempts, now, { error: allowed.reason });
+		}
+		if (!options.force) {
+			// Lease the row so a concurrent alarm and manual retry don't both send it.
+			const claimed = this.db
+				.update(webhookDeliveries)
+				.set({ nextAttemptAt: now + WEBHOOK_CLAIM_MS, updatedAt: now })
+				.where(
+					and(
+						eq(webhookDeliveries.id, deliveryId),
+						eq(webhookDeliveries.status, "pending"),
+						or(isNull(webhookDeliveries.nextAttemptAt), lte(webhookDeliveries.nextAttemptAt, now)),
+					),
+				)
+				.returning({ id: webhookDeliveries.id })
+				.get();
+			if (!claimed) {
+				row = this.deliveryRow(deliveryId) ?? row;
+				return settledAttempt(row);
+			}
+		}
+
+		const secret = await openSecret(this.env, endpoint.secretSealed, `webhook:${endpoint.id}`);
+		if (!secret) {
+			return this.failAttempt(deliveryId, endpoint.id, attempts, now, { error: "The signing secret can't be opened" });
+		}
+
+		const timestamp = Math.floor(now / 1000);
+		const headers = await webhookHeaders({
+			secret,
+			eventType: row.type as WebhookEventType,
+			deliveryId: row.id,
+			timestamp,
+			attempt: attempts,
+			body: row.payload,
+		});
+
+		let responseStatus: number | null = null;
+		let error: string | null = null;
+		try {
+			const response = await webhookTransport.send(endpoint.url, {
+				method: "POST",
+				headers,
+				body: row.payload,
+				redirect: "manual",
+				signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS),
+			});
+			responseStatus = response.status;
+			if (response.status >= 200 && response.status < 300) {
+				return this.succeed(deliveryId, endpoint.id, attempts, now, { responseStatus });
+			}
+			error = `HTTP ${response.status}`;
+		} catch (err) {
+			error = (err instanceof Error ? err.message : String(err)).slice(0, 500) || "The request failed";
+		}
+		return this.failAttempt(deliveryId, endpoint.id, attempts, now, { responseStatus, error });
+	}
+
+	private succeed(
+		deliveryId: string,
+		endpointId: string,
+		attempts: number,
+		now: number,
+		extra: { responseStatus: number },
+	): WebhookAttemptResult {
+		this.ctx.storage.transactionSync(() => {
+			this.db
+				.update(webhookDeliveries)
+				.set({
+					status: "success",
+					attempts,
+					nextAttemptAt: null,
+					responseStatus: extra.responseStatus,
+					error: null,
+					updatedAt: now,
+				})
+				.where(eq(webhookDeliveries.id, deliveryId))
+				.run();
+			this.db.update(webhookEndpoints).set(resetFailureState()).where(eq(webhookEndpoints.id, endpointId)).run();
+		});
+		void this.scheduleWebhookAlarm();
+		return {
+			deliveryId,
+			ok: true,
+			status: extra.responseStatus,
+			error: null,
+			attempts,
+			final: true,
+			nextAttemptAt: null,
+			endpointDisabled: false,
+		};
+	}
+
+	private failAttempt(
+		deliveryId: string,
+		endpointId: string,
+		attempts: number,
+		now: number,
+		extra: { responseStatus?: number | null; error: string },
+	): WebhookAttemptResult {
+		const final = attempts >= WEBHOOK_MAX_ATTEMPTS;
+		const nextAttemptAt = nextAttemptAtFor(attempts, now);
+		const endpoint = this.endpointRow(endpointId);		const streak = endpoint
+			? nextFailureState(
+					{
+						consecutiveFailures: endpoint.consecutiveFailures,
+						failingSince: endpoint.failingSince,
+						disabledAt: endpoint.disabledAt,
+					},
+					now,
+				)
+			: null;
+		const disable = !!streak?.disable;
+		this.ctx.storage.transactionSync(() => {
+			this.db
+				.update(webhookDeliveries)
+				.set({
+					status: final || disable ? "failed" : "pending",
+					attempts,
+					nextAttemptAt: disable ? null : nextAttemptAt,
+					responseStatus: extra.responseStatus ?? null,
+					error: extra.error,
+					updatedAt: now,
+				})
+				.where(eq(webhookDeliveries.id, deliveryId))
+				.run();
+			if (endpoint) {
+				this.db
+					.update(webhookEndpoints)
+					.set({
+						consecutiveFailures: streak!.consecutiveFailures,
+						failingSince: streak!.failingSince,
+						disabledAt: streak!.disabledAt,
+						enabled: disable ? false : endpoint.enabled,
+					})
+					.where(eq(webhookEndpoints.id, endpointId))
+					.run();
+			}
+			if (disable) {
+				// Nothing else for this endpoint should keep retrying into the void.
+				this.db
+					.update(webhookDeliveries)
+					.set({ status: "failed", nextAttemptAt: null, error: "The endpoint was disabled after repeated failures", updatedAt: now })
+					.where(and(eq(webhookDeliveries.endpointId, endpointId), eq(webhookDeliveries.status, "pending")))
+					.run();
+			}
+		});
+		void this.scheduleWebhookAlarm();
+		return {
+			deliveryId,
+			ok: false,
+			status: extra.responseStatus ?? null,
+			error: extra.error,
+			attempts,
+			final: final || disable,
+			nextAttemptAt: disable ? null : nextAttemptAt,
+			endpointDisabled: disable,
+		};
+	}
+
+	private settle(
+		deliveryId: string,
+		status: "failed",
+		now: number,
+		extra: { error: string },
+	): WebhookAttemptResult {
+		const row = this.deliveryRow(deliveryId);
+		this.db
+			.update(webhookDeliveries)
+			.set({ status, nextAttemptAt: null, error: extra.error, updatedAt: now })
+			.where(eq(webhookDeliveries.id, deliveryId))
+			.run();
+		return {
+			deliveryId,
+			ok: false,
+			status: null,
+			error: extra.error,
+			attempts: row?.attempts ?? 0,
+			final: true,
+			nextAttemptAt: null,
+			endpointDisabled: false,
+		};
+	}
+
+	/** Runs due deliveries. The alarm stays armed for the next one. */
+	async alarm(): Promise<void> {
+		if (await this.webhookDeliveryPaused()) return;
+		const now = Date.now();
+		const due = this.db
+			.select({ id: webhookDeliveries.id })
+			.from(webhookDeliveries)
+			.where(
+				and(
+					eq(webhookDeliveries.status, "pending"),
+					or(isNull(webhookDeliveries.nextAttemptAt), lte(webhookDeliveries.nextAttemptAt, now)),
+				),
+			)
+			.orderBy(asc(webhookDeliveries.nextAttemptAt))
+			.limit(20)
+			.all();
+		for (const { id } of due) {
+			try {
+				await this.attemptDelivery(id, Date.now());
+			} catch (err) {
+				console.warn("Webhook delivery failed", String(err));
+			}
+		}
+		await this.scheduleWebhookAlarm();
+	}
+
+	private async webhookDeliveryPaused(): Promise<boolean> {
+		return (await this.ctx.storage.get<boolean>("webhook:paused")) === true;
+	}
+
+	/**
+	 * Tests drive attempts themselves; a running alarm would race them. Also
+	 * useful to stop all outbound webhook traffic at once.
+	 */
+	async pauseWebhookDeliveries(paused: boolean): Promise<void> {
+		await this.ctx.storage.put("webhook:paused", paused);
+		if (paused) await this.ctx.storage.deleteAlarm();
+		else await this.scheduleWebhookAlarm();
+	}
+
+	private async scheduleWebhookAlarm(): Promise<void> {
+		if (await this.webhookDeliveryPaused()) return;
+		const next = this.db
+			.select({ at: sql<number | null>`MIN(${webhookDeliveries.nextAttemptAt})` })
+			.from(webhookDeliveries)
+			.where(eq(webhookDeliveries.status, "pending"))
+			.get()?.at;
+		if (next === null || next === undefined) {
+			await this.ctx.storage.deleteAlarm();
+			return;
+		}
+		const at = Math.max(next, Date.now());
+		if ((await this.ctx.storage.getAlarm()) !== at) await this.ctx.storage.setAlarm(at);
+	}
+}
+
+/** What one attempt did, as the API and tests see it. */
+export interface WebhookAttemptResult {
+	deliveryId: string;
+	ok: boolean;
+	status: number | null;
+	error: string | null;
+	attempts: number;
+	final: boolean;
+	nextAttemptAt: number | null;
+	endpointDisabled: boolean;
+}
+
+function settledAttempt(row: typeof webhookDeliveries.$inferSelect): WebhookAttemptResult {
+	return {
+		deliveryId: row.id,
+		ok: row.status === "success",
+		status: row.responseStatus,
+		error: row.error,
+		attempts: row.attempts,
+		final: row.status !== "pending",
+		nextAttemptAt: row.nextAttemptAt,
+		endpointDisabled: false,
+	};
+}
+
+function failedAttempt(deliveryId: string, error: string): WebhookAttemptResult {
+	return {
+		deliveryId,
+		ok: false,
+		status: null,
+		error,
+		attempts: 0,
+		final: true,
+		nextAttemptAt: null,
+		endpointDisabled: false,
+	};
+}
+
+function toWebhookDelivery(row: typeof webhookDeliveries.$inferSelect): WebhookDelivery {
+	return {
+		id: row.id,
+		endpointId: row.endpointId,
+		eventId: row.eventId,
+		type: row.type as WebhookEventType,
+		status: row.status as WebhookDelivery["status"],
+		attempts: row.attempts,
+		nextAttemptAt: row.nextAttemptAt,
+		responseStatus: row.responseStatus,
+		error: row.error,
+		createdAt: row.createdAt,
+		updatedAt: row.updatedAt,
+	};
+}
+
+function toWebhookEndpoint(
+	row: typeof webhookEndpoints.$inferSelect,
+	lastDelivery: WebhookDeliverySummary | null,
+): WebhookEndpoint {
+	return {
+		id: row.id,
+		name: row.name,
+		url: row.url,
+		events: JSON.parse(row.events) as WebhookEventType[],
+		mailboxIds: JSON.parse(row.mailboxIds) as string[],
+		enabled: row.enabled,
+		createdAt: row.createdAt,
+		createdBy: row.createdBy,
+		consecutiveFailures: row.consecutiveFailures,
+		failingSince: row.failingSince,
+		disabledAt: row.disabledAt,
+		lastDelivery,
+	};
 }
 
 export interface UserExtension {

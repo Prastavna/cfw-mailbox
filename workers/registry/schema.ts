@@ -1,4 +1,4 @@
-import { index, integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import type { Migration } from "../lib/migrate";
 
 export const domains = sqliteTable("domains", {
@@ -95,6 +95,57 @@ export const serverKeys = sqliteTable("server_keys", {
 	value: text("value").notNull(),
 	createdAt: integer("created_at").notNull(),
 });
+
+/**
+ * A destination for signed event webhooks. The signing secret is sealed with
+ * `ENCRYPTION_KEY` under the endpoint's own ID, so a row copied to another
+ * endpoint can't be opened.
+ */
+export const webhookEndpoints = sqliteTable("webhook_endpoints", {
+	id: text("id").primaryKey(),
+	name: text("name").notNull(),
+	url: text("url").notNull(),
+	/** JSON array of WebhookEventType. */
+	events: text("events").notNull(),
+	/** JSON array of mailbox IDs; empty means every mailbox. */
+	mailboxIds: text("mailbox_ids").notNull(),
+	/** Ciphertext from lib/crypto.ts. */
+	secretSealed: text("secret_sealed").notNull(),
+	enabled: integer("enabled", { mode: "boolean" }).notNull(),
+	createdAt: integer("created_at").notNull(),
+	createdBy: text("created_by").notNull(),
+	consecutiveFailures: integer("consecutive_failures").notNull().default(0),
+	failingSince: integer("failing_since"),
+	disabledAt: integer("disabled_at"),
+});
+
+/** One event's journey to one endpoint, including retries and the exact body. */
+export const webhookDeliveries = sqliteTable(
+	"webhook_deliveries",
+	{
+		id: text("id").primaryKey(),
+		endpointId: text("endpoint_id")
+			.notNull()
+			.references(() => webhookEndpoints.id, { onDelete: "cascade" }),
+		eventId: text("event_id").notNull(),
+		type: text("type").notNull(),
+		/** The exact JSON body sent, so a retry sends the same bytes. */
+		payload: text("payload").notNull(),
+		status: text("status").notNull(),
+		attempts: integer("attempts").notNull().default(0),
+		nextAttemptAt: integer("next_attempt_at"),
+		responseStatus: integer("response_status"),
+		error: text("error"),
+		createdAt: integer("created_at").notNull(),
+		updatedAt: integer("updated_at").notNull(),
+	},
+	(t) => [
+		index("idx_deliveries_endpoint").on(t.endpointId, t.createdAt),
+		index("idx_deliveries_due").on(t.status, t.nextAttemptAt),
+		// Fan-out is retried; one endpoint gets each event at most once.
+		uniqueIndex("idx_deliveries_event").on(t.endpointId, t.eventId),
+	],
+);
 
 export const REGISTRY_MIGRATIONS: readonly Migration[] = [
 	{
@@ -197,6 +248,48 @@ export const REGISTRY_MIGRATIONS: readonly Migration[] = [
 				revoked_at INTEGER
 			);
 			CREATE INDEX idx_tokens_user ON api_tokens(user_email);
+		`,
+	},
+	{
+		version: 6,
+		name: "webhooks",
+		sql: `
+			-- An admin's endpoint for signed event webhooks. The signing secret is
+			-- sealed with ENCRYPTION_KEY under this row's ID (see lib/crypto.ts).
+			CREATE TABLE webhook_endpoints (
+				id TEXT PRIMARY KEY,
+				name TEXT NOT NULL,
+				url TEXT NOT NULL,
+				events TEXT NOT NULL,
+				mailbox_ids TEXT NOT NULL,
+				secret_sealed TEXT NOT NULL,
+				enabled INTEGER NOT NULL,
+				created_at INTEGER NOT NULL,
+				created_by TEXT NOT NULL,
+				consecutive_failures INTEGER NOT NULL DEFAULT 0,
+				failing_since INTEGER,
+				disabled_at INTEGER
+			);
+
+			-- One event's delivery to one endpoint, with the exact body so retries
+			-- send the same bytes. The unique pair makes fan-out idempotent.
+			CREATE TABLE webhook_deliveries (
+				id TEXT PRIMARY KEY,
+				endpoint_id TEXT NOT NULL REFERENCES webhook_endpoints(id) ON DELETE CASCADE,
+				event_id TEXT NOT NULL,
+				type TEXT NOT NULL,
+				payload TEXT NOT NULL,
+				status TEXT NOT NULL,
+				attempts INTEGER NOT NULL DEFAULT 0,
+				next_attempt_at INTEGER,
+				response_status INTEGER,
+				error TEXT,
+				created_at INTEGER NOT NULL,
+				updated_at INTEGER NOT NULL
+			);
+			CREATE INDEX idx_deliveries_endpoint ON webhook_deliveries(endpoint_id, created_at);
+			CREATE INDEX idx_deliveries_due ON webhook_deliveries(status, next_attempt_at);
+			CREATE UNIQUE INDEX idx_deliveries_event ON webhook_deliveries(endpoint_id, event_id);
 		`,
 	},
 ];

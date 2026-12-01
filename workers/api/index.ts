@@ -39,6 +39,8 @@ import { extensionRoutes } from "../../extensions/routes";
 import { getTrackingSettings } from "../../extensions/tracking/routes";
 import { HttpError } from "../lib/http";
 import { type AppEnv, parseBody, parseOptionalBody, rateLimit } from "./common";
+import { eventRoutes } from "./events";
+import { webhookRoutes } from "./webhooks";
 import { parseVCards, toVCards } from "../../shared/vcard";
 import { pushRoutes } from "./push";
 import { MAX_QUERY_LENGTH } from "../../shared/search";
@@ -489,6 +491,11 @@ api.delete("/tokens/:id", async (c) => {
 	if (!revoked) throw new HttpError(404, "Token not found or already revoked");
 	return c.body(null, 204);
 });
+
+// ---- Webhooks and the live event stream ---------------------------------------
+
+api.route("/webhooks", webhookRoutes);
+api.route("/events", eventRoutes);
 
 // ---- Extensions (each user's own; off until they turn them on) ------------------
 

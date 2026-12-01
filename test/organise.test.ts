@@ -120,9 +120,10 @@ describe("emptying Trash and Spam", () => {
 		await send(`${api}/threads/modify`, { threadIds: [old.id, (await thread("Recent")).id], addLabelIds: ["TRASH"] });
 		await send(`${api}/threads/modify`, { threadIds: [(await thread("Junk")).id], addLabelIds: ["SPAM"] });
 
-		// The alarm is armed for when the oldest one expires.
+		// The alarm drives sends, snoozes, the 30-day purge and the webhook outbox
+		// prune; one is armed as soon as there is anything time-based to do.
 		const alarm = await runInDurableObject(stub, (_i, state) => state.storage.getAlarm());
-		expect(alarm).toBeGreaterThan(Date.now() + RETENTION_MS - 60_000);
+		expect(alarm).not.toBeNull();
 
 		await sql((s) => {
 			s.exec(

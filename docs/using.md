@@ -52,6 +52,16 @@ Approvals shows what is waiting: recipients, subject, body and attachment names.
 
 People using the app are never held: their own sends go out as usual.
 
+## Webhooks and the event stream
+
+Admins build integrations under **Advanced → Webhooks**. An endpoint has a name, an `https://` URL and any of six events: mail received, mail sent, delivery failed, bounced, opened or clicked. Leave the mailbox list empty to follow every mailbox, or tick the ones it should hear about.
+
+Creating an endpoint shows its signing secret once. Copy it into your service and verify `X-Mailbox-Signature` before trusting a request; **Rotate secret** issues a new one (the old one stops verifying immediately). **Send test** makes one real request so you can see the answer, and **Deliveries** lists the newest attempts with the response status, the attempt count and the next retry time. A failed delivery can be retried by hand.
+
+Deliveries are retried after 1 minute, 5 minutes, 30 minutes, 2 hours and 6 hours. If an endpoint fails 20 attempts in a row over at least 12 hours, it turns itself off so the queue cannot grow forever; fix it and switch it back on. The receiver should treat the event's `id` as an idempotency key, because a retry sends exactly the same body.
+
+For a live feed rather than callbacks, `GET /api/events` is a Server-Sent Events stream of the same events (a script or agent can use an API token with `mail:read`). It replays the last 24 hours and resumes from `Last-Event-ID`; see [API](api.md#webhooks).
+
 ## Organising
 
 - **Snooze** hides a conversation from the Inbox until a time you pick (presets or any date and time) and shows it under **Snoozed**. When the time comes, the mailbox's Durable Object alarm puts it back at the top of the Inbox, unread. A new message in the conversation, or moving it to the Inbox, Trash or Spam, ends the snooze early.

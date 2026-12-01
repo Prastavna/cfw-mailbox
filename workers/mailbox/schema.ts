@@ -447,4 +447,22 @@ export const MAILBOX_MIGRATIONS: readonly Migration[] = [
 			END;
 		`,
 	},
+	{
+		version: 15,
+		name: "webhook outbox",
+		sql: `
+			-- Events this mailbox produced, newest last, for webhook fan-out and the
+			-- /api/events stream. Kept for 24 hours; the webhook cursor is the
+			-- highest id already handed to the directory. event_id is stable, so a
+			-- redelivered ledger row can't produce a second event.
+			CREATE TABLE outbox_events (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				event_id TEXT NOT NULL UNIQUE,
+				type TEXT NOT NULL,
+				payload TEXT NOT NULL,
+				created_at INTEGER NOT NULL
+			);
+			CREATE INDEX idx_outbox_events_id ON outbox_events(id);
+		`,
+	},
 ];

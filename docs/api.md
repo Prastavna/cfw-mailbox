@@ -8,6 +8,13 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | GET | `/api/me` | signed in (for a token: its email, mailboxes and `isAdmin` from its scopes) |
 | GET/POST | `/api/tokens` `{name, email, scopes, mailboxIds?, expiresInDays?}` | admin (or a token with the `admin` scope); the secret is in the `POST` response only |
 | DELETE | `/api/tokens/:id` | admin (or `admin` scope); revokes the token |
+| GET/POST | `/api/webhooks` `{name, url, events, mailboxIds?, enabled?}` | admin or `webhooks:manage`; the `POST` response contains the signing secret, shown once |
+| GET/PATCH/DELETE | `/api/webhooks/:id` | admin or `webhooks:manage` |
+| POST | `/api/webhooks/:id/rotate-secret` | admin or `webhooks:manage`; the new secret is shown once and the old one stops verifying |
+| POST | `/api/webhooks/:id/test` | admin or `webhooks:manage`; one real attempt, answers `{ok, status, error, deliveryId}` |
+| GET | `/api/webhooks/:id/deliveries?limit=50` | admin or `webhooks:manage`; the newest 100 attempts per endpoint |
+| POST | `/api/webhooks/deliveries/:deliveryId/retry` | admin or `webhooks:manage`; queues and tries it once now |
+| GET (SSE) | `/api/events?mailbox=&since=` | signed in with `mail:read` (repeatable `mailbox`, or every accessible one, at most 20) |
 | GET/POST/DELETE | `/api/admin/domains[/:domain]` | admin |
 | GET/POST/DELETE | `/api/admin/mailboxes[/:id]` | admin |
 | GET/PUT/DELETE | `/api/admin/mailboxes/:id/members[/:email]` | admin |
@@ -78,6 +85,26 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | POST | `/api/push/test` `{endpoint}` | signed in (sends a sample notification) |
 
 `threads?label=` takes a label ID or `ALL` (All Mail). Threads in Trash or Spam are hidden from every other view and from the counts.
+
+## Webhooks
+
+`POST /api/webhooks` accepts `events` as a non-empty subset of `message.received`, `message.sent`, `message.delivery_failed`, `message.bounced`, `message.opened` and `message.clicked`. `mailboxIds: []` (or omitted) follows every mailbox; otherwise the endpoint only hears about the listed mailboxes. The URL must be `https://` on port 443 and a public host name: IP literals, localhost, private names, `*.internal`, throwaway development hosts, and this deployment's own host are refused when the endpoint is saved and again before every attempt.
+
+Every request is `POST` with a JSON body and these headers:
+
+| Header | Value |
+|---|---|
+| `X-Mailbox-Event` | the event type, e.g. `message.received` |
+| `X-Mailbox-Delivery` | the delivery ID (stable across retries) |
+| `X-Mailbox-Timestamp` | seconds since the epoch, when this attempt was signed |
+| `X-Mailbox-Attempt` | `1` … `6` |
+| `X-Mailbox-Signature` | `v1=<hex HMAC-SHA256(secret, "<timestamp>.<raw body>")>` |
+
+The body is `{id, type, created_at, mailbox, data}`; `data` carries the message's IDs, sender, recipients, subject, snippet, attachment flag, labels, folder and spam flag, plus `detail` (`recipient`, `reason`, `url`, `providerMessageId`) where the event has one. It never contains the message body.
+
+A `2xx` settles the delivery. Anything else is retried after 1 minute, 5 minutes, 30 minutes, 2 hours and 6 hours, then marked `failed`. An endpoint disables itself after 20 consecutive failed attempts spread over at least 12 hours; a success resets the streak.
+
+`GET /api/events` is a `text/event-stream` with the same event types. Query `mailbox=` once per mailbox (at most 20; omitted means every mailbox the caller can open) and `since=` or `Last-Event-ID` to resume. Each message has `id:`, `event:` and `data:`, is replayed for up to 24 hours, and a comment is sent every 25 seconds. The stream ends after about four minutes so clients reconnect; access is re-checked while it is open.
 
 ## API tokens
 

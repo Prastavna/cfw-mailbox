@@ -45,6 +45,49 @@ The vocabulary and `latestStatus()` live in `shared/delivery.ts`, shared by the 
 
 When a tracked draft is sent, `buildEmail` adds the pixel and then wraps every absolute `http(s)` link in the HTML part as `/c/<mailbox>/<message>.<signature>?u=<encoded target>`. The token is an HMAC-SHA256 over `mailboxId|messageId|url`, so it cannot be reused for another link; `mailto:`, `#`, non-http(s) links and our own `/c/` and `/t/` routes are left alone. The public route verifies the token, rate-limits by IP, records a `clicked` event with the URL, and answers a `302` with `Referrer-Policy: no-referrer` and `Cache-Control: no-store`; an invalid token redirects to `/`, so the route is never an open redirect. A signed-in member following their own link is detected with the Access token and not counted. The wrapper is applied only to the outgoing HTML: stored drafts, the Sent copy and mbox exports keep the original links.
 
+## Webhooks and the event stream
+
+Every mailbox has a small append-only log, `outbox_events`, of the things an integration may want to know: `message.received`, `message.sent`, `message.delivery_failed`, `message.bounced`, `message.opened` and `message.clicked`. A received event is written in the same transaction that stores the mail (including Spam, with `spam: true`), but never for mail from a blocked sender, drafts, or imported mail. Outbound events are derived from `delivery_events` rows: `sent` becomes `message.sent`, `failed` and `rejected` become `message.delivery_failed`, `bounced` becomes `message.bounced`, and `opened` and `clicked` map directly. `queued`, `delivered`, `soft_bounced` and `complained` are progress, not webhook events. Each event's `event_id` is derived from the message or ledger row it describes, so the unique index makes a repeated write a no-op.
+
+The payload is a small JSON envelope (`id`, `type`, `created_at`, `mailbox`, `data`) with the message's IDs, sender, recipients, subject, snippet, attachment flag, labels, folder, spam flag and, where relevant, `detail` (recipient, reason, URL, provider Message-ID). It never carries the body.
+
+A cursor in Durable Object storage (`webhook:cursor`) records the last outbox ID handed to the directory. `flushWebhookEvents()` reads the rows after it, calls the registry's `enqueueWebhookEvents`, and only then advances the cursor; a failed call leaves the rows to be retried. It runs after an ingest and after a ledger write (through `ctx.waitUntil`, so mail handling never waits for a webhook), and from the mailbox's alarm. The same table feeds `GET /api/events`, which polls each chosen mailbox's `eventsSince()` and merges the results.
+
+The registry holds `webhook_endpoints` and `webhook_deliveries` (migration v6). An endpoint's signing secret is sealed with `ENCRYPTION_KEY` under `webhook:<id>`, so it is never stored in the clear and a ciphertext copied to another endpoint won't open. Fan-out matches enabled endpoints by event type and mailbox scope and inserts one pending delivery per endpoint; the unique `(endpoint_id, event_id)` index makes a retried fan-out harmless. The newest 100 deliveries per endpoint are kept.
+
+`RegistryDO.alarm()` claims due deliveries (a short lease stops an alarm and a manual retry both sending), opens the secret, and POSTs the exact stored body with a 10-second timeout and `redirect: "manual"`. Headers are `X-Mailbox-Event`, `X-Mailbox-Delivery`, `X-Mailbox-Timestamp`, `X-Mailbox-Attempt` and `X-Mailbox-Signature`. A `2xx` succeeds; anything else is retried after 1 minute, 5 minutes, 30 minutes, 2 hours and 6 hours, then fails. The endpoint's consecutive-failure streak resets on success and turns the endpoint off after 20 failures spanning at least 12 hours. The transport is injectable (`workers/webhooks/transport.ts`), so tests never touch the network.
+
+Endpoints are typed in by an admin, so they are an SSRF surface. `shared/outbound-url.ts` accepts only `https://` on port 443 with a public host name: it refuses IP literals (which also catches the URL parser's numeric and octal IPv4 forms), `localhost`, `.local`/`.internal` names, throwaway development hostnames, and this deployment's own host (from `APP_ORIGIN`, or the request's origin). It runs when an endpoint is saved and again before every attempt, and redirects are never followed.
+
+A receiver should verify the signature over the raw request body, not a re-serialised object:
+
+```js
+import express from "express";
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+const app = express();
+
+app.post("/mailbox/events", express.raw({ type: "application/json" }), (req, res) => {
+  const timestamp = Number(req.get("X-Mailbox-Timestamp"));
+  // Reject a captured request replayed later.
+  if (!Number.isFinite(timestamp) || Math.abs(Date.now() / 1000 - timestamp) > 300) return res.sendStatus(400);
+
+  const expected = "v1=" + createHmac("sha256", process.env.WEBHOOK_SECRET)
+    .update(`${timestamp}.${req.body.toString("utf8")}`)
+    .digest("hex");
+  const given = req.get("X-Mailbox-Signature") ?? "";
+  if (given.length !== expected.length || !timingSafeEqual(Buffer.from(given), Buffer.from(expected))) {
+    return res.sendStatus(401);
+  }
+
+  const event = JSON.parse(req.body.toString("utf8"));
+  // Deduplicate on event.id: a retry sends the same body again.
+  res.sendStatus(204);
+});
+```
+
+`GET /api/events` streams the same payloads as `text/event-stream` (`id:`, `event:`, `data:`), with a keep-alive comment every 25 seconds. It replays up to 24 hours from `outbox_events`, re-checks mailbox access every 30 seconds, and closes after about four minutes; the encoded `id:` carries a cursor per mailbox so a reconnect doesn't skip or repeat events. The in-app WebSocket (`threads.changed`, `send.failed`) is unchanged.
+
 ## Notifications and offline mail
 
 **Push.** Each install makes its own VAPID key pair the first time someone turns notifications on and keeps it in the registry Durable Object, so there's nothing to configure. A browser's subscription is stored with the mailboxes it wants to hear about. When a message is stored still unread in the Inbox (after filters), the Worker encrypts a small payload (sender, subject, a line of text) for each subscribed browser with the `aes128gcm` Web Push encoding and sends it to that browser's push service. Only that browser can read it. Whether the user may still open the mailbox is checked again before every notification. Subscriptions the push service reports as gone are deleted. The Worker only delivers to the major push services (Google, Mozilla, Apple, Microsoft), so a made-up endpoint can't make it call arbitrary URLs.

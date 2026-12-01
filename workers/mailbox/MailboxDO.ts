@@ -55,6 +55,9 @@ import type { VCardContact } from "../../shared/vcard";
 import { isTrackingReady, signTrackingToken, trackingPixelUrl } from "../../extensions/tracking/pixel";
 import { clickTrackingUrl, signClickToken } from "../../extensions/tracking/click";
 import { latestStatus, deliverySummary, type DeliveryEvent, type DeliveryEventType, type DeliverySource, type DeliveryStatus, type MessageDelivery } from "../../shared/delivery";
+import type { WebhookEvent, WebhookEventData, WebhookEventDetail, WebhookEventType, WebhookFolder } from "../../shared/webhooks";
+import { DELIVERY_WEBHOOK_TYPES } from "../webhooks/delivery";
+import { webhookEnqueue } from "../webhooks/registry-client";
 
 /** Everything needed to store one message. Blobs are already in R2. */
 export interface IngestInput {
@@ -79,6 +82,12 @@ export interface IngestInput {
 	authResults: AuthResults | null;
 	attachments: (AttachmentInfo & { r2Key: string })[];
 	labelIds: string[];
+	/**
+	 * Mail copied from another server (an import). It is stored like any other
+	 * message but never emits a `message.received` webhook. `importMessage`
+	 * bypasses this entirely; this flag is for importers that reuse `ingest`.
+	 */
+	imported?: boolean;
 }
 
 export type IngestResult =
@@ -246,6 +255,42 @@ function hiddenLabelsFor(labelId: string): string[] {
 	return [SystemLabel.TRASH, SystemLabel.SPAM];
 }
 
+/** The one-word folder an outbox event reports for a message's labels. */
+function folderOf(labels: readonly string[]): WebhookFolder {
+	if (labels.includes(SystemLabel.DRAFT)) return "draft";
+	if (labels.includes(SystemLabel.OUTBOX)) return "outbox";
+	if (labels.includes(SystemLabel.SENT)) return "sent";
+	if (labels.includes(SystemLabel.SPAM)) return "spam";
+	if (labels.includes(SystemLabel.TRASH)) return "trash";
+	if (labels.includes(SystemLabel.INBOX)) return "inbox";
+	return "archive";
+}
+
+/** Addresses from a stored JSON recipient list. */
+function addressesOf(raw: string | null): string[] {
+	if (!raw) return [];
+	try {
+		return (JSON.parse(raw) as EmailAddress[]).map((a) => a.address).filter((a): a is string => !!a);
+	} catch {
+		return [];
+	}
+}
+
+/** One row of the mailbox's webhook outbox, as the event stream returns it. */
+export interface OutboxEventRow {
+	id: number;
+	eventId: string;
+	type: string;
+	payload: string;
+	createdAt: number;
+}
+
+export interface WebhookFlushResult {
+	ok: boolean;
+	/** How many rows were handed to the directory. */
+	sent: number;
+}
+
 /** Labels that apply to one message of a thread (the newest) rather than all of them. */
 const LATEST_MESSAGE_ONLY = new Set<string>([SystemLabel.STARRED, SystemLabel.UNREAD]);
 
@@ -277,6 +322,15 @@ const RETRY_DELAYS_MS = [60_000, 5 * 60_000, 15 * 60_000];
 const SEND_BATCH = 10;
 /** Ignore repeat pixel fetches for the same message within this window. */
 const OPEN_DEBOUNCE_MS = 60_000;
+
+/** How long the webhook outbox is kept (the event stream replays the same window). */
+export const OUTBOX_RETENTION_MS = 24 * 60 * 60 * 1000;
+/** Rows removed per alarm run; the next run takes the rest. */
+const OUTBOX_PRUNE_BATCH = 1000;
+/** Events read from the outbox in one go, both for fan-out and for the stream. */
+export const OUTBOX_BATCH = 100;
+/** Where the webhook cursor lives in Durable Object storage. */
+const WEBHOOK_CURSOR_KEY = "webhook:cursor";
 
 type DraftRow = {
 	id: string;
@@ -425,6 +479,12 @@ export class MailboxDO extends DurableObject<Env> {
 				}
 			}
 			this.recomputeThread(threadId);
+			// Imported mail is not new mail: no webhook, no push. Blocked senders are
+			// filed as Spam but never announced, so an endpoint can't be used to probe
+			// who is writing to a mailbox that has blocked them.
+			if (!input.imported && !spam.signals?.blocked) {
+				this.emitEvent("message.received", input.id, undefined, `r_${input.id}`);
+			}
 			const row = this.sql
 				.exec<{ snippet: string; inbox: number }>(
 					`SELECT snippet, (SELECT COUNT(*) FROM message_labels WHERE message_id = ?1 AND label_id IN ('INBOX', 'UNREAD')) = 2
@@ -440,6 +500,7 @@ export class MailboxDO extends DurableObject<Env> {
 			this.broadcast({ type: "threads.changed", threadIds: [result.threadId, ...(result.merged ?? [])] });
 			// A filter may have sent it to Trash, which starts the 30-day clock.
 			await this.scheduleAlarm();
+			this.flushWebhooksSoon();
 		}
 		return result;
 	}
@@ -1784,6 +1845,7 @@ export class MailboxDO extends DurableObject<Env> {
 	 */
 	async alarm(): Promise<void> {
 		this.wakeSnoozes();
+		this.pruneOutbox();
 		await this.purgeExpired();
 		const due = this.sql
 			.exec<{ id: string }>(
@@ -1794,19 +1856,27 @@ export class MailboxDO extends DurableObject<Env> {
 			)
 			.toArray();
 		for (const { id } of due) await this.deliver(id);
+		await this.flushWebhookEvents().catch((err) => console.warn("Webhook fan-out failed", String(err)));
 		await this.scheduleAlarm();
 	}
 
 	private async scheduleAlarm(): Promise<void> {
-		const { send, snooze, purge } = this.sql
-			.exec<{ send: number | null; snooze: number | null; purge: number | null }>(
+		const { send, snooze, purge, outbox } = this.sql
+			.exec<{ send: number | null; snooze: number | null; purge: number | null; outbox: number | null }>(
 				`SELECT
 					(SELECT MIN(m.send_at) FROM messages m JOIN message_labels ml ON ml.message_id = m.id AND ml.label_id = 'OUTBOX') AS send,
 					(SELECT MIN(until) FROM snoozes) AS snooze,
-					(SELECT MIN(coalesce(added_at, 0)) FROM message_labels WHERE label_id IN ('TRASH', 'SPAM')) AS purge`,
+					(SELECT MIN(coalesce(added_at, 0)) FROM message_labels WHERE label_id IN ('TRASH', 'SPAM')) AS purge,
+					(SELECT MIN(created_at) FROM outbox_events) AS outbox`,
 			)
 			.one();
-		const times = [send, snooze, purge === null ? null : purge + RETENTION_MS].filter((t): t is number => t !== null);
+		const times = [
+			send,
+			snooze,
+			purge === null ? null : purge + RETENTION_MS,
+			// Come back to prune the webhook outbox once its oldest row is a day old.
+			outbox === null ? null : outbox + OUTBOX_RETENTION_MS + 60_000,
+		].filter((t): t is number => t !== null);
 		if (!times.length) {
 			await this.ctx.storage.deleteAlarm();
 			return;
@@ -1899,6 +1969,7 @@ export class MailboxDO extends DurableObject<Env> {
 				this.recomputeThread(row.thread_id);
 			});
 			this.broadcast({ type: "threads.changed", threadIds: [row.thread_id] });
+			this.flushWebhooksSoon();
 			return ok({ status: "sent", draftId: id, threadId: row.thread_id, sendAt: now, tracking: trackingUrl ? "on" : "off" });
 		} catch (err) {
 			const error = describeSendError(err);
@@ -1933,6 +2004,7 @@ export class MailboxDO extends DurableObject<Env> {
 				this.refreshThreadLabels(row.thread_id);
 			});
 			this.broadcast({ type: "threads.changed", threadIds: [row.thread_id] });
+			this.flushWebhooksSoon();
 			if (retryIn !== undefined) return fail("unavailable", `${error.message} It will be retried automatically.`);
 			this.broadcast({ type: "send.failed", draftId: id, threadId: row.thread_id, subject: row.subject, error: error.message });
 			return fail("rejected", error.message);
@@ -1961,12 +2033,13 @@ export class MailboxDO extends DurableObject<Env> {
 		metadata?: Record<string, unknown> | null;
 		occurredAt?: number;
 		dedupeKey?: string | null;
-	}): void {
+	}): string | null {
+		const eventId = crypto.randomUUID();
 		const inserted = this.sql.exec(
 			`INSERT OR IGNORE INTO delivery_events
 				(id, email_id, type, source, recipient, url, error_cause, error_detail, metadata, occurred_at, dedupe_key)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			crypto.randomUUID(),
+			eventId,
 			input.messageId,
 			input.type,
 			input.source,
@@ -1978,8 +2051,23 @@ export class MailboxDO extends DurableObject<Env> {
 			input.occurredAt ?? Date.now(),
 			input.dedupeKey ?? null,
 		).rowsWritten;
-		if (!inserted) return;
-		if (input.type === "opened" || input.type === "clicked" || input.type === "attachment_downloaded") return;
+		if (!inserted) return null;
+
+		// A webhook event is keyed by the ledger row, so redelivering a ledger row
+		// (a provider event, a duplicated DSN) can't produce a second webhook.
+		const webhookType = DELIVERY_WEBHOOK_TYPES[input.type];
+		if (webhookType) {
+			const detail: WebhookEventDetail = {};
+			if (input.recipient) detail.recipient = input.recipient;
+			if (input.type === "clicked" && input.url) detail.url = input.url;
+			const providerMessageId = typeof input.metadata?.messageId === "string" ? input.metadata.messageId : undefined;
+			if (providerMessageId) detail.providerMessageId = providerMessageId;
+			const reason = input.errorDetail ?? input.errorCause;
+			if (reason) detail.reason = reason;
+			this.emitEvent(webhookType, input.messageId, Object.keys(detail).length ? detail : undefined, eventId);
+		}
+
+		if (input.type === "opened" || input.type === "clicked" || input.type === "attachment_downloaded") return eventId;
 		// A new send attempt starts at its newest `queued` event; earlier outcomes are
 		// history and must not keep a retried message looking failed.
 		const events = this.sql
@@ -1994,6 +2082,165 @@ export class MailboxDO extends DurableObject<Env> {
 			.map((row) => ({ type: row.type, occurredAt: row.occurred_at }));
 		const status = latestStatus(events);
 		this.sql.exec("UPDATE messages SET delivery_status = ? WHERE id = ?", status, input.messageId);
+		return eventId;
+	}
+
+	// ---- Webhook outbox --------------------------------------------------------
+
+	/**
+	 * Appends one event for the webhook fan-out and the `/api/events` stream.
+	 * `key` makes the event id stable: a received message's own ID, or a ledger
+	 * row's ID, so re-running the same write is idempotent. Call inside a
+	 * transaction (every writer here already is).
+	 */
+	private emitEvent(type: WebhookEventType, messageId: string, detail?: WebhookEventDetail, key?: string): void {
+		const row = this.sql
+			.exec<{
+				thread_id: string;
+				from_address: string;
+				from_name: string | null;
+				to: string;
+				cc: string;
+				subject: string;
+				snippet: string;
+				has_attachments: number;
+				label_ids: string | null;
+			}>(
+				`SELECT m.thread_id, m.from_address, m.from_name, m."to", m.cc, m.subject, m.snippet, m.has_attachments,
+					(SELECT group_concat(label_id) FROM message_labels WHERE message_id = m.id) AS label_ids
+				 FROM messages m WHERE m.id = ?`,
+				messageId,
+			)
+			.toArray()[0];
+		if (!row) return;
+
+		const mailboxId = this.ctx.id.name ?? "";
+		const labels = row.label_ids ? row.label_ids.split(",").sort() : [];
+		const folder = folderOf(labels);
+		const data: WebhookEventData = {
+			id: messageId,
+			thread_id: row.thread_id,
+			from: row.from_address,
+			from_name: row.from_name ?? "",
+			to: addressesOf(row.to),
+			cc: addressesOf(row.cc),
+			subject: row.subject,
+			snippet: row.snippet,
+			has_attachments: !!row.has_attachments,
+			labels,
+			folder,
+			spam: folder === "spam",
+			...(detail && Object.keys(detail).length ? { detail } : {}),
+		};
+		const event: WebhookEvent = {
+			id: `evt_${mailboxId}_${key ?? crypto.randomUUID()}`,
+			type,
+			created_at: Date.now(),
+			mailbox: mailboxId,
+			data,
+		};
+		this.sql.exec(
+			"INSERT OR IGNORE INTO outbox_events (event_id, type, payload, created_at) VALUES (?, ?, ?, ?)",
+			event.id,
+			event.type,
+			JSON.stringify(event),
+			event.created_at,
+		);
+	}
+
+	private flushInFlight: Promise<WebhookFlushResult> | null = null;
+
+	/** Hands new outbox rows to the directory without making the caller wait. */
+	private flushWebhooksSoon(): void {
+		this.ctx.waitUntil(this.flushWebhookEvents().catch((err) => console.warn("Webhook fan-out failed", String(err))));
+	}
+
+	/**
+	 * Reads outbox rows after `webhook:cursor`, gives them to the directory, and
+	 * advances the cursor only once it has accepted the batch. Safe to call
+	 * concurrently: one run at a time shares its result.
+	 */
+	async flushWebhookEvents(): Promise<WebhookFlushResult> {
+		if (!this.flushInFlight) {
+			const run = this.doFlushWebhooks().finally(() => {
+				if (this.flushInFlight === run) this.flushInFlight = null;
+			});
+			this.flushInFlight = run;
+		}
+		return this.flushInFlight;
+	}
+
+	private async doFlushWebhooks(): Promise<WebhookFlushResult> {
+		const mailboxId = this.ctx.id.name ?? "";
+		let sent = 0;
+		for (;;) {
+			const cursor = (await this.ctx.storage.get<number>(WEBHOOK_CURSOR_KEY)) ?? 0;
+			const rows = this.sql
+				.exec<{ id: number; payload: string }>(
+					"SELECT id, payload FROM outbox_events WHERE id > ? ORDER BY id LIMIT ?",
+					cursor,
+					OUTBOX_BATCH,
+				)
+				.toArray();
+			if (!rows.length) return { ok: true, sent };
+			const events = rows.flatMap((row) => {
+				try {
+					return [JSON.parse(row.payload) as WebhookEvent];
+				} catch {
+					console.warn("Skipping an unreadable outbox row", row.id);
+					return [];
+				}
+			});
+			try {
+				if (events.length) await webhookEnqueue.send(this.env, mailboxId, events);
+			} catch (err) {
+				// Leave the cursor where it is: the rows are handed over again next time.
+				console.warn("Webhook enqueue failed", String(err));
+				return { ok: false, sent };
+			}
+			const last = rows[rows.length - 1]!.id;
+			await this.ctx.storage.put(WEBHOOK_CURSOR_KEY, last);
+			sent += rows.length;
+			if (rows.length < OUTBOX_BATCH) return { ok: true, sent };
+		}
+	}
+
+	/**
+	 * Outbox rows after `cursor`, oldest first, for the event stream. `cursor`
+	 * is null only when there is nothing to read.
+	 */
+	async eventsSince(
+		cursor: number,
+		limit = OUTBOX_BATCH,
+	): Promise<{ events: OutboxEventRow[]; cursor: number | null }> {
+		const after = Number.isFinite(cursor) ? Math.max(0, Math.trunc(cursor)) : 0;
+		const capped = Math.min(Math.max(Math.trunc(limit) || OUTBOX_BATCH, 1), OUTBOX_BATCH * 5);
+		const rows = this.sql
+			.exec<{ id: number; event_id: string; type: string; payload: string; created_at: number }>(
+				"SELECT id, event_id, type, payload, created_at FROM outbox_events WHERE id > ? ORDER BY id LIMIT ?",
+				after,
+				capped,
+			)
+			.toArray();
+		return {
+			events: rows.map((row) => ({
+				id: row.id,
+				eventId: row.event_id,
+				type: row.type,
+				payload: row.payload,
+				createdAt: row.created_at,
+			})),
+			cursor: rows.length ? rows[rows.length - 1]!.id : null,
+		};
+	}
+
+	/** Deletes outbox rows older than the replay window. Called from the alarm. */
+	private pruneOutbox(): void {
+		this.sql.exec(
+			"DELETE FROM outbox_events WHERE id IN (SELECT id FROM outbox_events WHERE created_at < ? LIMIT ?)",
+			Date.now() - OUTBOX_RETENTION_MS,
+			OUTBOX_PRUNE_BATCH,
+		);
 	}
 
 	private deliveryEvents(messageId: string): DeliveryEvent[] {
@@ -2060,6 +2307,7 @@ export class MailboxDO extends DurableObject<Env> {
 			this.recordDeliveryEvent({ messageId, type: "clicked", source: "redirect", url }),
 		);
 		this.broadcast({ type: "threads.changed", threadIds: [row.thread_id] });
+		this.flushWebhooksSoon();
 	}
 
 	/**
@@ -2102,6 +2350,7 @@ export class MailboxDO extends DurableObject<Env> {
 			return count;
 		});
 		if (recorded) this.broadcast({ type: "threads.changed", threadIds: [row.thread_id] });
+		if (recorded) this.flushWebhooksSoon();
 		return recorded;
 	}
 
@@ -2145,6 +2394,7 @@ export class MailboxDO extends DurableObject<Env> {
 			this.recordDeliveryEvent({ messageId, type: "opened", source: "pixel", occurredAt: now });
 		});
 		this.broadcast({ type: "threads.changed", threadIds: [row.thread_id] });
+		this.flushWebhooksSoon();
 	}
 
 	// ---- Snooze ----------------------------------------------------------------

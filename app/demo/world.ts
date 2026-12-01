@@ -1,4 +1,13 @@
 import type { ApiToken, Domain, EmailAddress, Mailbox, MailboxAccess, MailboxRole, Member, Scope } from "../../shared/api";
+import type {
+	CreateWebhookRequest,
+	CreateWebhookResponse,
+	RotateWebhookSecretResponse,
+	WebhookDelivery,
+	WebhookDeliverySummary,
+	WebhookEndpoint,
+	WebhookTestResult,
+} from "../../shared/webhooks";
 import { AI_PROVIDERS, type AiSettings, type TrackingSettings } from "../../shared/extensions";
 import { seedAttachmentFile } from "./files";
 import { DEMO_DOMAINS, DEMO_USER, EXTRA_MEMBERS, LIVE_MAIL, type Person, SEED_MAILBOXES, type SeedMailbox } from "./seed";
@@ -22,6 +31,10 @@ export class DemoWorld {
 	tracking: TrackingSettings = { enabled: false, trackByDefault: false, ready: false };
 	/** API tokens live only in the demo: no secret is ever checked here. */
 	tokens: ApiToken[] = [];
+	/** Webhook endpoints and their simulated delivery log; nothing is ever POSTed. */
+	webhooks: WebhookEndpoint[] = [];
+	webhookDeliveries: WebhookDelivery[] = [];
+	private webhookSecrets = new Map<string, string>();
 	/** Threads that already got a simulated answer, so each conversation gets one. */
 	private answered = new Set<string>();
 	summaries = new Map<string, string>();
@@ -33,6 +46,7 @@ export class DemoWorld {
 		for (const m of EXTRA_MEMBERS) this.members.push({ mailboxId: m.mailboxId, userEmail: m.email, role: m.role, createdAt: created });
 		this.seedTokens(created);
 		this.seedApprovals();
+		this.seedWebhooks(created);
 		setInterval(() => {
 			for (const { store } of this.mailboxes.values()) store.tick();
 		}, 10_000);
@@ -157,6 +171,172 @@ export class DemoWorld {
 		token.revokedAt = Date.now();
 	}
 
+	// ---- Webhooks -----------------------------------------------------------------
+
+	private webhook(id: string): WebhookEndpoint {
+		const endpoint = this.webhooks.find((w) => w.id === id);
+		if (!endpoint) throw new HttpError(404, "Webhook not found");
+		return endpoint;
+	}
+
+	private lastDeliveryFor(endpointId: string): WebhookDeliverySummary | null {
+		const row = this.webhookDeliveries
+			.filter((delivery) => delivery.endpointId === endpointId)
+			.sort((a, b) => b.createdAt - a.createdAt)[0];
+		if (!row) return null;
+		return {
+			id: row.id,
+			eventId: row.eventId,
+			type: row.type,
+			status: row.status,
+			attempts: row.attempts,
+			responseStatus: row.responseStatus,
+			updatedAt: row.updatedAt,
+		};
+	}
+
+	listWebhooks(): WebhookEndpoint[] {
+		return [...this.webhooks]
+			.sort((a, b) => a.createdAt - b.createdAt)
+			.map((endpoint) => ({ ...endpoint, lastDelivery: this.lastDeliveryFor(endpoint.id) }));
+	}
+
+	getWebhook(id: string): WebhookEndpoint {
+		return { ...this.webhook(id), lastDelivery: this.lastDeliveryFor(id) };
+	}
+
+	createWebhook(input: CreateWebhookRequest): CreateWebhookResponse {
+		const name = (input.name ?? "").trim();
+		const url = (input.url ?? "").trim();
+		if (!name) throw new HttpError(400, "Give the endpoint a name");
+		if (!/^https:\/\/[^\s/]+\.[^\s]+/i.test(url)) throw new HttpError(400, "Webhook URLs must use https://");
+		if (!input.events?.length) throw new HttpError(400, "Choose at least one event");
+		const mailboxIds = [...new Set(input.mailboxIds ?? [])];
+		for (const id of mailboxIds) if (!this.mailboxes.has(id)) throw new HttpError(400, `Mailbox ${id} not found`);
+		const endpoint: WebhookEndpoint = {
+			id: `wh-${uid().slice(0, 8)}`,
+			name,
+			url,
+			events: [...new Set(input.events)],
+			mailboxIds,
+			enabled: input.enabled !== false,
+			createdAt: Date.now(),
+			createdBy: this.user.email,
+			consecutiveFailures: 0,
+			failingSince: null,
+			disabledAt: null,
+			lastDelivery: null,
+		};
+		this.webhooks.push(endpoint);
+		// Not a real credential: the demo never signs anything.
+		const secret = `whsec_demo_${uid().replace(/-/g, "")}`;
+		this.webhookSecrets.set(endpoint.id, secret);
+		return { endpoint: { ...endpoint }, secret };
+	}
+
+	updateWebhook(id: string, patch: Partial<CreateWebhookRequest>): WebhookEndpoint {
+		const endpoint = this.webhook(id);
+		if (patch.name !== undefined) endpoint.name = patch.name.trim();
+		if (patch.url !== undefined) {
+			if (!/^https:\/\/[^\s/]+\.[^\s]+/i.test(patch.url.trim())) throw new HttpError(400, "Webhook URLs must use https://");
+			endpoint.url = patch.url.trim();
+		}
+		if (patch.events !== undefined) {
+			if (!patch.events.length) throw new HttpError(400, "Choose at least one event");
+			endpoint.events = [...new Set(patch.events)];
+		}
+		if (patch.mailboxIds !== undefined) {
+			for (const id of patch.mailboxIds) if (!this.mailboxes.has(id)) throw new HttpError(400, `Mailbox ${id} not found`);
+			endpoint.mailboxIds = [...new Set(patch.mailboxIds)];
+		}
+		if (patch.enabled !== undefined) {
+			endpoint.enabled = patch.enabled;
+			if (patch.enabled) {
+				endpoint.consecutiveFailures = 0;
+				endpoint.failingSince = null;
+				endpoint.disabledAt = null;
+			} else {
+				endpoint.disabledAt = Date.now();
+				for (const delivery of this.webhookDeliveries) {
+					if (delivery.endpointId === id && delivery.status === "pending") {
+						delivery.status = "failed";
+						delivery.error = "The endpoint is disabled";
+						delivery.nextAttemptAt = null;
+					}
+				}
+			}
+		}
+		return { ...endpoint, lastDelivery: this.lastDeliveryFor(id) };
+	}
+
+	deleteWebhook(id: string): void {
+		this.webhook(id);
+		this.webhooks = this.webhooks.filter((endpoint) => endpoint.id !== id);
+		this.webhookDeliveries = this.webhookDeliveries.filter((delivery) => delivery.endpointId !== id);
+		this.webhookSecrets.delete(id);
+	}
+
+	rotateWebhookSecret(id: string): RotateWebhookSecretResponse {
+		this.webhook(id);
+		const secret = `whsec_demo_${uid().replace(/-/g, "")}`;
+		this.webhookSecrets.set(id, secret);
+		return { secret };
+	}
+
+	/** Simulates a delivery: the demo answers 200 without opening a connection. */
+	testWebhook(id: string): WebhookTestResult {
+		this.webhook(id);
+		const now = Date.now();
+		const delivery: WebhookDelivery = {
+			id: `whd-${uid().slice(0, 8)}`,
+			endpointId: id,
+			eventId: `evt_test_${uid().slice(0, 8)}`,
+			type: "message.received",
+			status: "success",
+			attempts: 1,
+			nextAttemptAt: null,
+			responseStatus: 200,
+			error: null,
+			createdAt: now,
+			updatedAt: now,
+		};
+		this.webhookDeliveries.push(delivery);
+		this.keepNewestDeliveries(id);
+		return { ok: true, status: 200, error: null, deliveryId: delivery.id };
+	}
+
+	listWebhookDeliveries(id: string, limit = 50): WebhookDelivery[] {
+		this.webhook(id);
+		const capped = Math.min(Math.max(limit || 50, 1), 100);
+		return this.webhookDeliveries
+			.filter((delivery) => delivery.endpointId === id)
+			.sort((a, b) => b.createdAt - a.createdAt)
+			.slice(0, capped);
+	}
+
+	retryWebhookDelivery(id: string): WebhookDelivery {
+		const delivery = this.webhookDeliveries.find((row) => row.id === id);
+		if (!delivery) throw new HttpError(404, "Delivery not found");
+		delivery.status = "success";
+		delivery.attempts += 1;
+		delivery.responseStatus = 200;
+		delivery.error = null;
+		delivery.nextAttemptAt = null;
+		delivery.updatedAt = Date.now();
+		return { ...delivery };
+	}
+
+	/** Each endpoint keeps the newest 100 rows, like the real directory. */
+	private keepNewestDeliveries(endpointId: string): void {
+		const rows = this.webhookDeliveries
+			.filter((delivery) => delivery.endpointId === endpointId)
+			.sort((a, b) => b.createdAt - a.createdAt);
+		const keep = new Set(rows.slice(0, 100).map((delivery) => delivery.id));
+		this.webhookDeliveries = this.webhookDeliveries.filter(
+			(delivery) => delivery.endpointId !== endpointId || keep.has(delivery.id),
+		);
+	}
+
 	// ---- Mail flow ----------------------------------------------------------------
 
 	private addStore(info: Mailbox): DemoMailbox {
@@ -245,6 +425,78 @@ export class DemoWorld {
 				revokedAt: Date.now() - 7 * 86_400_000,
 			}),
 		];
+	}
+
+	private seedWebhooks(created: number) {
+		const firstMailbox = SEED_MAILBOXES[0]?.id ?? "";
+		const now = Date.now();
+		const endpoint = (over: Partial<WebhookEndpoint> & Pick<WebhookEndpoint, "id" | "name" | "url" | "events">): WebhookEndpoint => ({
+			mailboxIds: [],
+			enabled: true,
+			createdAt: created + 40 * 86_400_000,
+			createdBy: this.user.email,
+			consecutiveFailures: 0,
+			failingSince: null,
+			disabledAt: null,
+			lastDelivery: null,
+			...over,
+		});
+		this.webhooks = [
+			endpoint({
+				id: "wh-demo-billing",
+				name: "Billing sync",
+				url: "https://hooks.example.com/mailbox/events",
+				events: ["message.received", "message.bounced"],
+				mailboxIds: firstMailbox ? [firstMailbox] : [],
+			}),
+			endpoint({
+				id: "wh-demo-crm",
+				name: "Old CRM",
+				url: "https://events.example.net/mail",
+				events: ["message.sent", "message.opened", "message.clicked"],
+				enabled: false,
+				consecutiveFailures: 20,
+				failingSince: now - 14 * 3_600_000,
+				disabledAt: now - 2 * 3_600_000,
+			}),
+		];
+		const delivery = (
+			endpointId: string,
+			id: string,
+			type: WebhookDelivery["type"],
+			status: WebhookDelivery["status"],
+			minutesAgo: number,
+			extra: Partial<WebhookDelivery> = {},
+		): WebhookDelivery => ({
+			id,
+			endpointId,
+			eventId: `evt_demo_${id}`,
+			type,
+			status,
+			attempts: 1,
+			nextAttemptAt: null,
+			responseStatus: 200,
+			error: null,
+			createdAt: now - minutesAgo * 60_000,
+			updatedAt: now - minutesAgo * 60_000,
+			...extra,
+		});
+		this.webhookDeliveries = [
+			delivery("wh-demo-billing", "whd-demo-1", "message.received", "success", 24, { responseStatus: 204 }),
+			delivery("wh-demo-billing", "whd-demo-2", "message.bounced", "success", 180, { responseStatus: 200 }),
+			delivery("wh-demo-billing", "whd-demo-3", "message.received", "failed", 400, {
+				attempts: 6,
+				responseStatus: 500,
+				error: "HTTP 500",
+			}),
+			delivery("wh-demo-crm", "whd-demo-4", "message.sent", "failed", 300, {
+				attempts: 6,
+				responseStatus: 502,
+				error: "HTTP 502",
+			}),
+		];
+		this.webhookSecrets.set("wh-demo-billing", "whsec_demo_billing");
+		this.webhookSecrets.set("wh-demo-crm", "whsec_demo_crm");
 	}
 
 	private seedApprovals() {

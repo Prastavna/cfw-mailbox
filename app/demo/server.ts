@@ -54,6 +54,30 @@ export function createDemoServer(world: DemoWorld) {
 	on("POST", "/tokens", async ({ body }) => world.createToken(await body()), 201);
 	on("DELETE", "/tokens/:id", ({ params }) => void world.revokeToken(params[0]!));
 
+	// Webhooks (demo: endpoints and deliveries are simulated in memory; nothing is POSTed)
+	on("GET", "/webhooks", () => world.listWebhooks());
+	on("POST", "/webhooks", async ({ body }) => world.createWebhook(await body()), 201);
+	on("GET", "/webhooks/:id", ({ params }) => world.getWebhook(params[0]!));
+	on("PATCH", "/webhooks/:id", async ({ params, body }) => world.updateWebhook(params[0]!, await body()));
+	on("DELETE", "/webhooks/:id", ({ params }) => void world.deleteWebhook(params[0]!));
+	on("POST", "/webhooks/:id/rotate-secret", ({ params }) => world.rotateWebhookSecret(params[0]!));
+	on("POST", "/webhooks/:id/test", ({ params }) => world.testWebhook(params[0]!));
+	on(
+		"GET",
+		"/webhooks/:id/deliveries",
+		({ params, url }) => world.listWebhookDeliveries(params[0]!, Number(url.searchParams.get("limit") ?? 50)),
+	);
+	on("POST", "/webhooks/deliveries/:delivery/retry", ({ params }) => world.retryWebhookDelivery(params[0]!));
+	// The in-app WebSocket still carries live updates; the demo has no SSE server.
+	on(
+		"GET",
+		"/events",
+		() =>
+			new Response("retry: 5000\n: the demo has no event stream\n\n", {
+				headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store" },
+			}),
+	);
+
 	// Extensions
 	// Every ID in shared/extensions.ts must have a status here, or this record doesn't type-check.
 	const templates: TemplatesSettings = { enabled: false, templates: [] };
