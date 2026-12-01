@@ -11,7 +11,7 @@ app/                 React UI
   lib/email-html.ts  Sanitises HTML mail for a sandboxed iframe (DOMPurify + CSP)
   lib/compose*.ts    Reply recipients, quoting, signature; compose window store
   lib/shortcuts.ts   Keyboard shortcuts
-  demo/              Static showcase only: fake data and an in-browser stand-in for the API
+  demo/              Local demo only: fake data and an in-browser stand-in for the API
 shared/              Types and helpers used by both browser and Worker
 workers/
   app.ts             Worker entry: /api → Hono, everything else → React Router
@@ -64,8 +64,8 @@ pnpm test:e2e             # end-to-end, against its own `pnpm dev` on port 5180
 
 The end-to-end tests keep their data in `.wrangler/e2e-state` and create a fresh mailbox per test, so they never touch your dev mail. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to use a Chromium you already have. The AI Assistant tests talk to a scripted, OpenAI-compatible fake provider that the test run starts on port 5181 (`e2e/fake-llm.ts`), so they need no key. The dev server they start has no remote bindings, so they don't need a Cloudflare login either (Workers AI isn't available there).
 
-## Demo (GitHub Pages)
+## Demo
 
-`pnpm build:demo` builds the interface as a static single-page app into `build/client/`. It has no Worker behind it: `app/demo/` answers every `/api` request in the browser from invented mail (`app/demo/seed.ts`), stands in for the live-update WebSocket, and gives canned, offline answers for the AI Assistant. It makes no network requests to any API. Sending, labels, snooze, filters, search and the admin page all work in memory and reset on reload. Sent mail gets a simulated reply, and a couple of messages "arrive" while the page is open, to show live updates.
+`pnpm dev:demo` runs the interface with no Worker behind it: `app/demo/` answers every `/api` request in the browser from invented mail (`app/demo/seed.ts`), stands in for the live-update WebSocket, and gives canned, offline answers for the AI Assistant. It makes no network requests to any API. Sending, labels, snooze, filters, search and the admin page all work in memory and reset on reload. Sent mail gets a simulated reply, and a couple of messages "arrive" while the page is open, to show live updates.
 
-`pnpm dev:demo` runs the same thing locally. The `Demo (GitHub Pages)` workflow publishes it on every push to `main`. It builds for `/<repo name>/`; set `DEMO_BASE` to build for another path. Under the repository's **Settings → Pages**, set **Source** to **GitHub Actions**. Real builds (`pnpm build`) leave the demo code out.
+The demo is local only: it has no static build and is never published to a host. Real builds (`pnpm build`) leave the demo code out.

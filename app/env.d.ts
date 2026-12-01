@@ -1,4 +1,4 @@
 interface ImportMetaEnv {
-	/** Set by `pnpm build:demo`: the static showcase with an in-browser fake backend. */
+	/** Set by `pnpm dev:demo`: the local demo with an in-browser fake backend. */
 	readonly VITE_DEMO?: string;
 }

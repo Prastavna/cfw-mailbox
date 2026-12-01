@@ -27,7 +27,6 @@ const e2eLimits = process.env.E2E
 	: undefined;
 
 export default defineConfig(({ command }) => ({
-	base: demo ? (process.env.DEMO_BASE ?? "/") : "/",
 	define: demo ? { "import.meta.env.VITE_DEMO": JSON.stringify("1") } : undefined,
 	plugins: [
 		!demo &&

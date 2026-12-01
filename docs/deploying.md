@@ -44,7 +44,7 @@ The pixel must be reachable by recipients' mail clients, which cannot sign in:
 
 - If Access protects the app, add a **Bypass** policy for `/t/*` only, on the same hostname. Verify that your Access setup allows path-scoped applications (one-click Access may not). If it doesn't, use a custom domain and keep the rest of the app protected.
 - Free **Bot Fight Mode** applies to all traffic and cannot be path-exempted with a WAF Skip rule. Disable it for this zone, or use **Super Bot Fight Mode** with a custom rule that Skips `/t`.
-- Use the app's own domain for the pixel. A `workers.dev` hostname works but is less trusted and is more likely to be blocked by corporate mail gateways.
+- Use the app's own domain for the pixel. A generic Cloudflare-provided hostname is less trusted and is more likely to be blocked by corporate mail gateways.
 
 Opens are approximate: Apple Mail Privacy Protection and Gmail's image proxy may fetch the image on delivery, and many clients block remote images. No IP address or user agent is stored; the mailbox keeps aggregate timestamps and a count, deleted with the message.
 
