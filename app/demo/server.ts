@@ -1,6 +1,6 @@
 import type { UIMessage } from "ai";
 import type { Me } from "../../shared/api";
-import { EXTENSIONS, type ExtensionId, type ExtensionInfo } from "../../shared/extensions";
+import { EXTENSIONS, type ExtensionId, type ExtensionInfo, type TemplatesSettings } from "../../shared/extensions";
 import * as ai from "./ai";
 import { blobToDataUrl } from "./files";
 import { parseVCards } from "../../shared/vcard";
@@ -42,9 +42,11 @@ export function createDemoServer(world: DemoWorld) {
 
 	// Extensions
 	// Every ID in shared/extensions.ts must have a status here, or this record doesn't type-check.
+	const templates: TemplatesSettings = { enabled: false, templates: [] };
 	const demoStatus: Record<ExtensionId, () => { enabled: boolean; ready: boolean }> = {
 		ai: () => ({ enabled: world.ai.enabled, ready: world.isReady }),
 		tracking: () => ({ enabled: world.tracking.enabled, ready: world.tracking.ready }),
+		templates: () => ({ enabled: templates.enabled, ready: true }),
 	};
 	on("GET", "/extensions", (): ExtensionInfo[] =>
 		(Object.keys(EXTENSIONS) as ExtensionId[]).map((id) => ({ id, ...EXTENSIONS[id], ...demoStatus[id]() })),
@@ -69,6 +71,14 @@ export function createDemoServer(world: DemoWorld) {
 		const update = await body();
 		world.tracking = { ...world.tracking, ...update };
 		return world.tracking;
+	});
+
+	on("GET", "/extensions/templates", () => templates);
+	on("PUT", "/extensions/templates", async ({ body }) => {
+		const update = await body();
+		if (update.enabled !== undefined) templates.enabled = update.enabled;
+		if (update.templates) templates.templates = update.templates.map((t: { updatedAt?: number }) => ({ ...t, updatedAt: t.updatedAt ?? Date.now() }));
+		return templates;
 	});
 
 	// Mailbox: reading and organising

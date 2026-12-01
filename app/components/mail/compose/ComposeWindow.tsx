@@ -595,8 +595,9 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 						mailboxId={mailbox.id}
 						parentMessageId={initial.parent?.messageId}
 						subject={subject}
-						to={[...to, ...cc].map((a) => a.address)}
+						to={[...to, ...cc]}
 						onClose={() => setOpenAction(null)}
+						onSubject={setSubject}
 					/>
 				</Suspense>
 			)}

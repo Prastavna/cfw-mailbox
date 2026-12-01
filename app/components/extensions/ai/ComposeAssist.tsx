@@ -2,6 +2,7 @@ import type { Editor } from "@tiptap/react";
 import { ArrowUp, Loader2, RotateCcw, Sparkles, Square, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { AI_LIMITS, REWRITE_MODES, type RewriteMode } from "../../../../shared/extensions";
+import type { EmailAddress } from "../../../../shared/api";
 import { Button } from "~/components/ui/button";
 import { textToHtml, useAiRun } from "~/lib/extensions";
 import { cn } from "~/lib/utils";
@@ -12,7 +13,7 @@ interface ComposeAssistProps {
 	/** The message being replied to or forwarded. */
 	parentMessageId?: string;
 	subject: string;
-	to: string[];
+	to: EmailAddress[];
 	onClose: () => void;
 }
 
@@ -49,7 +50,7 @@ export function ComposeAssist({ editor, mailboxId, parentMessageId, subject, to,
 				instructions,
 				parentMessageId,
 				subject: subject || undefined,
-				to: to.length ? to : undefined,
+				to: to.length ? to.map((a) => a.address) : undefined,
 				current: current ? current.slice(0, AI_LIMITS.rewriteChars) : undefined,
 			});
 		last.current();

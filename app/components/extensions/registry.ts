@@ -1,8 +1,9 @@
 import type { Editor } from "@tiptap/react";
-import { Eye, type LucideIcon, Sparkles } from "lucide-react";
+import { Eye, LayoutTemplate, type LucideIcon, Sparkles } from "lucide-react";
 import { type ComponentType, lazy } from "react";
-import type { MailboxContext } from "~/lib/mailbox-context";
+import type { EmailAddress } from "../../../shared/api";
 import type { ExtensionId } from "../../../shared/extensions";
+import type { MailboxContext } from "~/lib/mailbox-context";
 
 export interface ExtensionSettingsProps {
 	open: boolean;
@@ -15,9 +16,11 @@ export interface ComposerPanelProps {
 	/** The message being replied to or forwarded. */
 	parentMessageId?: string;
 	subject: string;
-	to: string[];
+	to: EmailAddress[];
 	editor: Editor;
 	onClose: () => void;
+	/** Use the panel's subject when the draft has none yet. */
+	onSubject: (subject: string) => void;
 }
 
 /**
@@ -72,10 +75,14 @@ export interface ExtensionUi {
 // Each extension's UI is loaded when first used, not when the app starts.
 const AiSettingsDialog = lazy(() => import("./AiSettingsDialog").then((m) => ({ default: m.AiSettingsDialog })));
 const TrackingSettingsDialog = lazy(() => import("./TrackingSettingsDialog").then((m) => ({ default: m.TrackingSettingsDialog })));
+const TemplatesSettingsDialog = lazy(() => import("./TemplatesSettingsDialog").then((m) => ({ default: m.TemplatesSettingsDialog })));
 const ComposeAssist = lazy(() => import("./ai/ComposeAssist").then((m) => ({ default: m.ComposeAssist })));
 const ThreadSummaryPanel = lazy(() => import("./ai/ThreadSummary").then((m) => ({ default: m.ThreadSummaryPanel })));
+const TemplatesPanel = lazy(() => import("./templates/TemplatesPanel").then((m) => ({ default: m.TemplatesPanel })));
+const TemplatesPage = lazy(() => import("./templates/TemplatesPage").then((m) => ({ default: m.TemplatesPage })));
 
 const VIOLET = "text-violet-600 dark:text-violet-400";
+const AMBER = "text-amber-600 dark:text-amber-400";
 
 /**
  * The browser side of every extension. `Record<ExtensionId, …>` means a new entry in
@@ -96,6 +103,13 @@ export const EXTENSION_UI: Record<ExtensionId, ExtensionUi> = {
 		icon: Eye,
 		tone: "bg-gradient-to-br from-emerald-500 to-teal-600 text-white",
 		Settings: TrackingSettingsDialog,
+	},
+	templates: {
+		icon: LayoutTemplate,
+		tone: "bg-gradient-to-br from-amber-500 to-orange-600 text-white",
+		Settings: TemplatesSettingsDialog,
+		composer: [{ id: "templates", label: "Templates", icon: LayoutTemplate, iconClassName: AMBER, Panel: TemplatesPanel }],
+		page: { label: "Templates", icon: LayoutTemplate, Component: TemplatesPage },
 	},
 };
 

@@ -1,7 +1,17 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ApiError } from "../../shared/api";
-import type { AiModelOption, AiSettings, AiSettingsUpdate, ExtensionId, ExtensionInfo, TrackingSettings, TrackingSettingsUpdate } from "../../shared/extensions";
+import type {
+	AiModelOption,
+	AiSettings,
+	AiSettingsUpdate,
+	ExtensionId,
+	ExtensionInfo,
+	TemplatesSettings,
+	TemplatesSettingsUpdate,
+	TrackingSettings,
+	TrackingSettingsUpdate,
+} from "../../shared/extensions";
 import { ApiRequestError, apiFetch, apiUrl } from "./api";
 import { API_REDIRECT, handleExpiredSession, isSessionExpired } from "./session";
 
@@ -10,6 +20,7 @@ export const extensionKeys = {
 	ai: ["extensions", "ai"] as const,
 	aiModels: ["extensions", "ai", "models"] as const,
 	tracking: ["extensions", "tracking"] as const,
+	templates: ["extensions", "templates"] as const,
 };
 
 export function useExtensions() {
@@ -40,6 +51,22 @@ export function useSaveTrackingSettings() {
 			apiFetch<TrackingSettings>("/extensions/tracking", { method: "PUT", body: JSON.stringify(update) }),
 		onSuccess: (saved) => {
 			queryClient.setQueryData(extensionKeys.tracking, saved);
+			queryClient.invalidateQueries({ queryKey: extensionKeys.all, exact: true });
+		},
+	});
+}
+
+export function useTemplates(enabled = true) {
+	return useQuery({ queryKey: extensionKeys.templates, queryFn: () => apiFetch<TemplatesSettings>("/extensions/templates"), enabled });
+}
+
+export function useSaveTemplates() {
+	const queryClient = useQueryClient();
+	return useMutation({
+		mutationFn: (update: TemplatesSettingsUpdate) =>
+			apiFetch<TemplatesSettings>("/extensions/templates", { method: "PUT", body: JSON.stringify(update) }),
+		onSuccess: (saved) => {
+			queryClient.setQueryData(extensionKeys.templates, saved);
 			queryClient.invalidateQueries({ queryKey: extensionKeys.all, exact: true });
 		},
 	});

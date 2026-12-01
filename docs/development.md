@@ -31,6 +31,7 @@ extensions/          Optional features, one folder each
   registry.ts        The server list: /api/extensions, status per user, route mounting
   ai/                AI Assistant: provider config, prompts and routes
   tracking/          Open Tracking: signed pixel URLs and the public /t/ route
+  templates/         Templates: saved messages, per user
 public/sw.js         Service worker: offline app and mail, notifications (app/lib/pwa.ts drives it)
 test/                Vitest tests that run in workerd (fixtures/: mail as real clients send it)
 e2e/                 Playwright tests against `pnpm dev`

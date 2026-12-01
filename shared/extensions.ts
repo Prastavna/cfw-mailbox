@@ -14,6 +14,10 @@ export const EXTENSIONS = {
 		name: "Open Tracking",
 		description: "See when someone fetches an image in a message you send. Approximate: mail apps and privacy proxies can fetch or block images for you.",
 	},
+	templates: {
+		name: "Templates",
+		description: "Save messages you send often and drop them into a draft, with the recipient's name filled in.",
+	},
 } as const satisfies Record<string, { name: string; description: string }>;
 
 /** Derived, so a new entry above is a new ID everywhere (and every switch must handle it). */
@@ -39,6 +43,38 @@ export interface TrackingSettings {
 }
 
 export type TrackingSettingsUpdate = Partial<Pick<TrackingSettings, "enabled" | "trackByDefault">>;
+
+// ---- Templates --------------------------------------------------------------
+
+export interface MessageTemplate {
+	id: string;
+	name: string;
+	/** Used for a new message when the draft has no subject yet. Empty to keep the draft's. */
+	subject: string;
+	/** HTML, like a draft body. */
+	html: string;
+	updatedAt: number;
+}
+
+export interface TemplatesSettings {
+	enabled: boolean;
+	templates: MessageTemplate[];
+}
+
+export interface TemplatesSettingsUpdate {
+	enabled?: boolean;
+	templates?: MessageTemplate[];
+}
+
+export const TEMPLATE_LIMITS = {
+	templates: 100,
+	name: 80,
+	subject: 200,
+	/** HTML characters. */
+	html: 100_000,
+	/** The whole settings row, so a hundred full templates can't outgrow storage. */
+	bytes: 256_000,
+} as const;
 
 // ---- AI Assistant -----------------------------------------------------------
 

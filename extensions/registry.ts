@@ -13,6 +13,7 @@ import { EXTENSIONS, type ExtensionId, type ExtensionInfo } from "../shared/exte
 import type { AppEnv } from "../workers/api/common";
 import { aiRoutes } from "./ai/routes";
 import { getAiSettings, isReady } from "./ai/settings";
+import { getTemplatesSettings, templatesRoutes } from "./templates/routes";
 import { getTrackingSettings, trackingRoutes } from "./tracking/routes";
 
 export interface ExtensionServer {
@@ -38,6 +39,14 @@ const SERVERS: Record<ExtensionId, Omit<ExtensionServer, "id">> = {
 			return { enabled: tracking.enabled, ready: tracking.ready };
 		},
 		routes: trackingRoutes,
+	},
+	templates: {
+		status: async (env, email) => {
+			const templates = await getTemplatesSettings(env, email);
+			// Nothing to configure: saving a template is all it takes.
+			return { enabled: templates.enabled, ready: true };
+		},
+		routes: templatesRoutes,
 	},
 };
 

@@ -4,7 +4,7 @@ import { APICallError, type LanguageModel } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ThreadPage } from "../shared/api";
-import { EXTENSIONS, type AiSettings, type ExtensionInfo } from "../shared/extensions";
+import { EXTENSIONS, type AiSettings, type ExtensionId, type ExtensionInfo } from "../shared/extensions";
 import { api } from "../workers/api";
 import { handleInbound } from "../workers/email/inbound";
 import { type AiConfig, aiModels } from "../extensions/ai/models";
@@ -94,12 +94,14 @@ describe("AI Assistant settings", () => {
 
 	it("starts off, and lists the extensions in the launcher", async () => {
 		const list = await (await call("/api/extensions")).json<ExtensionInfo[]>();
-		expect(list).toEqual([
-			expect.objectContaining({ id: "ai", name: "AI Assistant", enabled: false, ready: false }),
-			expect.objectContaining({ id: "tracking", name: "Open Tracking", enabled: false, ready: true }),
-		]);
+		expect(list).toEqual(
+			(Object.keys(EXTENSIONS) as ExtensionId[]).map((id) => expect.objectContaining({ id, name: EXTENSIONS[id].name, enabled: false })),
+		);
 		// The endpoint comes from the registry, so a new extension can't be missing here.
 		expect(list.map((e) => e.id).sort()).toEqual(Object.keys(EXTENSIONS).sort());
+		// Each one reports whether it can run; only AI needs setup to be ready.
+		expect(list.find((e) => e.id === "ai")?.ready).toBe(false);
+		expect(list.find((e) => e.id === "tracking")?.ready).toBe(true);
 		const ai = await (await call("/api/extensions/ai")).json<AiSettings>();
 		expect(ai).toMatchObject({ enabled: false, provider: "anthropic", hasKey: false, canStoreKeys: true });
 	});
