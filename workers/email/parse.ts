@@ -35,6 +35,10 @@ export interface ParsedMessage {
 	automated: boolean;
 	/** `multipart/report; report-type=delivery-status`: a delivery status notification (a bounce). */
 	deliveryReport: boolean;
+	/** Labels an exported message carried: `X-Gmail-Labels` (Takeout) or our own `X-Mailbox-Labels`. */
+	labelHeader: string | null;
+	/** mbox `Status`/`X-Status` flags (`R` read, `F` flagged), when the exporter wrote them. */
+	statusFlags: string | null;
 }
 
 const NO_REPLY_SENDER = /^(mailer-daemon|postmaster|no-?reply|do-?not-?reply|bounces?|notifications?)([+.@-]|$)/i;
@@ -94,6 +98,9 @@ export async function parseMessage(raw: Uint8Array): Promise<ParsedMessage> {
 		autoSubmitted: header("auto-submitted"),
 		automated: isAutomated(header, from?.address ?? "", header("content-type")),
 		deliveryReport: isDeliveryReport(header("content-type")),
+		// Google Takeout writes X-Gmail-Labels; our own mbox export writes X-Mailbox-Labels.
+		labelHeader: header("x-gmail-labels") ?? header("x-mailbox-labels"),
+		statusFlags: header("x-status") ?? header("status"),
 	};
 }
 

@@ -492,4 +492,29 @@ export const MAILBOX_MIGRATIONS: readonly Migration[] = [
 			);
 		`,
 	},
+	{
+		version: 18,
+		name: "imports",
+		sql: `
+			-- Files copied from another mail server (an mbox, one .eml or a zip of them).
+			-- The alarm reads them in small batches; cursor is a byte offset (mbox/eml)
+			-- or an entry index (zip), so an interrupted run resumes where it stopped.
+			CREATE TABLE imports (
+				id TEXT PRIMARY KEY,
+				kind TEXT NOT NULL CHECK (kind IN ('mbox', 'eml', 'zip')),
+				filename TEXT NOT NULL,
+				r2_key TEXT NOT NULL,
+				size INTEGER NOT NULL,
+				status TEXT NOT NULL CHECK (status IN ('uploading', 'queued', 'running', 'paused', 'done', 'failed', 'cancelled')),
+				cursor TEXT,
+				imported INTEGER NOT NULL DEFAULT 0,
+				skipped INTEGER NOT NULL DEFAULT 0,
+				failed INTEGER NOT NULL DEFAULT 0,
+				error TEXT,
+				created_at INTEGER NOT NULL,
+				updated_at INTEGER NOT NULL
+			);
+			CREATE INDEX idx_imports_created ON imports(created_at DESC);
+		`,
+	},
 ];

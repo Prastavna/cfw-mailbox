@@ -46,6 +46,12 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | GET/POST | `/api/mailboxes/:id/blocked-senders` `{value}` | mailbox member (address or domain; value returned in the list) |
 | DELETE | `/api/mailboxes/:id/blocked-senders/:blockedId` | mailbox member |
 | GET | `/api/mailboxes/:id/export.mbox` | mailbox member (download everything) |
+| GET | `/api/mailboxes/:id/imports` | mailbox member (import jobs, newest first, with progress) |
+| GET | `/api/mailboxes/:id/imports/:importId` | mailbox member (one job's status and counts) |
+| POST | `/api/mailboxes/:id/imports` `{kind: "mbox"\|"eml"\|"zip", filename, size}` | mailbox member (starts a job and an R2 multipart upload; answers `{importId, uploadId, partSize}`) |
+| PUT | `/api/mailboxes/:id/imports/:importId/parts/:partNumber` | mailbox member (raw part bytes, at most 10 MB, part numbers 1–10000; answers `{etag}`) |
+| POST | `/api/mailboxes/:id/imports/:importId/complete` `{parts: [{partNumber, etag}]}` | mailbox member (finishes the upload and queues the job) |
+| POST | `/api/mailboxes/:id/imports/:importId/pause\|resume\|cancel` | mailbox member (cancel aborts the upload and removes the file) |
 | POST | `/api/mailboxes/:id/threads/snooze` `{threadIds, until}` | mailbox member (`until` in ms, in the future) |
 | POST | `/api/mailboxes/:id/threads/unsnooze` `{threadIds}` | mailbox member |
 | GET | `/api/mailboxes/:id/contacts?q=pri&limit=8` | mailbox member (recipient suggestions: saved contacts, then your mail history) |
@@ -135,7 +141,7 @@ A token is sent as `Authorization: Bearer ttk_<id>_<secret>`. It acts as the ema
 | `mail:read` | every `GET`/`HEAD` mailbox route, including search, attachments, exports and the AI assistant |
 | `mail:draft` | creating, editing, attaching to and discarding drafts |
 | `mail:send` | `POST /drafts/:id/send` and `cancel-send` |
-| `mail:organize` / `mailboxes:manage` | labels, filters, blocked senders, the Screener, snooze, message changes, settings and the address book (either scope) |
+| `mail:organize` / `mailboxes:manage` | labels, filters, blocked senders, the Screener, snooze, message changes, imports, settings and the address book (either scope) |
 | `webhooks:manage` | the webhook routes |
 | `admin` | `/api/tokens` and `/api/admin/*` |
 
@@ -164,3 +170,13 @@ Every outbound message has a ledger of `DeliveryEvent`s — `queued`, `sent`, `d
 `ThreadSummary` carries `deliveryStatus`, `opened` and `clicked` for the conversation's newest sent message. They are only meaningful in Sent; other folders receive the same fields harmlessly. A sent message's `MessageDetail.delivery` is `{status, opened, clicked}`; received mail has `delivery: null`.
 
 The public `/c/…` link is only put into the HTML part of a tracked send. Its HMAC covers the mailbox, the message and the target URL, so a token for one link cannot redirect to another; only `http`/`https` targets are accepted. Invalid or missing tokens redirect to `/`. A signed-in member following their own link is not counted.
+
+## Importing mail
+
+`POST /api/mailboxes/:id/imports` takes `{kind, filename, size}` where `kind` is `mbox`, `eml` or `zip`, and starts an R2 multipart upload. It answers `201 {importId, uploadId, partSize}` (`partSize` is 8 MiB). Upload each part with `PUT /api/mailboxes/:id/imports/:importId/parts/:partNumber` (raw bytes, at most 10 MiB, part numbers 1–10000); each answers `{etag}`. Finish with `POST …/complete` and `{parts: [{partNumber, etag}]}`. Completing queues the job and arms the mailbox alarm.
+
+Limits: 2 GB per file, 100 MB per ZIP, 10,000 parts. A ZIP is read whole, so the smaller cap keeps it inside a Worker's memory. A message over 25 MB is skipped and counted; a `ZIP` entry that isn't a `.eml` file, has an unsafe path or is encrypted is skipped too.
+
+`GET /api/mailboxes/:id/imports` lists jobs newest first and `GET …/imports/:importId` returns one, both as `{id, kind, filename, size, status, cursor, imported, skipped, failed, error, createdAt, updatedAt}`. Status is `uploading`, `queued`, `running`, `paused`, `done`, `failed` or `cancelled`. `POST …/pause` stops after the current message, `resume` queues it again and `cancel` stops it, aborts a still-uploading multipart upload and deletes the uploaded file. Jobs belong to their mailbox: an ID from another mailbox answers `404`.
+
+Imported mail keeps its original `Date` and Message-ID, threads by `In-Reply-To`/`References` only (no `Re:` subject guessing), and maps `X-Gmail-Labels` or `X-Mailbox-Labels` (`Inbox`, `Sent`, `Drafts`, `Spam`, `Trash`, `Starred`, `Important`, Gmail's `Category …` categories and ordinary label names, creating user labels as needed). `Opened`/`\Seen` and `\Flagged`/`Starred` set read and starred state. Each message gets a deterministic ID derived from its Message-ID (or a content hash when it has none), and an existing Message-ID is never stored twice, so running the same import again adds nothing. Filters, the Screener, the vacation responder, notifications, push and webhooks are never run for imported mail, and it never emits a `message.received` event.

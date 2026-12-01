@@ -12,3 +12,14 @@ export function messageKeys(mailboxId: string, messageId: string) {
 		attachment: (attachmentId: string) => `${base}/attachments/${attachmentId}`,
 	};
 }
+
+/** A filename the browser may send for an import: one path segment, no control characters. */
+export function isSafeImportFilename(name: string): boolean {
+	return name.length > 0 && name.length <= 200 && name !== "." && name !== ".." && !/[/\\\u0000-\u001f]/.test(name);
+}
+
+/** Where an import's uploaded file lives in R2, outside the message tree. */
+export function importKey(mailboxId: string, importId: string, filename: string): string {
+	const name = isSafeImportFilename(filename) ? filename : "import";
+	return `imports/${mailboxId}/${importId}/${name}`;
+}

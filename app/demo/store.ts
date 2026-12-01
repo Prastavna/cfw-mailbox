@@ -1240,6 +1240,39 @@ export class DemoMailbox {
 		this.changed(ids);
 	}
 
+	// ---- Importing mail (demo) ---------------------------------------------------------------
+
+	/** Adds a message as if copied from another server: no filters, Screener, push or webhooks. */
+	importDemoMessage(input: { from: EmailAddress; subject: string; text: string; at: number }): StoredMessage {
+		const threadId = this.newThread();
+		const m: StoredMessage = {
+			id: `imp-${uid().slice(0, 12)}`,
+			threadId,
+			messageId: `<${uid()}@example.test>`,
+			from: input.from,
+			to: [this.me],
+			cc: [],
+			bcc: [],
+			subject: input.subject,
+			text: input.text,
+			html: null,
+			sentAt: input.at,
+			receivedAt: input.at,
+			deliveredTo: this.address,
+			// Old mail is settled: it lands in the Inbox without an unread marker.
+			labels: new Set(["INBOX"]),
+			attachments: [],
+			authResults: null,
+			hasRaw: false,
+			sendAt: null,
+			sendError: null,
+		};
+		this.messages.set(m.id, m);
+		this.recordContacts([input.from], "received", input.at);
+		this.changed([threadId]);
+		return m;
+	}
+
 	// ---- Incoming mail -------------------------------------------------------------------------
 
 	/** Delivers a message to this mailbox: threads it by subject, applies filters, notifies the UI. */

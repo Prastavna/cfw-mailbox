@@ -1,4 +1,19 @@
-import type { Alias, ApiToken, Domain, EmailAddress, Mailbox, MailboxAccess, MailboxRole, Member, Scope } from "../../shared/api";
+import {
+	IMPORT_LIMITS,
+	type Alias,
+	type ApiToken,
+	type CreateImportRequest,
+	type CreateImportResponse,
+	type Domain,
+	type EmailAddress,
+	type ImportJob,
+	type ImportKind,
+	type Mailbox,
+	type MailboxAccess,
+	type MailboxRole,
+	type Member,
+	type Scope,
+} from "../../shared/api";
 import type {
 	CreateWebhookRequest,
 	CreateWebhookResponse,
@@ -10,6 +25,7 @@ import type {
 } from "../../shared/webhooks";
 import { AI_PROVIDERS, type AiSettings, type TrackingSettings } from "../../shared/extensions";
 import { normalizeAddress } from "../../shared/address";
+import { isSafeImportFilename } from "../../workers/mailbox/keys";
 import { seedAttachmentFile } from "./files";
 import { DEMO_DOMAINS, DEMO_USER, EXTRA_MEMBERS, LIVE_MAIL, type Person, SEED_MAILBOXES, type SeedMailbox } from "./seed";
 import { DemoMailbox, HttpError, type StoredAttachment, type StoredMessage, uid } from "./store";
@@ -38,6 +54,8 @@ export class DemoWorld {
 	webhooks: WebhookEndpoint[] = [];
 	webhookDeliveries: WebhookDelivery[] = [];
 	private webhookSecrets = new Map<string, string>();
+	/** Import jobs live in memory; the demo adds invented messages instead of reading an upload. */
+	importJobs = new Map<string, { job: ImportJob; mailboxId: string; timers: ReturnType<typeof setTimeout>[] }>();
 	/** Threads that already got a simulated answer, so each conversation gets one. */
 	private answered = new Set<string>();
 	summaries = new Map<string, string>();
@@ -395,6 +413,140 @@ export class DemoWorld {
 		this.webhookDeliveries = this.webhookDeliveries.filter(
 			(delivery) => delivery.endpointId !== endpointId || keep.has(delivery.id),
 		);
+	}
+
+	// ---- Importing mail (demo) ---------------------------------------------------------------
+
+	listImports(mailboxId: string): ImportJob[] {
+		this.mailbox(mailboxId);
+		return [...this.importJobs.values()]
+			.filter((entry) => entry.mailboxId === mailboxId)
+			.map((entry) => ({ ...entry.job }))
+			.sort((a, b) => b.createdAt - a.createdAt);
+	}
+
+	getImport(mailboxId: string, id: string): ImportJob {
+		return { ...this.importEntry(mailboxId, id).job };
+	}
+
+	createImport(mailboxId: string, input: CreateImportRequest): CreateImportResponse {
+		this.mailbox(mailboxId);
+		const kinds: ImportKind[] = ["mbox", "eml", "zip"];
+		if (!kinds.includes(input.kind)) throw new HttpError(400, "Choose an .mbox, .eml or .zip file");
+		if (!isSafeImportFilename(input.filename ?? "")) throw new HttpError(400, "Enter a file name without a path");
+		if (!Number.isInteger(input.size) || input.size <= 0) throw new HttpError(400, "That file is empty");
+		if (input.size > IMPORT_LIMITS.maxBytes) throw new HttpError(413, "Import files can be at most 2 GB");
+		if (input.kind === "zip" && input.size > IMPORT_LIMITS.zipBytes) {
+			throw new HttpError(413, "ZIP files can be at most 100 MB. Import the .eml files one by one instead.");
+		}
+		const id = `imp-${uid().slice(0, 8)}`;
+		const job: ImportJob = {
+			id,
+			kind: input.kind,
+			filename: input.filename,
+			size: input.size,
+			status: "running",
+			cursor: null,
+			imported: 0,
+			skipped: 0,
+			failed: 0,
+			error: null,
+			createdAt: Date.now(),
+			updatedAt: Date.now(),
+		};
+		const entry = { job, mailboxId, timers: [] as ReturnType<typeof setTimeout>[] };
+		this.importJobs.set(id, entry);
+		this.scheduleDemoImport(entry);
+		return { importId: id, uploadId: `demo-${id}`, partSize: IMPORT_LIMITS.partSize };
+	}
+
+	/** No bytes are stored: the UI's parts are accepted and discarded. */
+	uploadImportPart(mailboxId: string, id: string, partNumber: number): { etag: string } {
+		this.importEntry(mailboxId, id);
+		if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > IMPORT_LIMITS.maxParts) throw new HttpError(400, "Invalid part number");
+		return { etag: `"demo-part-${partNumber}"` };
+	}
+
+	completeImport(mailboxId: string, id: string): ImportJob {
+		return { ...this.importEntry(mailboxId, id).job };
+	}
+
+	pauseImport(mailboxId: string, id: string): ImportJob {
+		const entry = this.importEntry(mailboxId, id);
+		if (entry.job.status !== "running" && entry.job.status !== "queued") throw new HttpError(409, "This import isn't running");
+		this.clearImportTimers(entry);
+		entry.job.status = "paused";
+		entry.job.updatedAt = Date.now();
+		return { ...entry.job };
+	}
+
+	resumeImport(mailboxId: string, id: string): ImportJob {
+		const entry = this.importEntry(mailboxId, id);
+		if (entry.job.status !== "paused") throw new HttpError(409, "This import isn't paused");
+		entry.job.status = "running";
+		entry.job.updatedAt = Date.now();
+		this.scheduleDemoImport(entry);
+		return { ...entry.job };
+	}
+
+	cancelImport(mailboxId: string, id: string): ImportJob {
+		const entry = this.importEntry(mailboxId, id);
+		if (entry.job.status === "done") throw new HttpError(409, "This import already finished");
+		this.clearImportTimers(entry);
+		entry.job.status = "cancelled";
+		entry.job.updatedAt = Date.now();
+		return { ...entry.job };
+	}
+
+	private importEntry(mailboxId: string, id: string) {
+		this.mailbox(mailboxId);
+		const entry = this.importJobs.get(id);
+		if (!entry || entry.mailboxId !== mailboxId) throw new HttpError(404, "Import not found");
+		return entry;
+	}
+
+	private clearImportTimers(entry: { timers: ReturnType<typeof setTimeout>[] }) {
+		for (const timer of entry.timers) clearTimeout(timer);
+		entry.timers = [];
+	}
+
+	/** Adds two invented old messages a moment apart, so the progress list has something to show. */
+	private scheduleDemoImport(entry: { job: ImportJob; mailboxId: string; timers: ReturnType<typeof setTimeout>[] }) {
+		const timer = setTimeout(
+			() => {
+				entry.timers = entry.timers.filter((t) => t !== timer);
+				if (entry.job.status !== "running") return;
+				const store = this.mailboxes.get(entry.mailboxId)?.store;
+				if (!store) return;
+				const samples = [
+					{
+						from: { name: "Priya Shah", address: "priya@example.net" },
+						subject: "Flight details for Lisbon",
+						text: "Here are the flights and the hotel confirmation from our 2021 trip.\n\nPriya",
+						at: Date.now() - 4 * 365 * 86_400_000,
+					},
+					{
+						from: { name: "Billing", address: "billing@example.com" },
+						subject: "Your invoice from 2019",
+						text: "Thanks for your business. This copy was imported from an old mailbox archive.",
+						at: Date.now() - 6 * 365 * 86_400_000,
+					},
+				];
+				const next = samples[entry.job.imported];
+				if (!next) {
+					entry.job.status = "done";
+					entry.job.updatedAt = Date.now();
+					return;
+				}
+				store.importDemoMessage(next);
+				entry.job.imported += 1;
+				entry.job.cursor = String(entry.job.imported);
+				entry.job.updatedAt = Date.now();
+				this.scheduleDemoImport(entry);
+			},
+			entry.job.imported === 0 ? 900 : 1800,
+		);
+		entry.timers.push(timer);
 	}
 
 	// ---- Mail flow ----------------------------------------------------------------

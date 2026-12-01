@@ -24,6 +24,8 @@
 | What | Limit |
 |---|---|
 | Incoming message | 25 MiB (Email Routing's cap); larger mail is rejected |
+| Import file | 2 GB; a ZIP is capped at 100 MB and a message inside it at 25 MB |
+| Import part | 10 MB per PUT, 10,000 parts; the browser sends 8 MB parts |
 | Outgoing message | 50 recipients, 32 attachments, 25 MB (Email Service) |
 | API requests | 600 a minute per user |
 | Sends, uploads, exports | 30 a minute per user |
@@ -35,6 +37,8 @@
 New-mail notifications need no setup: the Worker makes its own VAPID keys and calls the browsers' push services (Google, Mozilla, Apple, Microsoft) directly. If Cloudflare Access protects the app, keep `/sw.js` and `/manifest.webmanifest` behind it like the rest; the browser fetches both with the Access cookie.
 
 Request budgets use the [Workers rate limiting binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/): they're counted per Cloudflare location and approximate, a guard against runaway scripts rather than a quota. Change them under `ratelimits` in `wrangler.jsonc`. Attachments and raw messages live in R2 and don't count towards the database size; Settings → General shows both.
+
+Import uploads use R2's multipart API: the browser sends 8 MB parts to the Worker (at most 10 MB each), and the Worker hands them to R2 without buffering the whole file. A file can be 2 GB and 10,000 parts. A ZIP is different: it is read whole into the Worker to inflate one `.eml` at a time, so it is capped at 100 MB to stay inside the Worker's 128 MB memory. The uploaded file is deleted when the import finishes, fails or is cancelled. A job reads about 20 messages or 4 MiB per alarm run and continues on the next, so a large mbox doesn't hold a request open; pause, resume and cancel take effect between messages. Imported messages still count towards the mailbox database and R2 storage, and a full mailbox stops the job with an error rather than dropping mail silently.
 
 ## Open tracking and Access
 

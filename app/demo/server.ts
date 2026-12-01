@@ -290,6 +290,19 @@ export function createDemoServer(world: DemoWorld) {
 		mb(params[0]).rejectApproval(params[1]!, world.user.email, payload?.note ?? null);
 	});
 
+	// Mailbox: imports (demo: two invented messages instead of a real upload)
+	on("GET", "/mailboxes/:id/imports", ({ params }) => world.listImports(params[0]!));
+	on("GET", "/mailboxes/:id/imports/:import", ({ params }) => world.getImport(params[0]!, params[1]!));
+	on("POST", "/mailboxes/:id/imports", async ({ params, body }) => world.createImport(params[0]!, await body()), 201);
+	on("PUT", "/mailboxes/:id/imports/:import/parts/:part", async ({ params, request }) => {
+		await request.body?.cancel().catch(() => {});
+		return world.uploadImportPart(params[0]!, params[1]!, Number(params[2]));
+	});
+	on("POST", "/mailboxes/:id/imports/:import/complete", ({ params }) => world.completeImport(params[0]!, params[1]!));
+	on("POST", "/mailboxes/:id/imports/:import/pause", ({ params }) => world.pauseImport(params[0]!, params[1]!));
+	on("POST", "/mailboxes/:id/imports/:import/resume", ({ params }) => world.resumeImport(params[0]!, params[1]!));
+	on("POST", "/mailboxes/:id/imports/:import/cancel", ({ params }) => world.cancelImport(params[0]!, params[1]!));
+
 	// Mailbox: writing
 	on("POST", "/mailboxes/:id/drafts", async ({ params, body }) => mb(params[0]).createDraft(await body()), 201);
 	on("GET", "/mailboxes/:id/drafts/:draft", ({ params }) => {

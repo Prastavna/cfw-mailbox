@@ -24,6 +24,9 @@ import {
 	type MailFilter,
 	type DraftDetail,
 	type DraftFields,
+	type ImportJob,
+	type ImportKind,
+	type ImportStatus,
 	type MailboxSettings,
 	type MailboxUsage,
 	type MessageLabelChange,
@@ -43,13 +46,23 @@ import type {
 } from "../../shared/api";
 import type { MimeSource } from "../email/mime";
 import { buildEmail, describeSendError, normalizeMessageId, type OutgoingMessage, referencesHeader, transport } from "../email/outbound";
-import { htmlToText, isNoReplyAddress, isReplySubject, makeSnippet, normalizeSubject } from "../email/parse";
+import { htmlToText, isNoReplyAddress, isReplySubject, makeSnippet, normalizeSubject, parseMessage, type ParsedMessage } from "../email/parse";
+import {
+	emailEntryName,
+	inflateZipEntry,
+	listZipEntries,
+	mapImportLabels,
+	MAX_IMPORT_MESSAGE_BYTES,
+	MAX_IMPORT_ZIP_BYTES,
+	nextMboxMessage,
+	type ImportReader,
+} from "../email/import";
 import { adminEmails } from "../auth/access";
 import { addressInDomains, domainOf, isValidAddress, isValidDomain, normalizeAddress } from "../../shared/address";
 import { runMigrations } from "../lib/migrate";
 import { getRegistry } from "../registry/RegistryDO";
 import { fail, ok, type Result } from "../lib/result";
-import { messageKeys, TEXT_LIMIT } from "./keys";
+import { importKey, messageKeys, TEXT_LIMIT, INLINE_HTML_LIMIT } from "./keys";
 import { parseSearch } from "../../shared/search";
 import { MAILBOX_MIGRATIONS, reindexFilenames, SystemLabel } from "./schema";
 import { compileSearch } from "./search";
@@ -113,6 +126,11 @@ export type IngestResult =
 /** A message copied from another mail server, keeping its conversation and labels. */
 export interface ImportInput extends IngestInput {
 	threadId?: string | null;
+	/**
+	 * Fall back to "Re: <same subject>" when References are missing. Imports turn this
+	 * off: old mail has too many collisions, so it threads by Message-ID only.
+	 */
+	threadBySubject?: boolean;
 }
 
 /**
@@ -396,6 +414,71 @@ type ApprovalMessageRow = DraftRow & { snippet: string };
 
 const APPROVAL_STATUSES: readonly ApprovalStatus[] = ["pending", "approved", "rejected", "sent", "failed"];
 
+type ImportRow = {
+	id: string;
+	kind: ImportKind;
+	filename: string;
+	r2_key: string;
+	size: number;
+	status: ImportStatus;
+	cursor: string | null;
+	imported: number;
+	skipped: number;
+	failed: number;
+	error: string | null;
+	created_at: number;
+	updated_at: number;
+};
+
+function toImportJob(row: ImportRow): ImportJob {
+	return {
+		id: row.id,
+		kind: row.kind,
+		filename: row.filename,
+		size: row.size,
+		status: row.status,
+		cursor: row.cursor,
+		imported: row.imported,
+		skipped: row.skipped,
+		failed: row.failed,
+		error: row.error,
+		createdAt: row.created_at,
+		updatedAt: row.updated_at,
+	};
+}
+
+/** The R2 multipart upload ID for a job still uploading (not a column: it is transient). */
+const IMPORT_UPLOAD_KEY = "import:upload:";
+/** Messages and source bytes handled per alarm run; the next run continues from the cursor. */
+const IMPORT_BATCH_MESSAGES = 20;
+export const IMPORT_BATCH_BYTES = 4 * 1024 * 1024;
+/** A Date header further in the future than this is treated as bogus, as in inbound mail. */
+const IMPORT_CLOCK_SKEW_MS = 24 * 60 * 60 * 1000;
+
+type ImportOutcome = "imported" | "skipped" | "failed" | "full";
+
+const FULL_IMPORT_MESSAGE = "The mailbox is full. Free some space and import the file again.";
+
+/** A byte offset or ZIP entry index stored as text; anything unreadable starts over. */
+function parseCursor(value: string | null): number {
+	const n = Number(value ?? "0");
+	return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : 0;
+}
+
+/** A stable id for an imported message, so a re-run is a no-op even before its Message-ID check. */
+async function importedMessageId(messageId: string | null, bytes: Uint8Array): Promise<string> {
+	const data = messageId ? new TextEncoder().encode(`message-id:${messageId}`) : bytes;
+	const buffer = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
+	const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", buffer));
+	let hex = "";
+	for (const byte of digest.subarray(0, 16)) hex += byte.toString(16).padStart(2, "0");
+	return `imp_${hex}`;
+}
+
+function errorText(err: unknown): string {
+	return err instanceof Error ? err.message : String(err);
+}
+
 /** The label changes a filter makes. */
 function filterDelta(a: FilterActions): { add: string[]; remove: string[] } {
 	const add: string[] = [];
@@ -556,8 +639,15 @@ export class MailboxDO extends DurableObject<Env> {
 				.exec<{ thread_id: string }>("SELECT thread_id FROM messages WHERE id = ? LIMIT 1", input.id)
 				.toArray()[0];
 			if (existing) return { status: "duplicate", threadId: existing.thread_id };
+			// The same message may already be here from ordinary delivery; a second copy is a no-op.
+			if (input.messageId) {
+				const sameMessage = this.sql
+					.exec<{ thread_id: string }>("SELECT thread_id FROM messages WHERE message_id = ? LIMIT 1", input.messageId)
+					.toArray()[0];
+				if (sameMessage) return { status: "duplicate", threadId: sameMessage.thread_id };
+			}
 
-			const [found, ...strays] = this.findThreads(input);
+			const [found, ...strays] = this.findThreads(input, input.threadBySubject !== false);
 			const threadId = input.threadId ? this.ensureThread(input.threadId, input.subject) : (found ?? this.createThread(input));
 			if (found && found !== threadId) this.mergeThread(found, threadId);
 			this.insertMessage(threadId, input);
@@ -571,6 +661,392 @@ export class MailboxDO extends DurableObject<Env> {
 			this.broadcast({ type: "threads.changed", threadIds: [result.threadId] });
 		}
 		return result;
+	}
+
+	// ---- Importing old mail ------------------------------------------------
+
+	/** Import jobs, newest first. */
+	async listImports(): Promise<ImportJob[]> {
+		return this.sql
+			.exec<ImportRow>("SELECT * FROM imports ORDER BY created_at DESC, id DESC LIMIT 100")
+			.toArray()
+			.map(toImportJob);
+	}
+
+	async getImport(id: string): Promise<ImportJob | null> {
+		const row = this.importRow(id);
+		return row ? toImportJob(row) : null;
+	}
+
+	/** Starts a job and its R2 multipart upload. The caller uploads parts straight to R2. */
+	async createImport(input: { kind: ImportKind; filename: string; size: number }): Promise<{ job: ImportJob; uploadId: string }> {
+		const mailboxId = this.ctx.id.name;
+		if (!mailboxId) throw new Error("This mailbox has no ID");
+		const id = crypto.randomUUID();
+		const key = importKey(mailboxId, id, input.filename);
+		const upload = await this.env.BUCKET.createMultipartUpload(key, { httpMetadata: { contentType: "application/octet-stream" } });
+		const now = Date.now();
+		this.sql.exec(
+			`INSERT INTO imports (id, kind, filename, r2_key, size, status, cursor, imported, skipped, failed, error, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, 'uploading', NULL, 0, 0, 0, NULL, ?, ?)`,
+			id,
+			input.kind,
+			input.filename,
+			key,
+			input.size,
+			now,
+			now,
+		);
+		await this.ctx.storage.put(IMPORT_UPLOAD_KEY + id, upload.uploadId);
+		return { job: toImportJob(this.importRow(id)!), uploadId: upload.uploadId };
+	}
+
+	/** Where to upload a part, and whether the job is still accepting them. */
+	async getImportUpload(id: string): Promise<{ job: ImportJob; uploadId: string | null; r2Key: string } | null> {
+		const row = this.importRow(id);
+		if (!row) return null;
+		const uploadId = (await this.ctx.storage.get<string>(IMPORT_UPLOAD_KEY + id)) ?? null;
+		return { job: toImportJob(row), uploadId, r2Key: row.r2_key };
+	}
+
+	/** The upload is complete: queue the job and wake the alarm that reads it. */
+	async completeImport(id: string): Promise<Result<ImportJob>> {
+		const row = this.importRow(id);
+		if (!row) return fail("not_found", "Import not found");
+		if (row.status !== "uploading") return fail("conflict", "This upload was already finished");
+		this.sql.exec("UPDATE imports SET status = 'queued', updated_at = ? WHERE id = ?", Date.now(), id);
+		await this.ctx.storage.delete(IMPORT_UPLOAD_KEY + id);
+		await this.scheduleAlarm();
+		return ok(toImportJob(this.importRow(id)!));
+	}
+
+	async pauseImport(id: string): Promise<Result<ImportJob>> {
+		const row = this.importRow(id);
+		if (!row) return fail("not_found", "Import not found");
+		if (row.status !== "queued" && row.status !== "running") return fail("conflict", "This import isn't running");
+		this.sql.exec("UPDATE imports SET status = 'paused', updated_at = ? WHERE id = ?", Date.now(), id);
+		await this.scheduleAlarm();
+		return ok(toImportJob(this.importRow(id)!));
+	}
+
+	async resumeImport(id: string): Promise<Result<ImportJob>> {
+		const row = this.importRow(id);
+		if (!row) return fail("not_found", "Import not found");
+		if (row.status !== "paused") return fail("conflict", "This import isn't paused");
+		this.sql.exec("UPDATE imports SET status = 'queued', updated_at = ? WHERE id = ?", Date.now(), id);
+		await this.scheduleAlarm();
+		return ok(toImportJob(this.importRow(id)!));
+	}
+
+	/** Stops a job, aborts a half-finished upload and removes the uploaded file. The row stays as a record. */
+	async cancelImport(id: string): Promise<Result<ImportJob>> {
+		const row = this.importRow(id);
+		if (!row) return fail("not_found", "Import not found");
+		if (row.status === "done") return fail("conflict", "This import already finished");
+		if (row.status !== "cancelled") {
+			this.sql.exec("UPDATE imports SET status = 'cancelled', updated_at = ? WHERE id = ?", Date.now(), id);
+			await this.abortImportUpload(row);
+			await this.env.BUCKET.delete(row.r2_key).catch(() => {});
+			await this.scheduleAlarm();
+		}
+		return ok(toImportJob(this.importRow(id)!));
+	}
+
+	private async abortImportUpload(row: ImportRow): Promise<void> {
+		const uploadId = await this.ctx.storage.get<string>(IMPORT_UPLOAD_KEY + row.id);
+		if (uploadId) {
+			await this.env.BUCKET.resumeMultipartUpload(row.r2_key, uploadId)
+				.abort()
+				.catch((err) => console.warn("Import upload abort failed", String(err)));
+		}
+		await this.ctx.storage.delete(IMPORT_UPLOAD_KEY + row.id);
+	}
+
+	private importRow(id: string): ImportRow | null {
+		return this.sql.exec<ImportRow>("SELECT * FROM imports WHERE id = ?", id).toArray()[0] ?? null;
+	}
+
+	private importStillRunning(id: string): boolean {
+		return this.sql.exec<{ status: string }>("SELECT status FROM imports WHERE id = ?", id).toArray()[0]?.status === "running";
+	}
+
+	/**
+	 * The next bounded slice of the oldest active import. The alarm calls this once per
+	 * run: at most about 20 messages or 4 MiB of source, then the job re-arms for the rest.
+	 */
+	private async processImportBatch(): Promise<void> {
+		const row = this.sql
+			.exec<ImportRow>("SELECT * FROM imports WHERE status IN ('queued', 'running') ORDER BY created_at LIMIT 1")
+			.toArray()[0];
+		if (!row) return;
+		if (row.status === "queued") {
+			this.sql.exec("UPDATE imports SET status = 'running', updated_at = ? WHERE id = ?", Date.now(), row.id);
+		}
+		const counters = { imported: row.imported, skipped: row.skipped, failed: row.failed };
+		try {
+			if (row.kind === "mbox") await this.importMbox(row, counters);
+			else if (row.kind === "eml") await this.importEml(row, counters);
+			else await this.importZip(row, counters);
+		} catch (err) {
+			console.warn("Import failed", { id: row.id, err: String(err) });
+			await this.finishImport(row, "failed", `The import stopped: ${errorText(err)}`);
+		}
+	}
+
+	private async importMbox(row: ImportRow, counters: { imported: number; skipped: number; failed: number }): Promise<void> {
+		const head = await this.env.BUCKET.head(row.r2_key);
+		if (!head) {
+			await this.finishImport(row, "failed", "The uploaded file is missing. Start the import again.");
+			return;
+		}
+		const key = row.r2_key;
+		const reader: ImportReader = {
+			size: head.size,
+			read: async (offset, length) => {
+				const object = await this.env.BUCKET.get(key, { range: { offset, length } });
+				return object ? new Uint8Array(await object.arrayBuffer()) : new Uint8Array();
+			},
+		};
+		let cursor = parseCursor(row.cursor);
+		let messages = 0;
+		let bytes = 0;
+		while (messages < IMPORT_BATCH_MESSAGES && bytes < IMPORT_BATCH_BYTES) {
+			if (!this.importStillRunning(row.id)) return;
+			const next = await nextMboxMessage(reader, cursor);
+			if (!next) break;
+			cursor = next.next;
+			if ("oversize" in next) {
+				counters.skipped++;
+				this.writeImportProgress(row.id, cursor, counters);
+				continue;
+			}
+			if (!this.importStillRunning(row.id)) return;
+			const outcome = await this.storeImportedMessage(next.bytes);
+			messages++;
+			bytes += next.bytes.length;
+			if (outcome === "full") {
+				await this.finishImport(row, "failed", FULL_IMPORT_MESSAGE);
+				return;
+			}
+			counters[outcome]++;
+			this.writeImportProgress(row.id, cursor, counters);
+		}
+		if (cursor >= reader.size) await this.finishImport(row, "done");
+	}
+
+	private async importEml(row: ImportRow, counters: { imported: number; skipped: number; failed: number }): Promise<void> {
+		if (parseCursor(row.cursor) > 0) {
+			await this.finishImport(row, "done");
+			return;
+		}
+		const object = await this.env.BUCKET.get(row.r2_key);
+		if (!object) {
+			await this.finishImport(row, "failed", "The uploaded file is missing. Start the import again.");
+			return;
+		}
+		const bytes = new Uint8Array(await object.arrayBuffer());
+		if (bytes.byteLength > MAX_IMPORT_MESSAGE_BYTES) {
+			counters.skipped++;
+		} else {
+			if (!this.importStillRunning(row.id)) return;
+			const outcome = await this.storeImportedMessage(bytes);
+			if (outcome === "full") {
+				await this.finishImport(row, "failed", FULL_IMPORT_MESSAGE);
+				return;
+			}
+			counters[outcome]++;
+		}
+		this.writeImportProgress(row.id, bytes.byteLength, counters);
+		await this.finishImport(row, "done");
+	}
+
+	private async importZip(row: ImportRow, counters: { imported: number; skipped: number; failed: number }): Promise<void> {
+		if (row.size > MAX_IMPORT_ZIP_BYTES) {
+			await this.finishImport(row, "failed", "ZIP files can be at most 100 MB. Unzip it and import the .eml files instead.");
+			return;
+		}
+		const object = await this.env.BUCKET.get(row.r2_key);
+		if (!object) {
+			await this.finishImport(row, "failed", "The uploaded file is missing. Start the import again.");
+			return;
+		}
+		const zip = new Uint8Array(await object.arrayBuffer());
+		let entries;
+		try {
+			entries = listZipEntries(zip);
+		} catch (err) {
+			await this.finishImport(row, "failed", errorText(err));
+			return;
+		}
+		let index = parseCursor(row.cursor);
+		let messages = 0;
+		let bytes = 0;
+		while (index < entries.length && messages < IMPORT_BATCH_MESSAGES && bytes < IMPORT_BATCH_BYTES) {
+			if (!this.importStillRunning(row.id)) return;
+			const entry = entries[index++]!;
+			const name = entry.encrypted ? null : emailEntryName(entry.name);
+			if (!name) {
+				counters.skipped++;
+				this.writeImportProgress(row.id, index, counters);
+				continue;
+			}
+			if (entry.uncompressedSize > MAX_IMPORT_MESSAGE_BYTES) {
+				counters.skipped++;
+				this.writeImportProgress(row.id, index, counters);
+				continue;
+			}
+			let content: Uint8Array;
+			try {
+				content = inflateZipEntry(zip, entry);
+			} catch {
+				counters.failed++;
+				this.writeImportProgress(row.id, index, counters);
+				continue;
+			}
+			if (content.byteLength > MAX_IMPORT_MESSAGE_BYTES) {
+				counters.skipped++;
+				this.writeImportProgress(row.id, index, counters);
+				continue;
+			}
+			if (!this.importStillRunning(row.id)) return;
+			const outcome = await this.storeImportedMessage(content);
+			messages++;
+			bytes += content.length;
+			if (outcome === "full") {
+				await this.finishImport(row, "failed", FULL_IMPORT_MESSAGE);
+				return;
+			}
+			counters[outcome]++;
+			this.writeImportProgress(row.id, index, counters);
+		}
+		if (index >= entries.length) await this.finishImport(row, "done");
+	}
+
+	/** Parses one message and files it as imported mail. R2 blobs are written before the row. */
+	private async storeImportedMessage(bytes: Uint8Array): Promise<ImportOutcome> {
+		if (bytes.byteLength > MAX_IMPORT_MESSAGE_BYTES) return "skipped";
+		let parsed: ParsedMessage;
+		try {
+			parsed = await parseMessage(bytes);
+		} catch {
+			return "failed";
+		}
+		const mailboxId = this.ctx.id.name;
+		if (!mailboxId) return "failed";
+
+		const id = await importedMessageId(parsed.messageId, bytes);
+		// A message already here (imported before, or normal mail) is left alone.
+		if (parsed.messageId) {
+			const exists = this.sql.exec("SELECT 1 FROM messages WHERE message_id = ? LIMIT 1", parsed.messageId).toArray().length > 0;
+			if (exists) return "skipped";
+		}
+		if (this.sql.exec("SELECT 1 FROM messages WHERE id = ? LIMIT 1", id).toArray().length > 0) return "skipped";
+
+		const keys = messageKeys(mailboxId, id);
+		const attachments = parsed.attachments.map((a) => ({ ...a, id: crypto.randomUUID() }));
+		const htmlInR2 = parsed.html !== null && parsed.html.length > INLINE_HTML_LIMIT;
+		const uploaded = [keys.raw, ...(htmlInR2 ? [keys.html] : []), ...attachments.map((a) => keys.attachment(a.id))];
+
+		try {
+			await Promise.all([
+				this.env.BUCKET.put(keys.raw, bytes, { httpMetadata: { contentType: "message/rfc822" } }),
+				htmlInR2 ? this.env.BUCKET.put(keys.html, parsed.html!, { httpMetadata: { contentType: "text/html; charset=utf-8" } }) : null,
+				...attachments.map((a) => this.env.BUCKET.put(keys.attachment(a.id), a.content, { httpMetadata: { contentType: a.mimeType } })),
+			]);
+
+			const mapped = mapImportLabels(parsed.labelHeader, parsed.statusFlags);
+			const labelIds = new Set(mapped.system);
+			for (const name of mapped.users) {
+				const labelId = this.ensureImportLabel(name);
+				if (labelId) labelIds.add(labelId);
+			}
+			if (mapped.starred) labelIds.add(SystemLabel.STARRED);
+			if (mapped.read) labelIds.delete(SystemLabel.UNREAD);
+			else labelIds.add(SystemLabel.UNREAD);
+
+			const now = Date.now();
+			// Keep the message's own date, clamped the way inbound mail is; it sorts the list.
+			const sentAt =
+				parsed.sentAt !== null && parsed.sentAt >= 0 && parsed.sentAt <= now + IMPORT_CLOCK_SKEW_MS ? parsed.sentAt : now;
+			const input: ImportInput = {
+				id,
+				messageId: parsed.messageId,
+				inReplyTo: parsed.inReplyTo,
+				references: parsed.references.slice(-MAX_REFERENCES),
+				from: parsed.from.address ? parsed.from : { name: "", address: "unknown@import.invalid" },
+				to: parsed.to,
+				cc: parsed.cc,
+				bcc: parsed.bcc,
+				replyTo: parsed.replyTo,
+				subject: parsed.subject,
+				sentAt,
+				receivedAt: sentAt,
+				text: (parsed.text ?? (parsed.html ? htmlToText(parsed.html) : null))?.slice(0, TEXT_LIMIT) || null,
+				html: htmlInR2 ? null : parsed.html,
+				htmlKey: htmlInR2 ? keys.html : null,
+				rawKey: keys.raw,
+				size: bytes.byteLength,
+				authResults: null,
+				attachments: attachments.map(({ content: _content, ...a }) => ({ ...a, r2Key: keys.attachment(a.id) })),
+				labelIds: [...labelIds],
+				imported: true,
+				threadBySubject: false,
+			};
+
+			const result = await this.importMessage(input);
+			if (result.status === "full") {
+				await this.env.BUCKET.delete(uploaded).catch(() => {});
+				return "full";
+			}
+			if (result.status === "duplicate") {
+				await this.env.BUCKET.delete(uploaded).catch(() => {});
+				return "skipped";
+			}
+			return "imported";
+		} catch (err) {
+			await this.env.BUCKET.delete(uploaded).catch(() => {});
+			console.warn("Imported message failed", String(err));
+			return "failed";
+		}
+	}
+
+	/** A user label by name, created on first use; reserved names are ignored. */
+	private ensureImportLabel(rawName: string): string | null {
+		const name = rawName.trim().slice(0, 100);
+		if (!name || RESERVED_LABEL_NAMES.has(name.toLowerCase())) return null;
+		const existing = this.sql.exec<{ id: string }>("SELECT id FROM labels WHERE name = ? COLLATE NOCASE", name).toArray()[0];
+		if (existing) return existing.id;
+		const id = crypto.randomUUID();
+		this.sql.exec("INSERT INTO labels (id, name, type, color, created_at) VALUES (?, ?, 'user', NULL, ?)", id, name, Date.now());
+		return id;
+	}
+
+	private writeImportProgress(
+		id: string,
+		cursor: number,
+		counters: { imported: number; skipped: number; failed: number },
+	): void {
+		this.sql.exec(
+			"UPDATE imports SET cursor = ?, imported = ?, skipped = ?, failed = ?, updated_at = ? WHERE id = ?",
+			String(cursor),
+			counters.imported,
+			counters.skipped,
+			counters.failed,
+			Date.now(),
+			id,
+		);
+	}
+
+	/** Marks a job finished and drops the uploaded file: the messages keep their own raw copies. */
+	private async finishImport(row: ImportRow, status: "done" | "failed", error: string | null = null): Promise<void> {
+		this.sql.exec(
+			"UPDATE imports SET status = ?, error = ?, updated_at = ? WHERE id = ?",
+			status,
+			error?.slice(0, 1000) ?? null,
+			Date.now(),
+			row.id,
+		);
+		await this.env.BUCKET.delete(row.r2_key).catch((err) => console.warn("Import source cleanup failed", String(err)));
 	}
 
 	private ensureThread(id: string, subject: string): string {
@@ -590,8 +1066,9 @@ export class MailboxDO extends DurableObject<Env> {
 	/**
 	 * Threads this message belongs to: the thread of a message it refers to, then the threads of
 	 * replies to it that arrived first. More than one means those should become one conversation.
+	 * `subjectFallback` allows the "Re: <same subject>" guess; imports turn it off.
 	 */
-	private findThreads(input: IngestInput): string[] {
+	private findThreads(input: IngestInput, subjectFallback = true): string[] {
 		const threads: string[] = [];
 		const ids = [...new Set([input.inReplyTo, ...input.references].filter((x): x is string => !!x))].slice(-MAX_REFERENCES);
 		if (ids.length) {
@@ -619,6 +1096,7 @@ export class MailboxDO extends DurableObject<Env> {
 		if (threads.length) return threads;
 
 		// Some clients drop References; fall back to "Re: <same subject>" seen recently.
+		if (!subjectFallback) return [];
 		const normalized = normalizeSubject(input.subject);
 		if (normalized && isReplySubject(input.subject)) {
 			const row = this.sql
@@ -2073,18 +2551,21 @@ export class MailboxDO extends DurableObject<Env> {
 			)
 			.toArray();
 		for (const { id } of due) await this.deliver(id);
+		// A bounded import slice; the status (still running) re-arms the alarm for the rest.
+		await this.processImportBatch().catch((err) => console.warn("Import batch failed", String(err)));
 		await this.flushWebhookEvents().catch((err) => console.warn("Webhook fan-out failed", String(err)));
 		await this.scheduleAlarm();
 	}
 
 	private async scheduleAlarm(): Promise<void> {
-		const { send, snooze, purge, outbox } = this.sql
-			.exec<{ send: number | null; snooze: number | null; purge: number | null; outbox: number | null }>(
+		const { send, snooze, purge, outbox, importing } = this.sql
+			.exec<{ send: number | null; snooze: number | null; purge: number | null; outbox: number | null; importing: number }>(
 				`SELECT
 					(SELECT MIN(m.send_at) FROM messages m JOIN message_labels ml ON ml.message_id = m.id AND ml.label_id = 'OUTBOX') AS send,
 					(SELECT MIN(until) FROM snoozes) AS snooze,
 					(SELECT MIN(coalesce(added_at, 0)) FROM message_labels WHERE label_id IN ('TRASH', 'SPAM')) AS purge,
-					(SELECT MIN(created_at) FROM outbox_events) AS outbox`,
+					(SELECT MIN(created_at) FROM outbox_events) AS outbox,
+					EXISTS (SELECT 1 FROM imports WHERE status IN ('queued', 'running')) AS importing`,
 			)
 			.one();
 		const times = [
@@ -2093,6 +2574,8 @@ export class MailboxDO extends DurableObject<Env> {
 			purge === null ? null : purge + RETENTION_MS,
 			// Come back to prune the webhook outbox once its oldest row is a day old.
 			outbox === null ? null : outbox + OUTBOX_RETENTION_MS + 60_000,
+			// Run the next import slice now; the job re-arms itself until it finishes.
+			importing ? Date.now() : null,
 		].filter((t): t is number => t !== null);
 		if (!times.length) {
 			await this.ctx.storage.deleteAlarm();

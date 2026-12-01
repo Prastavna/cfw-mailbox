@@ -78,3 +78,58 @@ export function mboxrdEscaper(): TransformStream<Uint8Array, Uint8Array> {
 		},
 	});
 }
+
+/** Whether `bytes[start..]` begins with "From " (the mbox separator line). */
+function hasFromPrefix(bytes: Uint8Array, start: number): boolean {
+	if (start + FROM.length > bytes.length) return false;
+	for (let i = 0; i < FROM.length; i++) if (bytes[start + i] !== FROM[i]) return false;
+	return true;
+}
+
+/**
+ * The message bytes inside one mbox record: the separator line removed and mboxrd
+ * quoting undone (one ">" removed from lines that start ">*From ").
+ */
+export function prepareMboxMessage(bytes: Uint8Array): Uint8Array {
+	let start = 0;
+	if (hasFromPrefix(bytes, 0)) {
+		const nl = bytes.indexOf(LF);
+		start = nl < 0 ? bytes.length : nl + 1;
+	}
+	if (start >= bytes.length) return new Uint8Array();
+
+	// First pass: how many bytes the unquoting removes.
+	let removes = 0;
+	let lineStart = 0;
+	while (lineStart < bytes.length) {
+		let i = lineStart;
+		while (i < bytes.length && bytes[i] === GT) i++;
+		if (i > lineStart && hasFromPrefix(bytes, i)) removes++;
+		const next = bytes.indexOf(LF, lineStart);
+		if (next < 0) break;
+		lineStart = next + 1;
+	}
+	if (!removes) return start ? bytes.slice(start) : bytes;
+
+	const out = new Uint8Array(bytes.length - start - removes);
+	let read = start;
+	let write = 0;
+	while (read < bytes.length) {
+		let gtEnd = read;
+		while (gtEnd < bytes.length && bytes[gtEnd] === GT) gtEnd++;
+		const next = bytes.indexOf(LF, read);
+		const end = next < 0 ? bytes.length : next + 1;
+		if (gtEnd > read && hasFromPrefix(bytes, gtEnd)) {
+			// Drop one ">" from the run at the start of the line.
+			out.set(bytes.subarray(read, gtEnd - 1), write);
+			write += gtEnd - 1 - read;
+			out.set(bytes.subarray(gtEnd, end), write);
+			write += end - gtEnd;
+		} else {
+			out.set(bytes.subarray(read, end), write);
+			write += end - read;
+		}
+		read = end;
+	}
+	return write === out.length ? out : out.subarray(0, write);
+}

@@ -24,6 +24,7 @@ Self-hosted, Gmail-style webmail that runs entirely on your own Cloudflare accou
 - Optional **Screener** for first contact: mail from people you have never written to waits for one click of Allow or Block, keeping the Inbox for senders you know
 - Address book with vCard import and export, and recipient suggestions from your contacts and mail history
 - Trash and Spam empty themselves after 30 days; download any mailbox as mbox
+- **Import** old mail from an mbox (Google Takeout), a single `.eml` or a zip of `.eml` files, with upload progress, pause/resume and duplicate-safe re-runs
 - Installable app with new-mail notifications, offline reading and swipe actions on phones
 - Admin page at `/admin` for domains, mailboxes and members
 - Six optional extensions, each turned on per user from the 9-dot menu (see below)

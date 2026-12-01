@@ -68,6 +68,16 @@ Deliveries are retried after 1 minute, 5 minutes, 30 minutes, 2 hours and 6 hour
 
 For a live feed rather than callbacks, `GET /api/events` is a Server-Sent Events stream of the same events (a script or agent can use an API token with `mail:read`). It replays the last 24 hours and resumes from `Last-Event-ID`; see [API](api.md#webhooks).
 
+## Importing old mail
+
+**Advanced → Import** copies mail from another provider into this mailbox. Choose a Google Takeout or Thunderbird **.mbox**, a single **.eml**, or a **.zip** of .eml files. The file uploads in 8 MB parts with a progress bar, then the mailbox reads it in the background: you can close the page, and the job keeps going. Up to 2 GB per file; a ZIP is capped at 100 MB because it is read whole.
+
+Every message is kept with its original date, sender, recipients, labels, read/starred state and attachments. `X-Gmail-Labels` from Takeout (and this app's own `X-Mailbox-Labels` from an mbox export) sets Inbox, Sent, Drafts, Spam, Trash, Starred, Important, Gmail's categories and your label names; labels that don't exist here are created. Imported conversations thread by Message-ID, so they join each other but never by a matching subject.
+
+Duplicates are safe: a message already in the mailbox (by Message-ID, whether imported or delivered normally) is left alone, so importing the same file twice adds nothing. Messages over 25 MB are skipped, as is anything in a ZIP that isn't an .eml file, uses an unsafe path or is encrypted. Filters, the Screener, vacation replies, notifications and webhooks never run for imported mail, and imported conversations don't appear as new mail.
+
+The **Imports** list shows each job's counts and errors, with **Pause**, **Resume** and **Cancel**. Pausing stops after the current message; cancelling also removes the uploaded file. A full mailbox stops the job with an error until you free space and import again.
+
 ## Organising
 
 - **Snooze** hides a conversation from the Inbox until a time you pick (presets or any date and time) and shows it under **Snoozed**. When the time comes, the mailbox's Durable Object alarm puts it back at the top of the Inbox, unread. A new message in the conversation, or moving it to the Inbox, Trash or Spam, ends the snooze early.

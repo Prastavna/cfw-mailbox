@@ -21,9 +21,13 @@ import {
 	type Me,
 	type ModifyResult,
 	type MessageDelivery,
+	type ImportJob,
+	type CreateImportResponse,
+	type ImportPartResponse,
 	type ScreenerActionResult,
 	type ScreenerSender,
 	ALL_SCOPES,
+	IMPORT_LIMITS,
 	SEND_LIMITS,
 	type Scope,
 	type SendResult,
@@ -46,7 +50,7 @@ import { webhookRoutes } from "./webhooks";
 import { parseVCards, toVCards } from "../../shared/vcard";
 import { pushRoutes } from "./push";
 import { MAX_QUERY_LENGTH } from "../../shared/search";
-import { messageKeys } from "../mailbox/keys";
+import { isSafeImportFilename, messageKeys } from "../mailbox/keys";
 import { getMailbox, SOCKET_MAILBOX_HEADER, SOCKET_USER_HEADER } from "../mailbox/MailboxDO";
 import { sendDraftAs } from "../mailbox/agent-send";
 import { getRegistry, type Result } from "../registry/RegistryDO";
@@ -234,6 +238,19 @@ const OtherContactsQuery = z.object({
 	q: z.string().max(200).default(""),
 	limit: z.coerce.number().int().min(1).max(1000).default(200),
 });
+const CreateImportBody = z.object({
+	kind: z.enum(["mbox", "eml", "zip"]),
+	filename: z.string().refine(isSafeImportFilename, "Enter a file name without a path"),
+	/** Whole file; the part uploads carry it in pieces. */
+	size: z.number().int().positive(),
+});
+const CompleteImportBody = z.object({
+	parts: z
+		.array(z.object({ partNumber: z.number().int().min(1).max(IMPORT_LIMITS.maxParts), etag: z.string().min(1).max(200) }))
+		.min(1)
+		.max(IMPORT_LIMITS.maxParts)
+		.refine((parts) => new Set(parts.map((p) => p.partNumber)).size === parts.length, "Part numbers must be unique"),
+});
 
 /** Uploads are read into memory; Email Service caps the whole message at 25 MiB anyway. */
 const MAX_UPLOAD_BYTES = SEND_LIMITS.messageBytes;
@@ -352,6 +369,7 @@ export function requiredScopes(method: string, path: string): Requirement {
 			if (/\/(approve|reject)$/.test(suffix)) return "deny";
 			return DRAFT;
 		}
+		if (suffix === "/imports" || suffix.startsWith("/imports/")) return ORGANISE;
 		// The AI assistant only reads mail, even though its requests are POSTs.
 		if (suffix === "/ai" || suffix.startsWith("/ai/")) return READ;
 		if (
@@ -775,6 +793,75 @@ mailbox.delete("/filters/:filterId", async (c) => {
 
 mailbox.get("/settings", async (c) => c.json<MailboxSettings>(await mailboxStub(c).getSettings()));
 mailbox.get("/usage", async (c) => c.json<MailboxUsage>(await mailboxStub(c).usage()));
+
+// ---- Importing old mail -------------------------------------------------------
+
+/** Import jobs for this mailbox, newest first, with their progress. */
+mailbox.get("/imports", async (c) => c.json<ImportJob[]>(await mailboxStub(c).listImports()));
+
+mailbox.get("/imports/:importId", async (c) => {
+	const job = await mailboxStub(c).getImport(c.req.param("importId"));
+	if (!job) throw new HttpError(404, "Import not found");
+	return c.json<ImportJob>(job);
+});
+
+// Start an upload: a job row plus an R2 multipart upload. The file arrives in parts, never whole.
+mailbox.post("/imports", async (c) => {
+	await heavy(c);
+	const body = await parseBody(c.req.raw, CreateImportBody);
+	if (body.size > IMPORT_LIMITS.maxBytes) throw new HttpError(413, "Import files can be at most 2 GB");
+	if (body.kind === "zip" && body.size > IMPORT_LIMITS.zipBytes) {
+		throw new HttpError(413, "ZIP files can be at most 100 MB. Import the .eml files one by one instead.");
+	}
+	const { job, uploadId } = await mailboxStub(c).createImport(body);
+	return c.json<CreateImportResponse>({ importId: job.id, uploadId, partSize: IMPORT_LIMITS.partSize }, 201);
+});
+
+// One part of the file, as raw bytes. R2 accepts at most 10 MB and 10,000 parts.
+mailbox.put("/imports/:importId/parts/:partNumber", async (c) => {
+	const partNumber = Number(c.req.param("partNumber"));
+	if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > IMPORT_LIMITS.maxParts) {
+		throw new HttpError(400, `Part numbers are 1 to ${IMPORT_LIMITS.maxParts}`);
+	}
+	const declared = Number(c.req.header("content-length") ?? NaN);
+	if (declared > IMPORT_LIMITS.maxPartBytes) throw new HttpError(413, "Each part can be at most 10 MB");
+	const upload = await mailboxStub(c).getImportUpload(c.req.param("importId"));
+	if (!upload) throw new HttpError(404, "Import not found");
+	if (upload.job.status !== "uploading" || !upload.uploadId) throw new HttpError(409, "This upload is already finished");
+	const bytes = new Uint8Array(await c.req.arrayBuffer());
+	if (bytes.byteLength > IMPORT_LIMITS.maxPartBytes) throw new HttpError(413, "Each part can be at most 10 MB");
+	try {
+		const part = await c.env.BUCKET.resumeMultipartUpload(upload.r2Key, upload.uploadId).uploadPart(partNumber, bytes);
+		return c.json<ImportPartResponse>({ etag: part.etag });
+	} catch (err) {
+		console.warn("Import part upload failed", String(err));
+		throw new HttpError(400, "Couldn't upload that part. Start the import again.");
+	}
+});
+
+mailbox.post("/imports/:importId/complete", async (c) => {
+	const body = await parseBody(c.req.raw, CompleteImportBody);
+	const stub = mailboxStub(c);
+	const upload = await stub.getImportUpload(c.req.param("importId"));
+	if (!upload) throw new HttpError(404, "Import not found");
+	if (upload.job.status !== "uploading" || !upload.uploadId) throw new HttpError(409, "This upload is already finished");
+	try {
+		const parts = [...body.parts].sort((a, b) => a.partNumber - b.partNumber);
+		await c.env.BUCKET.resumeMultipartUpload(upload.r2Key, upload.uploadId).complete(parts);
+	} catch (err) {
+		console.warn("Import completion failed", String(err));
+		await c.env.BUCKET.delete(upload.r2Key).catch(() => {});
+		await stub.cancelImport(upload.job.id);
+		throw new HttpError(400, "Couldn't finish the upload. Start the import again.");
+	}
+	return c.json<ImportJob>(unwrap(await stub.completeImport(upload.job.id)));
+});
+
+mailbox.post("/imports/:importId/pause", async (c) => c.json<ImportJob>(unwrap(await mailboxStub(c).pauseImport(c.req.param("importId")))));
+
+mailbox.post("/imports/:importId/resume", async (c) => c.json<ImportJob>(unwrap(await mailboxStub(c).resumeImport(c.req.param("importId")))));
+
+mailbox.post("/imports/:importId/cancel", async (c) => c.json<ImportJob>(unwrap(await mailboxStub(c).cancelImport(c.req.param("importId")))));
 
 // Everything in the mailbox as one mbox file (Thunderbird, Apple Mail, Gmail import tools…).
 mailbox.get("/export.mbox", async (c) => {

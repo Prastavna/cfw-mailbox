@@ -184,5 +184,7 @@ function unparseable(message: InboundMessage): ParsedMessage {
 		autoSubmitted: null,
 		automated: true,
 		deliveryReport: false,
+		labelHeader: null,
+		statusFlags: null,
 	};
 }

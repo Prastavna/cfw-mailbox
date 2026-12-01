@@ -618,3 +618,68 @@ export const ADDRESS_BOOK_LIMITS = {
 	company: 200,
 	notes: 2000,
 } as const;
+
+// ---- Importing mail -------------------------------------------------------------
+
+/** The file formats a mailbox can import. */
+export type ImportKind = "mbox" | "eml" | "zip";
+
+export type ImportStatus = "uploading" | "queued" | "running" | "paused" | "done" | "failed" | "cancelled";
+
+/** Limits for one import, shared by the Worker and the uploader in the browser. */
+export const IMPORT_LIMITS = {
+	/** The whole file; larger uploads are refused. */
+	maxBytes: 2 * 1024 ** 3,
+	/** One multipart PUT. */
+	maxPartBytes: 10 * 1024 * 1024,
+	/** How much of the file each PUT carries. */
+	partSize: 8 * 1024 * 1024,
+	maxParts: 10_000,
+	/** A ZIP is read whole, so it must fit comfortably in a Worker's memory. */
+	zipBytes: 100 * 1024 * 1024,
+	/** Messages bigger than this are skipped, like inbound mail. */
+	messageBytes: 25 * 1024 * 1024,
+} as const;
+
+export interface CreateImportRequest {
+	kind: ImportKind;
+	filename: string;
+	size: number;
+}
+
+/** POST /api/mailboxes/:id/imports */
+export interface CreateImportResponse {
+	importId: string;
+	uploadId: string;
+	partSize: number;
+}
+
+/** PUT /api/mailboxes/:id/imports/:importId/parts/:partNumber */
+export interface ImportPartResponse {
+	etag: string;
+}
+
+/** POST /api/mailboxes/:id/imports/:importId/complete */
+export interface CompleteImportRequest {
+	parts: { partNumber: number; etag: string }[];
+}
+
+/** One import job and its progress. */
+export interface ImportJob {
+	id: string;
+	kind: ImportKind;
+	filename: string;
+	/** The uploaded file's size in bytes. */
+	size: number;
+	status: ImportStatus;
+	/** Where the reader continues: a byte offset for mbox/eml, an entry index for zip. */
+	cursor: string | null;
+	imported: number;
+	/** Entries and messages deliberately left out (duplicates, non-.eml files, oversize messages). */
+	skipped: number;
+	/** Messages that couldn't be parsed. */
+	failed: number;
+	error: string | null;
+	createdAt: number;
+	updatedAt: number;
+}
