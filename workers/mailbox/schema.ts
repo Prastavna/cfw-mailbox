@@ -49,6 +49,19 @@ const ftsFilenames = (messageId: string) =>
 	`UPDATE messages_fts SET filenames = (SELECT coalesce(group_concat(filename, ' '), '') FROM attachments WHERE message_id = ${messageId})
 	 WHERE rowid = (SELECT rowid FROM messages WHERE id = ${messageId});`;
 
+/**
+ * Rewrites one message's filename entry in the search index. Call it once after a
+ * message's attachment rows change; a per-row trigger would re-aggregate every
+ * filename of the message once per attachment, which is quadratic in part count.
+ */
+export function reindexFilenames(sql: SqlStorage, messageId: string): void {
+	sql.exec(
+		`UPDATE messages_fts SET filenames = (SELECT coalesce(group_concat(filename, ' '), '') FROM attachments WHERE message_id = ?1)
+		 WHERE rowid = (SELECT rowid FROM messages WHERE id = ?1)`,
+		messageId,
+	);
+}
+
 export const MAILBOX_MIGRATIONS: readonly Migration[] = [
 	{
 		version: 1,
@@ -356,6 +369,20 @@ export const MAILBOX_MIGRATIONS: readonly Migration[] = [
 			CREATE TRIGGER message_opens_cleanup AFTER DELETE ON messages BEGIN
 				DELETE FROM message_opens WHERE message_id = old.id;
 			END;
+		`,
+	},
+	{
+		version: 11,
+		name: "attachment index once per message",
+		/*
+		 * The per-row triggers re-aggregated every filename of the message and rewrote
+		 * its whole search row once per attachment, so filing an n-part message cost
+		 * O(n^2) inside the Durable Object's single synchronous transaction. Every
+		 * attachment write site now calls reindexFilenames() once instead.
+		 */
+		sql: `
+			DROP TRIGGER IF EXISTS attachments_fts_insert;
+			DROP TRIGGER IF EXISTS attachments_fts_delete;
 		`,
 	},
 ];

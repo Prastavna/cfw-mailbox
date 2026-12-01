@@ -3,6 +3,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import type { Label, Mailbox, MailboxEvent, ThreadDetail, ThreadPage } from "../shared/api";
 import { handleInbound, INLINE_HTML_LIMIT, MAX_INBOUND_BYTES } from "../workers/email/inbound";
+import { MAX_INBOUND_ATTACHMENTS } from "../workers/email/parse";
 import { getMailbox, MAX_REFERENCES } from "../workers/mailbox/MailboxDO";
 import { eml, inbound, makeMailbox, PNG } from "./helpers";
 
@@ -203,6 +204,22 @@ describe("bodies and attachments", () => {
 		await html.body?.cancel();
 
 		expect((await call(`${base}/${crypto.randomUUID()}`)).status).toBe(404);
+	});
+
+	it("bounds the parts one message can fan out", async () => {
+		const mb = await makeMailbox();
+		const attachments = Array.from({ length: 120 }, (_, i) => ({
+			filename: `part-${i}.txt`,
+			mimeType: "text/plain",
+			content: new TextEncoder().encode(`p${i}`),
+		}));
+		await deliver(mb, { subject: "Many parts", messageId: "parts@x.test", text: "body", attachments });
+
+		const [t] = (await threads(mb)).threads;
+		const detail = await thread(mb, t!.id);
+		expect(detail.messages[0]!.attachments).toHaveLength(MAX_INBOUND_ATTACHMENTS);
+		// The raw message plus one R2 object per stored attachment, nothing more.
+		expect(await objectCount(mb)).toBe(MAX_INBOUND_ATTACHMENTS + 1);
 	});
 
 	it("keeps large HTML bodies in R2", async () => {

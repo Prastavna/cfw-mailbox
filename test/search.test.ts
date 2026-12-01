@@ -92,6 +92,25 @@ describe("search", () => {
 		expect(await search("filename:pdf")).toEqual(["Budget review"]);
 	});
 
+	it("keeps attachment filenames searchable through draft edits", async () => {
+		const { api, search } = await setup();
+		const draft = await (await send(`${api}/drafts`, { subject: "Draft files", html: "<p>x</p>" })).json<DraftDetail>();
+		const upload = async (filename: string) => {
+			const res = await call(`${api}/drafts/${draft.id}/attachments?filename=${encodeURIComponent(filename)}`, {
+				method: "POST",
+				headers: { "content-type": "text/plain" },
+				body: "data",
+			});
+			expect(res.status).toBe(201);
+			return res.json<{ id: string }>();
+		};
+
+		const attachment = await upload("quarterly-notes.txt");
+		expect(await search("filename:quarterly")).toEqual(["Draft files"]);
+		expect((await call(`${api}/drafts/${draft.id}/attachments/${attachment.id}`, { method: "DELETE" })).status).toBe(204);
+		expect(await search("filename:quarterly")).toEqual([]);
+	});
+
 	it("combines terms with AND, OR and negation", async () => {
 		const { search } = await setup();
 		expect(await search("lunch OR digest")).toEqual(["Lunch plans", "Weekly digest"]);

@@ -37,6 +37,15 @@ export interface ParsedMessage {
 
 const NO_REPLY_SENDER = /^(mailer-daemon|postmaster|no-?reply|do-?not-?reply|bounces?|notifications?)([+.@-]|$)/i;
 
+/**
+ * Cost bounds for one inbound message, not memory guards. The parser's own
+ * defaults (10,000 parts, 2 MiB of headers) let one unauthenticated message
+ * make the mailbox write thousands of rows inside its single synchronous
+ * transaction; these are the limits the product is willing to file.
+ */
+export const MAX_INBOUND_PARTS = 200;
+export const MAX_INBOUND_ATTACHMENTS = 100;
+
 /** RFC 3834: don't auto-reply to auto-generated, list or bulk mail, or to bounces. */
 export function isAutomated(header: (key: string) => string | null, from: string, contentType: string | null): boolean {
 	const autoSubmitted = header("auto-submitted")?.trim().toLowerCase();
@@ -49,7 +58,12 @@ export function isAutomated(header: (key: string) => string | null, from: string
 }
 
 export async function parseMessage(raw: Uint8Array): Promise<ParsedMessage> {
-	const email = await PostalMime.parse(raw, { attachmentEncoding: "arraybuffer" });
+	const email = await PostalMime.parse(raw, {
+		attachmentEncoding: "arraybuffer",
+		maxPartCount: MAX_INBOUND_PARTS,
+		maxNestingDepth: 32,
+		maxRfc822NestingDepth: 3,
+	});
 	const header = (key: string) => email.headers.find((h) => h.key === key)?.value ?? null;
 
 	const date = email.date ? Date.parse(email.date) : NaN;
@@ -68,7 +82,7 @@ export async function parseMessage(raw: Uint8Array): Promise<ParsedMessage> {
 		sentAt: Number.isNaN(date) ? null : date,
 		text: email.text?.trim() ? email.text : null,
 		html: email.html?.trim() ? email.html : null,
-		attachments: email.attachments.map(toAttachment),
+		attachments: email.attachments.slice(0, MAX_INBOUND_ATTACHMENTS).map(toAttachment),
 		authResults: parseAuthResults(header("authentication-results")),
 		autoSubmitted: header("auto-submitted"),
 		automated: isAutomated(header, from?.address ?? "", header("content-type")),

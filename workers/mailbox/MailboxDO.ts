@@ -45,7 +45,7 @@ import { getRegistry } from "../registry/RegistryDO";
 import { fail, ok, type Result } from "../lib/result";
 import { messageKeys, TEXT_LIMIT } from "./keys";
 import { parseSearch } from "../../shared/search";
-import { MAILBOX_MIGRATIONS, SystemLabel } from "./schema";
+import { MAILBOX_MIGRATIONS, reindexFilenames, SystemLabel } from "./schema";
 import { compileSearch } from "./search";
 import * as addressBook from "./address-book";
 import type { VCardContact } from "../../shared/vcard";
@@ -557,6 +557,8 @@ export class MailboxDO extends DurableObject<Env> {
 				a.r2Key,
 			);
 		}
+		// One filename re-index for the whole message, not one per attachment row.
+		if (input.attachments.length) reindexFilenames(this.sql, input.id);
 	}
 
 	/** Whether any message in a conversation carries the MUTED label. */
@@ -1366,6 +1368,7 @@ export class MailboxDO extends DurableObject<Env> {
 				draftId,
 			);
 			const { thread_id } = this.sql.exec<{ thread_id: string }>("SELECT thread_id FROM messages WHERE id = ?", draftId).one();
+			reindexFilenames(this.sql, draftId);
 			this.recomputeThread(thread_id);
 			return thread_id;
 		});
@@ -1392,6 +1395,7 @@ export class MailboxDO extends DurableObject<Env> {
 				draftId,
 			);
 			const { thread_id } = this.sql.exec<{ thread_id: string }>("SELECT thread_id FROM messages WHERE id = ?", draftId).one();
+			reindexFilenames(this.sql, draftId);
 			this.recomputeThread(thread_id);
 			return thread_id;
 		});
