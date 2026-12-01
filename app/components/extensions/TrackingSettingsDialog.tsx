@@ -47,7 +47,7 @@ function TrackingForm({ saved, onDone }: { saved: TrackingSettings; onDone: () =
 			<label className="flex items-center justify-between gap-4 rounded-lg border p-3">
 				<span className="flex flex-col gap-0.5">
 					<span className="text-sm font-medium">Turn on Open Tracking</span>
-					<span className="text-xs text-muted-foreground">Adds a “Track opens” switch to the composer.</span>
+					<span className="text-xs text-muted-foreground">Adds a “Track opens and clicks” switch to the composer.</span>
 				</span>
 				<Switch checked={enabled} onCheckedChange={setEnabled} aria-label="Turn on Open Tracking" />
 			</label>

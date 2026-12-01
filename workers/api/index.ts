@@ -20,6 +20,7 @@ import {
 	type MailboxUsage,
 	type Me,
 	type ModifyResult,
+	type MessageDelivery,
 	ALL_SCOPES,
 	SEND_LIMITS,
 	type Scope,
@@ -628,6 +629,13 @@ mailbox.get("/messages/:messageId/raw", async (c) => {
 	return new Response(object.body, {
 		headers: { "Content-Type": "text/plain; charset=utf-8", ...UNTRUSTED_CONTENT_HEADERS },
 	});
+});
+
+// The delivery ledger for one message: its status and every event, oldest first.
+mailbox.get("/messages/:messageId/delivery", async (c) => {
+	const delivery = await mailboxStub(c).getDelivery(c.req.param("messageId"));
+	if (!delivery) throw new HttpError(404, "Message not found");
+	return c.json<MessageDelivery>(delivery);
 });
 
 // ---- Organising: snooze, contacts, filters ----------------------------------

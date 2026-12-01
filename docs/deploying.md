@@ -28,7 +28,7 @@
 | API requests | 600 a minute per user |
 | Sends, uploads, exports | 30 a minute per user |
 | AI Assistant requests | 20 a minute per user |
-| Open Tracking pixel fetches | 120 a minute per IP |
+| Open Tracking pixel and link-click fetches | 120 a minute per IP |
 | JSON request body | 1 MiB (a draft's HTML is capped at 300 KB) |
 | Mailbox database | about 9 GiB of the Durable Object's 10 GB; past that, new mail is bounced with "Mailbox is full" |
 

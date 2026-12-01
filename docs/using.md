@@ -30,6 +30,14 @@ Attachments open in a preview first: images, PDFs and plain text (HTML, SVG and 
 
 The printer button in a conversation's toolbar prints the whole thread: headers, sanitised bodies and the attachment names.
 
+## Delivery status in Sent
+
+A sent conversation shows a small mark beside its date in **Sent**: a clock while it waits, one tick when it was handed to Email Service, two ticks when the receiving server accepted it, an eye once it was opened, a link when a tracked link was followed, and an amber warning if it bounced or failed. Hover (or focus) the mark for a sentence saying which. Other folders never show it.
+
+Open a sent message and the **Delivery** line under the recipients expands into the timeline: queued, sent, delivered, opened, clicked or bounced, with the time, the recipient a bounce names, the diagnostic the server gave, and any links that were followed. Received mail has no Delivery line.
+
+Bounces are read from the delivery reports servers send back. A permanent failure (`5.x.x`) shows as **Bounced**; a temporary one (`4.x.x`) shows as **Temporary bounce**. The report itself stays in the Inbox like ordinary mail.
+
 ## API tokens and agent send approvals
 
 An admin creates **API tokens** under **Advanced → API tokens** (the Advanced item is at the bottom of the sidebar). Each token has a name, acts as one person's email, and carries only the scopes you tick: read mail, send, edit drafts, organise (labels, filters, blocked senders, settings), manage webhooks, or administer. You can also limit it to a few mailboxes. The secret (`ttk_…`) is shown once, in a dialog with a **Copy** button; the list afterwards shows only the name, scopes, mailboxes, when it was created, when it was last used and whether it expires. **Revoke** stops it immediately.
@@ -59,7 +67,7 @@ People using the app are never held: their own sends go out as usual.
 Six optional features are off until you turn them on from the 9-dot menu at the top right. They belong to you, not to a mailbox, and turning one off keeps its data. Each has a short guide in [Extensions](extensions.md).
 
 - **AI Assistant** — summarise a conversation, write or rewrite in the composer, or ask your inbox a question. It can only read, and each user brings a provider key or uses Workers AI.
-- **Open Tracking** — add a hidden image to a message you choose to track and see when it was fetched. Proxies and image blocking make the count approximate.
+- **Open Tracking** — add a hidden image and link redirects to a message you choose to track, then see when it was opened or a link was followed. Proxies and image blocking make the open count approximate.
 - **Templates** — save messages you send often, then insert one in the composer with `{{name}}`, `{{first}}`, `{{email}}` and `{{company}}` filled in.
 - **Follow-ups** — set a reminder when you send; the Follow-ups page shows what's due and what has been answered.
 - **Unsubscribe** — use the sender's own unsubscribe link from the conversation header, with true one-click where they offer it.

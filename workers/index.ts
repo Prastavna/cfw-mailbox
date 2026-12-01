@@ -3,7 +3,7 @@ import { importApi } from "./api/import";
 import { handleInbound } from "./email/inbound";
 import { withSecurityHeaders } from "./lib/security-headers";
 import { handleMcp } from "./mcp";
-import { handleTracking } from "../extensions/tracking/route";
+import { handleClick, handleTracking } from "../extensions/tracking/route";
 
 export { MailboxDO } from "./mailbox/MailboxDO";
 export { RegistryDO } from "./registry/RegistryDO";
@@ -23,11 +23,13 @@ export function createWorker(fallback: Fallback) {
 					? await api.fetch(request, env, ctx)
 					: pathname.startsWith("/t/")
 						? await handleTracking(request, env, ctx)
-						: pathname === "/internal/import" || pathname.startsWith("/internal/import/")
-							? await importApi.fetch(request, env, ctx)
-							: pathname === "/mcp"
-								? await handleMcp(request, env)
-								: await fallback(request, env, ctx);
+						: pathname.startsWith("/c/")
+							? await handleClick(request, env, ctx)
+							: pathname === "/internal/import" || pathname.startsWith("/internal/import/")
+								? await importApi.fetch(request, env, ctx)
+								: pathname === "/mcp"
+									? await handleMcp(request, env)
+									: await fallback(request, env, ctx);
 			return withSecurityHeaders(request, response);
 		},
 		async email(message, env, ctx) {

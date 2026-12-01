@@ -33,6 +33,8 @@ export interface ParsedMessage {
 	autoSubmitted: string | null;
 	/** Bulk, list or machine-sent mail (or a bounce/auto-reply) that must never get an automatic reply. */
 	automated: boolean;
+	/** `multipart/report; report-type=delivery-status`: a delivery status notification (a bounce). */
+	deliveryReport: boolean;
 }
 
 const NO_REPLY_SENDER = /^(mailer-daemon|postmaster|no-?reply|do-?not-?reply|bounces?|notifications?)([+.@-]|$)/i;
@@ -86,7 +88,14 @@ export async function parseMessage(raw: Uint8Array): Promise<ParsedMessage> {
 		authResults: parseAuthResults(header("authentication-results")),
 		autoSubmitted: header("auto-submitted"),
 		automated: isAutomated(header, from?.address ?? "", header("content-type")),
+		deliveryReport: isDeliveryReport(header("content-type")),
 	};
+}
+
+/** Whether a Content-Type is an RFC 3464 delivery status report. */
+export function isDeliveryReport(contentType: string | null): boolean {
+	if (!contentType || !/multipart\/report/i.test(contentType)) return false;
+	return /report-type\s*=\s*"?delivery-status"?/i.test(contentType);
 }
 
 function flatten(list: Address[] | undefined): EmailAddress[] {

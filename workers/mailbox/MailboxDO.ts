@@ -53,6 +53,8 @@ import { compileSearch } from "./search";
 import * as addressBook from "./address-book";
 import type { VCardContact } from "../../shared/vcard";
 import { isTrackingReady, signTrackingToken, trackingPixelUrl } from "../../extensions/tracking/pixel";
+import { clickTrackingUrl, signClickToken } from "../../extensions/tracking/click";
+import { latestStatus, deliverySummary, type DeliveryEvent, type DeliveryEventType, type DeliverySource, type DeliveryStatus, type MessageDelivery } from "../../shared/delivery";
 
 /** Everything needed to store one message. Blobs are already in R2. */
 export interface IngestInput {
@@ -133,6 +135,9 @@ type ThreadRow = {
 	label_ids: string | null;
 	snoozed_until: number | null;
 	outbox_send_at: number | null;
+	delivery_status: string | null;
+	opened: number;
+	clicked: number;
 };
 
 type MessageRow = {
@@ -161,6 +166,7 @@ type MessageRow = {
 	first_opened_at: number | null;
 	last_opened_at: number | null;
 	has_raw: number;
+	delivery_status: string | null;
 };
 
 type AttachmentRow = {
@@ -174,11 +180,30 @@ type AttachmentRow = {
 	r2_key: string;
 };
 
+type DeliveryEventRow = {
+	id: string;
+	email_id: string;
+	type: DeliveryEventType;
+	source: DeliverySource;
+	recipient: string | null;
+	url: string | null;
+	error_cause: string | null;
+	error_detail: string | null;
+	metadata: string | null;
+	occurred_at: number;
+};
+
 const THREAD_COLUMNS = `t.id, t.subject, t.snippet, t.participants, t.message_count, t.has_attachments, t.last_message_at,
 	(SELECT group_concat(label_id) FROM thread_labels WHERE thread_id = t.id) AS label_ids,
 	(SELECT until FROM snoozes WHERE thread_id = t.id) AS snoozed_until,
 	(SELECT MIN(m.send_at) FROM messages m JOIN message_labels ml ON ml.message_id = m.id AND ml.label_id = 'OUTBOX'
-	  WHERE m.thread_id = t.id) AS outbox_send_at`;
+	  WHERE m.thread_id = t.id) AS outbox_send_at,
+	(SELECT m.delivery_status FROM messages m JOIN message_labels ml ON ml.message_id = m.id AND ml.label_id = 'SENT'
+	  WHERE m.thread_id = t.id ORDER BY m.sent_at DESC LIMIT 1) AS delivery_status,
+	EXISTS (SELECT 1 FROM delivery_events de JOIN messages m ON m.id = de.email_id
+	  WHERE m.thread_id = t.id AND de.type = 'opened') AS opened,
+	EXISTS (SELECT 1 FROM delivery_events de JOIN messages m ON m.id = de.email_id
+	  WHERE m.thread_id = t.id AND de.type = 'clicked') AS clicked`;
 
 function toThreadSummary(row: ThreadRow): ThreadSummary {
 	const labelIds = row.label_ids ? row.label_ids.split(",").sort() : [];
@@ -194,6 +219,9 @@ function toThreadSummary(row: ThreadRow): ThreadSummary {
 		unread: labelIds.includes(SystemLabel.UNREAD),
 		snoozedUntil: row.snoozed_until,
 		scheduledFor: row.outbox_send_at !== null && row.outbox_send_at > Date.now() + SCHEDULE_MARGIN_MS ? row.outbox_send_at : null,
+		deliveryStatus: (row.delivery_status as DeliveryStatus | null) ?? null,
+		opened: !!row.opened,
+		clicked: !!row.clicked,
 	};
 }
 
@@ -792,7 +820,7 @@ export class MailboxDO extends DurableObject<Env> {
 					m.subject, m.snippet, m.text_body, m.html_body, m.html_key, m.auth_results, m.spam_signals, m.sent_at, m.received_at,
 					m.track_opens, m.tracking_origin,
 					o.open_count, o.first_opened_at, o.last_opened_at,
-					m.raw_key IS NOT NULL AS has_raw,
+					m.raw_key IS NOT NULL AS has_raw, m.delivery_status,
 					(SELECT group_concat(label_id) FROM message_labels WHERE message_id = m.id) AS label_ids
 				 FROM messages m
 				 LEFT JOIN message_opens o ON o.message_id = m.id
@@ -807,6 +835,7 @@ export class MailboxDO extends DurableObject<Env> {
 				threadId,
 			)
 			.toArray();
+		const engagement = this.deliveryEngagement(threadId);
 
 		const messages = await Promise.all(
 			rows.map(async (m): Promise<MessageDetail> => {
@@ -845,6 +874,13 @@ export class MailboxDO extends DurableObject<Env> {
 						m.tracking_origin && labelIds.includes(SystemLabel.SENT)
 							? { opens: m.open_count ?? 0, firstOpenedAt: m.first_opened_at, lastOpenedAt: m.last_opened_at }
 							: null,
+					delivery: labelIds.includes(SystemLabel.SENT)
+						? {
+								status: (m.delivery_status as DeliveryStatus | null) ?? null,
+								opened: engagement.get(m.id)?.opened ?? false,
+								clicked: engagement.get(m.id)?.clicked ?? false,
+							}
+						: null,
 					hasRaw: !!m.has_raw,
 				};
 			}),
@@ -1665,6 +1701,7 @@ export class MailboxDO extends DurableObject<Env> {
 				id,
 			);
 			this.settlePendingApprovals(id, "sent", options.queuedBy ?? null);
+			this.recordDeliveryEvent({ messageId: id, type: "queued", source: "send", metadata: { sendAt } });
 			this.refreshThreadLabels(row.thread_id);
 		});
 		this.broadcast({ type: "threads.changed", threadIds: [row.thread_id] });
@@ -1806,9 +1843,17 @@ export class MailboxDO extends DurableObject<Env> {
 		this.sql.exec("UPDATE messages SET send_at = ?, send_attempts = ? WHERE id = ?", Date.now() + SEND_LEASE_MS, attempt, id);
 		try {
 			let trackingUrl: string | null = null;
+			let linkWrapper: OutgoingMessage["linkWrapper"];
 			if (row.tracking_origin && mailboxId && isTrackingReady(this.env)) {
-				const token = await signTrackingToken(this.env.TRACKING_SECRET, mailboxId, id);
-				trackingUrl = trackingPixelUrl(row.tracking_origin, mailboxId, id, token);
+				const origin = row.tracking_origin;
+				const secret = this.env.TRACKING_SECRET;
+				const token = await signTrackingToken(secret, mailboxId, id);
+				trackingUrl = trackingPixelUrl(origin, mailboxId, id, token);
+				// Written into the HTML part only, after the pixel; the stored copy stays clean.
+				linkWrapper = async (url: string) => {
+					const signature = await signClickToken(secret, mailboxId, id, url);
+					return clickTrackingUrl(origin, mailboxId, id, signature, url);
+				};
 			}
 			const outgoing: OutgoingMessage = {
 				from: { name: row.from_name ?? "", address: row.from_address },
@@ -1819,6 +1864,7 @@ export class MailboxDO extends DurableObject<Env> {
 				html: row.html_body ?? "",
 				text: row.text_body ?? "",
 				trackingUrl,
+				linkWrapper,
 				inReplyTo: row.in_reply_to,
 				references: JSON.parse(row.references ?? "[]"),
 				attachments: this.sql
@@ -1829,18 +1875,26 @@ export class MailboxDO extends DurableObject<Env> {
 			const { messageId } = await transport.send(this.env, await buildEmail(this.env, outgoing));
 
 			const now = Date.now();
+			const providerMessageId = normalizeMessageId(messageId);
 			this.ctx.storage.transactionSync(() => {
 				this.sql.exec("DELETE FROM message_labels WHERE message_id = ? AND label_id = 'OUTBOX'", id);
 				this.sql.exec("INSERT OR IGNORE INTO message_labels (message_id, label_id) VALUES (?, 'SENT')", id);
 				this.sql.exec(
 					`UPDATE messages SET message_id = ?, sent_at = ?, received_at = ?, send_at = NULL, send_error = NULL, tracking_origin = ?, queued_by = NULL
 					 WHERE id = ?`,
-					normalizeMessageId(messageId),
+					providerMessageId,
 					now,
 					now,
 					trackingUrl ? row.tracking_origin : null,
 					id,
 				);
+				this.recordDeliveryEvent({
+					messageId: id,
+					type: "sent",
+					source: "send",
+					metadata: providerMessageId ? { messageId: providerMessageId } : null,
+					occurredAt: now,
+				});
 				this.recordContacts([...outgoing.to, ...outgoing.cc, ...outgoing.bcc], "sent", now);
 				this.recomputeThread(row.thread_id);
 			});
@@ -1853,12 +1907,29 @@ export class MailboxDO extends DurableObject<Env> {
 			this.ctx.storage.transactionSync(() => {
 				if (retryIn !== undefined) {
 					this.sql.exec("UPDATE messages SET send_at = ?, send_error = ? WHERE id = ?", Date.now() + retryIn, error.message, id);
+					// A temporary failure is not an outcome yet: the alarm retries it.
+					this.recordDeliveryEvent({
+						messageId: id,
+						type: "soft_bounced",
+						source: "send",
+						errorCause: error.code,
+						errorDetail: error.message,
+						metadata: { attempt },
+					});
 					return;
 				}
 				// Give up: back to Drafts so the sender can fix it and try again.
 				this.sql.exec("DELETE FROM message_labels WHERE message_id = ? AND label_id = 'OUTBOX'", id);
 				this.sql.exec("INSERT OR IGNORE INTO message_labels (message_id, label_id) VALUES (?, 'DRAFT')", id);
 				this.sql.exec("UPDATE messages SET send_at = NULL, send_error = ?, tracking_origin = NULL, queued_by = NULL WHERE id = ?", error.message, id);
+				this.recordDeliveryEvent({
+					messageId: id,
+					type: "failed",
+					source: "send",
+					errorCause: error.code,
+					errorDetail: error.message,
+					metadata: { attempt },
+				});
 				this.refreshThreadLabels(row.thread_id);
 			});
 			this.broadcast({ type: "threads.changed", threadIds: [row.thread_id] });
@@ -1868,6 +1939,170 @@ export class MailboxDO extends DurableObject<Env> {
 		} finally {
 			this.inFlight.delete(id);
 		}
+	}
+
+	// ---- Delivery ledger -------------------------------------------------------
+
+	/**
+	 * Appends one ledger row and keeps `messages.delivery_status` in step.
+	 *
+	 * Every writer goes through here. A `dedupeKey` makes a redelivered provider
+	 * event a no-op (the partial unique index enforces it too). Engagement events
+	 * are recorded but never change the status. Call inside a transaction.
+	 */
+	private recordDeliveryEvent(input: {
+		messageId: string;
+		type: DeliveryEventType;
+		source: DeliverySource;
+		recipient?: string | null;
+		url?: string | null;
+		errorCause?: string | null;
+		errorDetail?: string | null;
+		metadata?: Record<string, unknown> | null;
+		occurredAt?: number;
+		dedupeKey?: string | null;
+	}): void {
+		const inserted = this.sql.exec(
+			`INSERT OR IGNORE INTO delivery_events
+				(id, email_id, type, source, recipient, url, error_cause, error_detail, metadata, occurred_at, dedupe_key)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			crypto.randomUUID(),
+			input.messageId,
+			input.type,
+			input.source,
+			input.recipient ?? null,
+			input.url ?? null,
+			input.errorCause ?? null,
+			input.errorDetail ?? null,
+			input.metadata ? JSON.stringify(input.metadata) : null,
+			input.occurredAt ?? Date.now(),
+			input.dedupeKey ?? null,
+		).rowsWritten;
+		if (!inserted) return;
+		if (input.type === "opened" || input.type === "clicked" || input.type === "attachment_downloaded") return;
+		// A new send attempt starts at its newest `queued` event; earlier outcomes are
+		// history and must not keep a retried message looking failed.
+		const events = this.sql
+			.exec<Pick<DeliveryEvent, "type" | "occurredAt"> & { occurred_at: number }>(
+				`SELECT type, occurred_at FROM delivery_events
+				 WHERE email_id = ?1
+				   AND rowid >= coalesce((SELECT MAX(rowid) FROM delivery_events WHERE email_id = ?1 AND type = 'queued'), 0)
+				 ORDER BY occurred_at, rowid`,
+				input.messageId,
+			)
+			.toArray()
+			.map((row) => ({ type: row.type, occurredAt: row.occurred_at }));
+		const status = latestStatus(events);
+		this.sql.exec("UPDATE messages SET delivery_status = ? WHERE id = ?", status, input.messageId);
+	}
+
+	private deliveryEvents(messageId: string): DeliveryEvent[] {
+		return this.sql
+			.exec<DeliveryEventRow>("SELECT * FROM delivery_events WHERE email_id = ? ORDER BY occurred_at, rowid", messageId)
+			.toArray()
+			.map((row) => ({
+				id: row.id,
+				messageId: row.email_id,
+				type: row.type,
+				source: row.source,
+				recipient: row.recipient,
+				url: row.url,
+				errorCause: row.error_cause,
+				errorDetail: row.error_detail,
+				metadata: row.metadata ? (JSON.parse(row.metadata) as Record<string, unknown>) : null,
+				occurredAt: row.occurred_at,
+			}));
+	}
+
+	/** Open/click flags for every message in a conversation, in one query. */
+	private deliveryEngagement(threadId: string): Map<string, { opened: boolean; clicked: boolean }> {
+		const rows = this.sql
+			.exec<{ email_id: string; type: "opened" | "clicked" }>(
+				`SELECT DISTINCT email_id, type FROM delivery_events
+				 WHERE type IN ('opened', 'clicked') AND email_id IN (SELECT id FROM messages WHERE thread_id = ?)`,
+				threadId,
+			)
+			.toArray();
+		const map = new Map<string, { opened: boolean; clicked: boolean }>();
+		for (const row of rows) {
+			const entry = map.get(row.email_id) ?? { opened: false, clicked: false };
+			entry[row.type] = true;
+			map.set(row.email_id, entry);
+		}
+		return map;
+	}
+
+	/** The delivery timeline for one message; null when the message isn't here. */
+	async getDelivery(messageId: string): Promise<MessageDelivery | null> {
+		const row = this.sql
+			.exec<{ delivery_status: string | null }>("SELECT delivery_status FROM messages WHERE id = ?", messageId)
+			.toArray()[0];
+		if (!row) return null;
+		const events = this.deliveryEvents(messageId);
+		const summary = deliverySummary(events);
+		return { status: (row.delivery_status as DeliveryStatus | null) ?? summary.status, opened: summary.opened, clicked: summary.clicked, events };
+	}
+
+	/**
+	 * Records a click on a tracked link. The public route has already verified the
+	 * token; this only ignores messages that aren't here or were never sent.
+	 */
+	async recordClick(messageId: string, url: string): Promise<void> {
+		const row = this.sql
+			.exec<{ thread_id: string }>(
+				`SELECT thread_id FROM messages m
+				 WHERE m.id = ? AND EXISTS (SELECT 1 FROM message_labels WHERE message_id = m.id AND label_id = 'SENT')`,
+				messageId,
+			)
+			.toArray()[0];
+		if (!row) return;
+		this.ctx.storage.transactionSync(() =>
+			this.recordDeliveryEvent({ messageId, type: "clicked", source: "redirect", url }),
+		);
+		this.broadcast({ type: "threads.changed", threadIds: [row.thread_id] });
+	}
+
+	/**
+	 * Files a delivery status report (a bounce): 5.x.x is permanent, 4.x.x is a
+	 * delay. Best-effort: an unknown original Message-ID records nothing. The DSN
+	 * itself is stored as ordinary mail by the caller.
+	 */
+	async recordDeliveryReport(input: {
+		originalMessageId: string;
+		reportMessageId: string | null;
+		reports: { recipient: string | null; status: string; diagnostic: string | null; action: string | null }[];
+	}): Promise<number> {
+		const original = input.originalMessageId.replace(/^<|>$/g, "").trim();
+		if (!original) return 0;
+		const row = this.sql
+			.exec<{ id: string; thread_id: string }>("SELECT id, thread_id FROM messages WHERE message_id = ? LIMIT 1", original)
+			.toArray()[0];
+		if (!row) return 0;
+
+		const recorded = this.ctx.storage.transactionSync(() => {
+			let count = 0;
+			for (const report of input.reports) {
+				const family = /^([45])\./.exec(report.status)?.[1];
+				if (!family) continue;
+				this.recordDeliveryEvent({
+					messageId: row.id,
+					type: family === "5" ? "bounced" : "soft_bounced",
+					source: "dsn",
+					recipient: report.recipient,
+					errorCause: report.status,
+					errorDetail: report.diagnostic,
+					metadata: report.action ? { action: report.action } : null,
+					// A redelivered report names the same message and result; file it once.
+					dedupeKey: input.reportMessageId
+						? `dsn:${input.reportMessageId}:${original}:${report.recipient ?? ""}:${report.status}`
+						: null,
+				});
+				count++;
+			}
+			return count;
+		});
+		if (recorded) this.broadcast({ type: "threads.changed", threadIds: [row.thread_id] });
+		return recorded;
 	}
 
 	// ---- Open tracking ---------------------------------------------------------
@@ -1894,16 +2129,21 @@ export class MailboxDO extends DurableObject<Env> {
 			.toArray()[0];
 		if (existing && existing.last_opened_at > now - OPEN_DEBOUNCE_MS) return;
 
-		this.sql.exec(
-			`INSERT INTO message_opens (message_id, first_opened_at, last_opened_at, open_count)
-			 VALUES (?, ?, ?, 1)
-			 ON CONFLICT(message_id) DO UPDATE SET
-			 	last_opened_at = excluded.last_opened_at,
-			 	open_count = message_opens.open_count + 1`,
-			messageId,
-			now,
-			now,
-		);
+		this.ctx.storage.transactionSync(() => {
+			this.sql.exec(
+				`INSERT INTO message_opens (message_id, first_opened_at, last_opened_at, open_count)
+				 VALUES (?, ?, ?, 1)
+				 ON CONFLICT(message_id) DO UPDATE SET
+					last_opened_at = excluded.last_opened_at,
+					open_count = message_opens.open_count + 1`,
+				messageId,
+				now,
+				now,
+			);
+			// The counter stays for backwards compatibility; the ledger is the timeline.
+			// An open never changes delivery_status (engagement is not a lifecycle event).
+			this.recordDeliveryEvent({ messageId, type: "opened", source: "pixel", occurredAt: now });
+		});
 		this.broadcast({ type: "threads.changed", threadIds: [row.thread_id] });
 	}
 

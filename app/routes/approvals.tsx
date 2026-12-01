@@ -94,6 +94,7 @@ export default function ApprovalsRoute() {
 					authResults: null,
 					spamSignals: null,
 					openTracking: null,
+					delivery: null,
 					hasRaw: false,
 				}
 			: null;

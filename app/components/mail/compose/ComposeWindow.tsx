@@ -386,7 +386,7 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 			close(win.key);
 			announceSent(result);
 			if (latest.current.trackOpens && result.tracking === "off") {
-				toast("Sent without open tracking. Turn on Open Tracking in Extensions to use it.");
+				toast("Sent without tracking. Turn on Open Tracking in Extensions to track opens and clicks.");
 			}
 		} catch (err) {
 			toast.error((err as Error).message);
@@ -650,7 +650,7 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 				</ToolbarButton>
 				{trackingReady && (
 					<ToolbarButton
-						label={trackOpens ? "Tracking opens" : "Track opens"}
+						label={trackOpens ? "Tracking opens and clicks" : "Track opens and clicks"}
 						pressed={trackOpens}
 						disabled={!trackingDefaultKnown}
 						onClick={toggleTracking}

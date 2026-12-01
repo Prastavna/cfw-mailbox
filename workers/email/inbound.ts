@@ -5,6 +5,7 @@ import { SystemLabel } from "../mailbox/schema";
 import { notifyNewMail } from "../push/notify";
 import { getRegistry } from "../registry/RegistryDO";
 import { htmlToText, parseMessage, type ParsedMessage } from "./parse";
+import { parseDeliveryReport } from "./dsn";
 import { notifyReplyWebhook } from "./reply-webhook";
 import { splitSubaddress } from "./subaddress";
 
@@ -45,6 +46,21 @@ export async function handleInbound(message: InboundMessage, env: Env, ctx?: Pic
 	});
 
 	const mailbox = getMailbox(env, mailboxEntry.id);
+	// A bounce report is still stored like any other message; it also updates the
+	// ledger for the message it names. Best-effort: never bounce or drop the report.
+	const report = parsed.deliveryReport ? parseDeliveryReport(parsed) : null;
+	const recordReport = async () => {
+		if (!report?.originalMessageId) return;
+		try {
+			await mailbox.recordDeliveryReport({
+				originalMessageId: report.originalMessageId,
+				reportMessageId: parsed.messageId,
+				reports: report.recipients,
+			});
+		} catch (err) {
+			console.warn("Delivery report failed", String(err));
+		}
+	};
 	// A tagged reply also goes to the webhook. It may be a redelivery, so the receiver
 	// should deduplicate by Message-ID.
 	const handOff = async (fallbackId: string) => {
@@ -55,6 +71,7 @@ export async function handleInbound(message: InboundMessage, env: Env, ctx?: Pic
 	};
 	// Email Routing may redeliver; skip before uploading anything.
 	if (parsed.messageId && (await mailbox.hasMessage(parsed.messageId))) {
+		await recordReport();
 		await handOff(parsed.messageId);
 		return;
 	}
@@ -111,6 +128,7 @@ export async function handleInbound(message: InboundMessage, env: Env, ctx?: Pic
 			return;
 		}
 		await handOff(id);
+		await recordReport();
 		// The message is stored now: a vacation reply that fails (even at the RPC level) must not
 		// reach the catch below, which would delete the stored message's files.
 		await mailbox
@@ -161,5 +179,6 @@ function unparseable(message: InboundMessage): ParsedMessage {
 		authResults: null,
 		autoSubmitted: null,
 		automated: true,
+		deliveryReport: false,
 	};
 }

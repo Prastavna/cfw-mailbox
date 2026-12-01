@@ -35,6 +35,7 @@ import {
 	type ThreadSummary,
 } from "../../shared/api";
 import { parseSearch, type SearchQuery, type SearchTerm } from "../../shared/search";
+import { deliverySummary, latestStatus, type DeliveryEvent, type DeliveryEventType, type DeliverySource, type DeliveryStatus, type MessageDelivery } from "../../shared/delivery";
 import { htmlToText, makeSnippet, normalizeSubject } from "../../workers/email/parse";
 import { dataUrlSize } from "./files";
 import { isValidAddress, normalizeAddress } from "../../shared/address";
@@ -128,6 +129,8 @@ export class DemoMailbox {
 		allowedRecipients: [],
 	};
 	blockedSenders: BlockedSender[] = [];
+	/** The delivery ledger, keyed by message id, mirroring delivery_events. */
+	deliveryEvents = new Map<string, DeliveryEvent[]>();
 	private listeners = new Set<(e: MailboxEvent) => void>();
 	private sendTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	/** Called after a message goes out, so the demo world can deliver or answer it. */
@@ -175,6 +178,91 @@ export class DemoMailbox {
 		return set;
 	}
 
+	// ---- Delivery ledger ------------------------------------------------------
+
+	private eventsOf(messageId: string): DeliveryEvent[] {
+		return this.deliveryEvents.get(messageId) ?? [];
+	}
+
+	/** Adds one event and returns it, like MailboxDO.recordDeliveryEvent. */
+	recordDelivery(input: {
+		messageId: string;
+		type: DeliveryEventType;
+		source: DeliverySource;
+		recipient?: string | null;
+		url?: string | null;
+		errorCause?: string | null;
+		errorDetail?: string | null;
+		metadata?: Record<string, unknown> | null;
+		occurredAt?: number;
+	}): DeliveryEvent {
+		const event: DeliveryEvent = {
+			id: uid(),
+			messageId: input.messageId,
+			type: input.type,
+			source: input.source,
+			recipient: input.recipient ?? null,
+			url: input.url ?? null,
+			errorCause: input.errorCause ?? null,
+			errorDetail: input.errorDetail ?? null,
+			metadata: input.metadata ?? null,
+			occurredAt: input.occurredAt ?? Date.now(),
+		};
+		this.deliveryEvents.set(input.messageId, [...this.eventsOf(input.messageId), event]);
+		return event;
+	}
+
+	/** A believable history for a seeded sent message, so the Sent view has chips to show. */
+	seedDelivery(messageId: string, sentAt: number, variant: number): void {
+		const events = this.deliveryEvents.get(messageId) ?? [];
+		const add = (type: DeliveryEventType, source: DeliverySource, occurredAt: number, extra: Partial<DeliveryEvent> = {}) =>
+			events.push({
+				id: uid(),
+				messageId,
+				type,
+				source,
+				recipient: null,
+				url: null,
+				errorCause: null,
+				errorDetail: null,
+				metadata: null,
+				occurredAt,
+				...extra,
+			});
+		add("queued", "send", sentAt - 6000);
+		add("sent", "send", sentAt, { metadata: { messageId: `${messageId}@example.test` } });
+		if (variant % 6 === 2) {
+			add("bounced", "dsn", sentAt + 20_000, {
+				recipient: "undeliverable@example.net",
+				errorCause: "5.1.1",
+				errorDetail: "550 5.1.1 The recipient does not exist",
+			});
+		} else {
+			add("delivered", "provider", sentAt + 15_000);
+			if (variant % 4 === 0) add("opened", "pixel", sentAt + 5 * 60_000);
+			if (variant % 5 === 1) {
+				add("opened", "pixel", sentAt + 4 * 60_000);
+				add("clicked", "redirect", sentAt + 6 * 60_000, { url: "https://example.com/project/notes" });
+			}
+		}
+		this.deliveryEvents.set(messageId, events);
+	}
+
+	/** The ledger for one message, as the delivery endpoint returns it. */
+	getDelivery(messageId: string): MessageDelivery | null {
+		if (!this.messages.has(messageId)) return null;
+		const events = this.eventsOf(messageId);
+		const summary = deliverySummary(events);
+		// The cached status, mirroring messages.delivery_status.
+		const message = this.messages.get(messageId)!;
+		return { ...summary, status: this.deliveryStatus(message), events };
+	}
+
+	private deliveryStatus(m: StoredMessage): DeliveryStatus | null {
+		const events = this.eventsOf(m.id);
+		return events.length ? latestStatus(events) : null;
+	}
+
 	summary(threadId: string): ThreadSummary | null {
 		const thread = this.threads.get(threadId);
 		const messages = this.messagesOf(threadId);
@@ -187,6 +275,8 @@ export class DemoMailbox {
 		const outboxSends = messages.filter((m) => m.labels.has("OUTBOX") && m.sendAt !== null).map((m) => m.sendAt!);
 		const scheduledFor = outboxSends.length ? Math.min(...outboxSends) : null;
 		const scheduled = scheduledFor !== null && scheduledFor > Date.now() + SCHEDULE_MARGIN_MS ? scheduledFor : null;
+		const newestSent = messages.filter((m) => m.labels.has("SENT")).at(-1);
+		const delivery = newestSent ? deliverySummary(this.eventsOf(newestSent.id)) : { status: null, opened: false, clicked: false };
 		return {
 			id: threadId,
 			subject: first.subject,
@@ -199,6 +289,9 @@ export class DemoMailbox {
 			unread: labelIds.includes("UNREAD"),
 			snoozedUntil: thread.snoozedUntil,
 			scheduledFor: scheduled,
+			deliveryStatus: delivery.status,
+			opened: delivery.opened,
+			clicked: delivery.clicked,
 		};
 	}
 
@@ -270,6 +363,7 @@ export class DemoMailbox {
 			authResults: m.authResults,
 			spamSignals: m.spamSignals ?? null,
 			openTracking: null,
+			delivery: m.labels.has("SENT") ? deliverySummary(this.eventsOf(m.id)) : null,
 			hasRaw: m.hasRaw,
 		};
 	}
@@ -460,7 +554,10 @@ export class DemoMailbox {
 		});
 		for (const id of ids) {
 			// Only the trashed messages go; the rest of the conversation stays.
-			for (const m of this.messagesOf(id)) if (m.labels.has("TRASH") || m.labels.has("SPAM")) this.messages.delete(m.id);
+			for (const m of this.messagesOf(id)) if (m.labels.has("TRASH") || m.labels.has("SPAM")) {
+				this.messages.delete(m.id);
+				this.deliveryEvents.delete(m.id);
+			}
 			if (!this.messagesOf(id).length) this.threads.delete(id);
 		}
 		this.changed(ids);
@@ -767,6 +864,7 @@ export class DemoMailbox {
 	discardDraft(id: string) {
 		const m = this.draft(id);
 		this.messages.delete(id);
+		this.deliveryEvents.delete(id);
 		if (!this.messagesOf(m.threadId).length) this.threads.delete(m.threadId);
 		this.changed([m.threadId]);
 	}
@@ -803,6 +901,7 @@ export class DemoMailbox {
 		m.labels.add("OUTBOX");
 		m.sendAt = at ?? Date.now() + delay;
 		m.sendError = null;
+		this.recordDelivery({ messageId: id, type: "queued", source: "send", occurredAt: Date.now() });
 		this.changed([m.threadId]);
 		if (at === undefined && delay === 0) return this.deliver(id);
 		// setTimeout's delay is a signed 32-bit int: re-arm for dates more than ~24 days out.
@@ -837,6 +936,12 @@ export class DemoMailbox {
 		m.labels.delete("OUTBOX");
 		m.labels.add("SENT");
 		Object.assign(m, { messageId: `${uid()}@${this.address.split("@")[1]}`, sentAt: now, receivedAt: now, sendAt: null });
+		this.recordDelivery({ messageId: id, type: "sent", source: "send", metadata: { messageId: m.messageId } });
+		// A believable follow-up: most mail is accepted a moment later. Clicks need a
+		// server to redirect through, so the demo doesn't record new ones.
+		setTimeout(() => {
+			if (this.messages.has(id) && m.labels.has("SENT")) this.recordDelivery({ messageId: id, type: "delivered", source: "provider" });
+		}, 2500);
 		this.recordContacts([...m.to, ...m.cc, ...m.bcc], "sent", now);
 		this.changed([m.threadId]);
 		this.onSent?.(m);

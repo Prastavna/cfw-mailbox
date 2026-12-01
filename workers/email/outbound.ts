@@ -1,4 +1,5 @@
 import type { EmailAddress } from "../../shared/api";
+import { isTrackableLink } from "../../extensions/tracking/click";
 
 /** A draft ready to go out, as MailboxDO hands it over. Attachment bodies are still in R2. */
 export interface OutgoingMessage {
@@ -14,6 +15,12 @@ export interface OutgoingMessage {
 	references: string[];
 	/** The public pixel URL, when this message should be tracked. */
 	trackingUrl?: string | null;
+	/**
+	 * Rewrites each absolute http(s) link in the HTML part at send time, so a
+	 * tracked message's clicks go through the redirect. Never applied to the
+	 * stored draft, the Sent copy or the mbox export.
+	 */
+	linkWrapper?: (url: string) => Promise<string>;
 	attachments: { filename: string; mimeType: string; disposition: "attachment" | "inline"; contentId: string | null; r2Key: string }[];
 }
 
@@ -56,6 +63,43 @@ export function referencesHeader(ids: string[]): string | null {
 	return kept.length ? kept.join(" ") : null;
 }
 
+/** An `<a href>` in the HTML, with its original quoting kept so untouched links stay byte-identical. */
+const HREF = /(<a\b[^>]*?\bhref\s*=\s*)(["'])([^"']*)\2/gi;
+
+function escapeAttribute(value: string, quote: string): string {
+	const escaped = value.replace(/&/g, "&amp;").replace(quote === '"' ? /"/g : /'/g, quote === '"' ? "&quot;" : "&#39;");
+	return escaped;
+}
+
+/**
+ * Wraps every absolute http(s) link in an `<a href>` with `wrap`. Inline styles
+ * and attributes are left as they are. `mailto:`, `#`, `javascript:` and our own
+ * `/c/` and `/t/` links are not touched, and neither are relative links.
+ */
+export async function withTrackedLinks(html: string, wrap: (url: string) => Promise<string>): Promise<string> {
+	if (!html.includes("href")) return html;
+	const matches = [...html.matchAll(HREF)];
+	if (!matches.length) return html;
+
+	let out = "";
+	let last = 0;
+	for (const match of matches) {
+		const start = match.index ?? 0;
+		const quote = match[2]!;
+		// Browsers turn `&amp;` back into `&` before requesting the URL, so sign that form.
+		const url = match[3]!.replace(/&amp;/gi, "&");
+		out += html.slice(last, start);
+		if (isTrackableLink(url)) {
+			const wrapped = await wrap(url);
+			out += `${match[1]}${quote}${escapeAttribute(wrapped, quote)}${quote}`;
+		} else {
+			out += match[0];
+		}
+		last = start + match[0].length;
+	}
+	return out + html.slice(last);
+}
+
 /** Turns a stored draft into the Email Service payload, loading attachment bodies from R2. */
 export async function buildEmail(env: Env, msg: OutgoingMessage): Promise<EmailMessageBuilder> {
 	const headers: Record<string, string> = {};
@@ -77,13 +121,17 @@ export async function buildEmail(env: Env, msg: OutgoingMessage): Promise<EmailM
 		}),
 	);
 
+	let html = msg.html;
+	if (msg.trackingUrl && html.trim()) html = withTrackingPixel(html, msg.trackingUrl);
+	if (msg.linkWrapper && html.trim()) html = await withTrackedLinks(html, msg.linkWrapper);
+
 	return {
 		from: addressField(msg.from),
 		...(msg.to.length ? { to: msg.to.map(addressField) } : {}),
 		...(msg.cc.length ? { cc: msg.cc.map(addressField) } : {}),
 		...(msg.bcc.length ? { bcc: msg.bcc.map(addressField) } : {}),
 		subject: msg.subject,
-		html: msg.trackingUrl && msg.html.trim() ? withTrackingPixel(msg.html, msg.trackingUrl) : msg.html,
+		html,
 		text: msg.text,
 		...(Object.keys(headers).length ? { headers } : {}),
 		...(attachments.length ? { attachments } : {}),

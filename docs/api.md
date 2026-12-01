@@ -18,6 +18,7 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | GET | `/api/mailboxes/:id/messages/:messageId/attachments/:attachmentId[?inline=1\|preview=1]` | mailbox member (`preview` serves safe types inline) |
 | GET | `/api/mailboxes/:id/messages/:messageId/attachments.zip` | mailbox member (every attachment as a ZIP) |
 | GET | `/api/mailboxes/:id/messages/:messageId/raw` | mailbox member ("Show original") |
+| GET | `/api/mailboxes/:id/messages/:messageId/delivery` | mailbox member (the message's delivery status and event timeline) |
 | GET (WebSocket) | `/api/mailboxes/:id/events` | mailbox member: pushes `threads.changed` |
 | POST | `/api/mailboxes/:id/threads/modify` `{threadIds, addLabelIds, removeLabelIds}` | mailbox member |
 | POST | `/api/mailboxes/:id/messages/modify` `{changes: [{messageId, addLabelIds, removeLabelIds}]}` | mailbox member (per-message changes and undo) |
@@ -66,6 +67,7 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | POST | `/api/extensions/unsubscribe/one-click` `{mailboxId, messageId}` | mailbox member (RFC 8058 POST to the sender's own link; viewers refused) |
 | GET/PUT | `/api/extensions/calendar` `{enabled, sidebar, events}` | signed in (own calendar; up to 500 events) |
 | GET (public) | `/t/:mailboxId/:messageId.:signature.gif` | anyone with the URL (the Open Tracking pixel; no API auth) |
+| GET (public) | `/c/:mailboxId/:messageId.:signature?u=<target>` | anyone with the URL (the Click Tracking redirect; 302 to the target, no API auth) |
 | POST | `/api/mailboxes/:id/ai/summarize` `{threadId}` | mailbox member, AI on (streams plain text) |
 | POST | `/api/mailboxes/:id/ai/write` `{instructions, parentMessageId?, subject?, to?, current?}` | mailbox member, AI on (streams plain text) |
 | POST | `/api/mailboxes/:id/ai/chat` `{messages, tz}` | mailbox member, AI on (AI SDK UI message stream) |
@@ -107,3 +109,11 @@ A held send does not enter the Outbox. It waits under Approvals until a person a
 `/api/extensions` routes are per user. The few that name a mailbox check access to it like any other mailbox route, and one-click unsubscribe needs write access.
 
 Open tracking is opt-in per draft. The send route reads `trackOpens` from the saved draft and enables the pixel only when the sender's Open Tracking extension is on and the server has `TRACKING_SECRET`. A message detail includes `openTracking: {opens, firstOpenedAt, lastOpenedAt} | null`; the timestamps are null until the first fetch. Sending a draft whose preference is on while tracking is unavailable still sends it, with `SendResult.tracking: "off"`.
+
+## Delivery status
+
+Every outbound message has a ledger of `DeliveryEvent`s — `queued`, `sent`, `delivered`, `soft_bounced`, `bounced`, `rejected`, `failed`, `complained`, `opened`, `clicked` and `attachment_downloaded` — with a source (`send`, `pixel`, `redirect`, `dsn` or `provider`). `GET /api/mailboxes/:id/messages/:messageId/delivery` answers `{status, opened, clicked, events}`, oldest event first; a message that isn't in the mailbox answers `404`.
+
+`ThreadSummary` carries `deliveryStatus`, `opened` and `clicked` for the conversation's newest sent message. They are only meaningful in Sent; other folders receive the same fields harmlessly. A sent message's `MessageDetail.delivery` is `{status, opened, clicked}`; received mail has `delivery: null`.
+
+The public `/c/…` link is only put into the HTML part of a tracked send. Its HMAC covers the mailbox, the message and the target URL, so a token for one link cannot redirect to another; only `http`/`https` targets are accepted. Invalid or missing tokens redirect to `/`. A signed-in member following their own link is not counted.

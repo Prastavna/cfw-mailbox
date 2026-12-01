@@ -23,6 +23,7 @@ import { cn } from "~/lib/utils";
 import { listCursor, useShortcuts, useShortcutsEnabled } from "~/lib/shortcuts";
 import { formatSnoozeTime } from "~/lib/snooze";
 import { ActionBar } from "./ActionBar";
+import { DeliveryChip } from "./DeliveryChip";
 import { SnoozeMenu } from "./SnoozeMenu";
 
 interface ThreadListProps {
@@ -508,12 +509,23 @@ function ThreadRow({ thread, href, me, chips, selected, onSelect, labelId, readO
 					>
 						{date}
 					</span>
+					{labelId === "SENT" && (
+						<DeliveryChip
+							status={thread.deliveryStatus}
+							opened={thread.opened}
+							clicked={thread.clicked}
+							className="hidden md:inline-flex"
+						/>
+					)}
 
 					{/* Mobile: stacked. */}
 					<span className="flex min-w-0 flex-1 flex-col gap-0.5 md:hidden">
 						<span className="flex items-baseline gap-2">
 							<span className="flex-1 truncate">{senderCell}</span>
 							<span className={cn("shrink-0 text-xs", !thread.unread && "font-normal", snoozed && "text-amber-700 dark:text-amber-400")}>{date}</span>
+							{labelId === "SENT" && (
+								<DeliveryChip status={thread.deliveryStatus} opened={thread.opened} clicked={thread.clicked} />
+							)}
 						</span>
 						<span className="truncate">{subject}</span>
 						<span className="flex items-center gap-2 font-normal text-muted-foreground">

@@ -54,6 +54,7 @@ import {
 import { cn } from "~/lib/utils";
 import { ActionBar } from "./ActionBar";
 import { AttachmentList } from "./AttachmentList";
+import { DeliveryPanel } from "./DeliveryPanel";
 import { EmailBody } from "./EmailBody";
 import { threadActions } from "~/components/extensions/registry";
 import { useReadyExtensions } from "~/lib/extensions";
@@ -474,6 +475,9 @@ function MessageCard({ mailboxId, me, message, readOnly, expanded, isLast, onTog
 								? "Tracking on · no open recorded yet"
 								: `Open recorded · fetched ${message.openTracking.opens}× · ${formatRelativeShort(message.openTracking.lastOpenedAt)}`}
 						</p>
+					)}
+					{message.delivery && message.labelIds.includes("SENT") && (
+						<DeliveryPanel mailboxId={mailboxId} messageId={message.id} summary={message.delivery} />
 					)}
 					<SpamNotice message={message} readOnly={readOnly} onBlock={() => onBlockSender(message.from.address)} />
 

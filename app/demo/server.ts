@@ -195,6 +195,13 @@ export function createDemoServer(world: DemoWorld) {
 		if (!t) throw new HttpError(404, "Thread not found");
 		return t;
 	});
+	// The ledger for a sent message. Click redirects need a server (`/c/…`), so the
+	// demo shows seeded clicks and opens but does not record new ones.
+	on("GET", "/mailboxes/:id/messages/:message/delivery", ({ params }) => {
+		const delivery = mb(params[0]).getDelivery(params[1]!);
+		if (!delivery) throw new HttpError(404, "Message not found");
+		return delivery;
+	});
 	on("POST", "/mailboxes/:id/threads/snooze", async ({ params, body }) => {
 		const b = await body();
 		return mb(params[0]).snoozeThreads(b.threadIds, b.until);

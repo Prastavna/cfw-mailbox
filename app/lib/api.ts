@@ -50,6 +50,7 @@ export const queryKeys = {
 	labels: (mailboxId: string) => ["mailbox", mailboxId, "labels"] as const,
 	threads: (mailboxId: string, labelId: string) => ["mailbox", mailboxId, "threads", labelId] as const,
 	thread: (mailboxId: string, threadId: string) => ["mailbox", mailboxId, "thread", threadId] as const,
+	delivery: (mailboxId: string, messageId: string) => ["mailbox", mailboxId, "delivery", messageId] as const,
 	approvals: (mailboxId: string) => ["mailbox", mailboxId, "approvals"] as const,
 	approvalCount: (mailboxId: string) => ["mailbox", mailboxId, "approvals", "count"] as const,
 };

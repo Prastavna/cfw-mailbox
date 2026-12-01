@@ -19,7 +19,7 @@ the server is missing something the extension needs (Open Tracking has no
 | Extension | Where it shows up |
 |---|---|
 | [AI Assistant](#ai-assistant) | Composer, conversation header, top bar |
-| [Open Tracking](#open-tracking) | Composer switch, sent-message status |
+| [Open Tracking](#open-tracking) | Composer switch, Sent delivery status, message timeline |
 | [Templates](#templates) | Composer, sidebar page |
 | [Follow-ups](#follow-ups) | Composer, sidebar page |
 | [Unsubscribe](#unsubscribe) | Conversation header, sidebar page |
@@ -39,16 +39,23 @@ The assistant's tools are read-only: it can't send, delete or change mail. See
 
 ## Open Tracking
 
-Adds a 1×1 image to the HTML of a message you choose to track, and records when
-a mail app fetches it. It is off by default and opt-in per draft: the composer's
-**Track opens** switch is saved with the draft, and a sent conversation shows
-“no open recorded yet” or how many times the image was fetched.
+Adds a 1×1 image to the HTML of a message you choose to track, and wraps its
+links so a click is recorded too. It is off by default and opt-in per draft: the
+composer's **Track opens and clicks** switch is saved with the draft, and a sent
+conversation shows a delivery mark and a **Delivery** timeline: queued, sent,
+delivered, opened, clicked or bounced.
 
-The count is approximate by design — privacy proxies may fetch images on
+The open count is approximate by design — privacy proxies may fetch images on
 delivery, and many clients block them until the reader asks. The UI never says
-“not opened”. No IP address or user agent is stored, only aggregate timestamps
-and a count. A deployment can start new messages from certain domains with
-tracking on; the sender can always turn it off for a message.
+“not opened”. No IP address or user agent is stored, only aggregate timestamps,
+a count, and the links that were followed. A deployment can start new messages
+from certain domains with tracking on; the sender can always turn it off.
+
+Click tracking is best-effort too: a wrapped link whose redirect is blocked
+still works in the message's original form only for mail sent untracked. The
+public redirect only ever sends a browser to an `http(s)` URL from a validly
+signed link. Links in plain-text parts, the stored copy and the mbox export are
+never wrapped.
 
 The pixel has to be reachable by recipients' mail clients. See
 [How it works](architecture.md#open-tracking) and

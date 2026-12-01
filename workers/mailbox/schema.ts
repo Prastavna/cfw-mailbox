@@ -414,4 +414,37 @@ export const MAILBOX_MIGRATIONS: readonly Migration[] = [
 			CREATE INDEX idx_approvals_draft ON approvals(draft_id);
 		`,
 	},
+	{
+		version: 14,
+		name: "delivery ledger",
+		sql: `
+			-- What happened to every outbound message: queued, sent, delivered, bounced,
+			-- opened, clicked… Both the Sent view and the webhook stream read this table.
+			CREATE TABLE delivery_events (
+				id TEXT PRIMARY KEY,
+				-- messages.id, not the RFC 5322 Message-ID.
+				email_id TEXT NOT NULL,
+				type TEXT NOT NULL,
+				source TEXT NOT NULL,
+				recipient TEXT,
+				url TEXT,
+				error_cause TEXT,
+				error_detail TEXT,
+				metadata TEXT,
+				occurred_at INTEGER NOT NULL,
+				-- Provider events may be redelivered; a present key makes the insert idempotent.
+				dedupe_key TEXT
+			);
+			CREATE INDEX idx_events_email ON delivery_events(email_id, occurred_at);
+			CREATE UNIQUE INDEX idx_events_dedupe ON delivery_events(dedupe_key) WHERE dedupe_key IS NOT NULL;
+
+			-- The collapsed lifecycle truth, cached so the Sent list needs no aggregate join.
+			ALTER TABLE messages ADD COLUMN delivery_status TEXT;
+
+			-- Foreign keys may not be enforced, so delete child rows explicitly.
+			CREATE TRIGGER delivery_events_cleanup AFTER DELETE ON messages BEGIN
+				DELETE FROM delivery_events WHERE email_id = old.id;
+			END;
+		`,
+	},
 ];

@@ -22,7 +22,7 @@
 	//   ACCESS_AUD          the Application Audience (AUD) tag of the Access application
 	//   ADMIN_EMAILS        comma-separated emails allowed to manage domains, mailboxes and members
 	//   ENCRYPTION_KEY      any long random string; encrypts users' AI provider keys
-	//   TRACKING_SECRET     signs Open Tracking pixels; TRACK_BY_DEFAULT_DOMAINS starts it on
+	//   TRACKING_SECRET     signs Open Tracking pixels and Click Tracking links; TRACK_BY_DEFAULT_DOMAINS starts it on
 	//                       for new messages from those domains (apex and subdomains)
 	// Optional: REPLY_WEBHOOK_URL and REPLY_WEBHOOK_SECRET (see .dev.vars.example) forward
 	// plus-addressed replies to your own service. MCP_TOKEN (with MCP_USER_EMAIL) is the legacy
@@ -38,7 +38,7 @@
 		{ "name": "HEAVY_LIMITER", "namespace_id": "41002", "simple": { "limit": 30, "period": 60 } },
 		// AI Assistant requests (summaries, drafts, rewrites, chat), per user.
 		{ "name": "AI_LIMITER", "namespace_id": "41003", "simple": { "limit": 20, "period": 60 } },
-		// Public Open Tracking pixel fetches, per IP.
+		// Public Open Tracking pixel and Click Tracking redirect fetches, per IP.
 		{ "name": "TRACK_LIMITER", "namespace_id": "41004", "simple": { "limit": 120, "period": 60 } }
 	],
 

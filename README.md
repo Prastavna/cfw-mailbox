@@ -36,7 +36,7 @@ Optional features live behind the **9-dot menu** at the top right. Each person t
 | Extension | What it does |
 |---|---|
 | **AI Assistant** | Summarise a conversation, draft replies, rewrite text, or ask questions about the mailbox with your own provider. [Details](docs/ai-assistant.md) |
-| **Open Tracking** | Record when a mail app fetches an image in a message you chose to track. Approximate by design. [How it works](docs/architecture.md#open-tracking) |
+| **Open Tracking** | Record when a mail app fetches an image or someone follows a link in a message you chose to track. Approximate by design. [How it works](docs/architecture.md#open-tracking) |
 | **Templates** | Save messages you send often and insert them with `{{name}}`, `{{first}}`, `{{email}}` and `{{company}}` filled in. |
 | **Follow-ups** | Pick 2, 3 or 7 days when sending; conversations nobody answers come back under Follow-ups. |
 | **Unsubscribe** | Use the sender's `List-Unsubscribe` link, with true one-click where it's offered. |

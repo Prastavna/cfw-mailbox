@@ -22,7 +22,7 @@ export function isTrackingReady(env: { TRACKING_SECRET?: string | null }): boole
 	return typeof env.TRACKING_SECRET === "string" && env.TRACKING_SECRET.length >= 16;
 }
 
-function hmacKey(secret: string): Promise<CryptoKey> {
+export function hmacKey(secret: string): Promise<CryptoKey> {
 	let key = keyCache.get(secret);
 	if (!key) {
 		key = crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
@@ -31,7 +31,7 @@ function hmacKey(secret: string): Promise<CryptoKey> {
 	return key;
 }
 
-function base64url(bytes: Uint8Array): string {
+export function base64url(bytes: Uint8Array): string {
 	let binary = "";
 	for (const byte of bytes) binary += String.fromCharCode(byte);
 	return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");

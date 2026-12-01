@@ -1,5 +1,9 @@
 /** Request/response shapes for the HTTP API, shared by the Worker and the browser. */
 
+import type { DeliveryStatus, DeliverySummary } from "./delivery";
+
+export type { DeliveryEvent, DeliveryStatus, DeliverySummary, MessageDelivery } from "./delivery";
+
 /**
  * `owner` and `member` can read and change the mailbox. `viewer` is a
  * read-only delegate: it can open and search mail, and use the read-only AI
@@ -78,6 +82,15 @@ export interface ThreadSummary {
 	snoozedUntil: number | null;
 	/** When the message in this conversation is due to go out, if it was scheduled (ms since epoch). */
 	scheduledFor: number | null;
+	/**
+	 * The delivery state of the conversation's newest sent message (only meaningful in
+	 * Sent; other folders can still carry it harmlessly).
+	 */
+	deliveryStatus: DeliveryStatus | null;
+	/** A sent message in this conversation has been opened. */
+	opened: boolean;
+	/** A tracked link in a sent message has been followed. */
+	clicked: boolean;
 }
 
 export interface ThreadPage {
@@ -150,6 +163,8 @@ export interface MessageDetail {
 	spamSignals: SpamSignals | null;
 	/** Non-null when the message was queued for a tracked send and not cancelled. */
 	openTracking: OpenTracking | null;
+	/** The delivery ledger's summary for a sent message; null for received mail. */
+	delivery: DeliverySummary | null;
 	/** Whether "Show original" is available (sent mail has no stored raw copy). */
 	hasRaw: boolean;
 }

@@ -325,6 +325,8 @@ export class DemoWorld {
 					sendAt: null,
 					sendError: null,
 				});
+				// Older sent mail gets a plausible delivery history, so Sent has chips to show.
+				if (mine && !isDraft) store.seedDelivery(`${threadId}-m${mi + 1}`, at, ti + mi);
 				if (mine) store.recordContacts([...to, ...cc], "sent", at);
 				else store.recordContacts([from], "received", at);
 			});
