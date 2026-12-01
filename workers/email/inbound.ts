@@ -116,6 +116,7 @@ export async function handleInbound(message: InboundMessage, env: Env, ctx?: Pic
 			attachments: attachments.map(({ content: _content, ...a }) => ({ ...a, r2Key: keys.attachment(a.id) })),
 			labelIds: [SystemLabel.INBOX, SystemLabel.UNREAD],
 			deliveredTo: resolved.deliveredTo,
+			automated: parsed.automated,
 		};
 
 		const result = await mailbox.ingest(input);

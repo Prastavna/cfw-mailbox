@@ -13,6 +13,8 @@ export interface SeedMailbox {
 	displayName: string;
 	role: "owner" | "member";
 	signature: string;
+	/** Start with the Screener turned on. */
+	screener?: boolean;
 	labels: { name: string; color: string | null }[];
 	threads: SeedThread[];
 }
@@ -72,6 +74,9 @@ const P = {
 	calendar: ["Example Calendar", "calendar@example.com"],
 	recruiter: ["Dana Brooks", "dana@talentbridge.example"],
 	landlord: ["Kofi Mensah", "kofi.mensah@example.net"],
+	nadia: ["Nadia Rahman", "nadia@northstar.example"],
+	owen: ["Owen Bell", "owen.bell@reader.example"],
+	vertex: ["Vertex Systems", "partners@vertex.example"],
 	spam1: ["Prize Department", "winner@lucky-draw.example"],
 	spam2: ["Crypto Gains", "vip@moonshot-coins.example"],
 	bank: ["Example Bank", "alerts@bank.example"],
@@ -158,6 +163,7 @@ const alex: SeedMailbox = {
 	displayName: "Alex Rivera",
 	role: "owner",
 	signature: "Alex Rivera\nPlatform Lead · Example Inc.",
+	screener: true,
 	labels: [
 		{ name: "Work", color: "#4a86e8" },
 		{ name: "Receipts", color: "#16a766" },
@@ -532,6 +538,45 @@ const alex: SeedMailbox = {
 					to: [ALEX],
 					hoursAgo: 720,
 					html: receiptHtml("Fabrikam Cloud", [["Compute — 1,102 vCPU hours", "$330.60"], ["Object storage — 2.0 TB", "$30.00"]], "$360.60", "#2563eb"),
+				},
+			],
+		},
+		{
+			subject: "Intro: Nadia Rahman <> Alex Rivera",
+			labels: ["SCREENER"],
+			unread: true,
+			messages: [
+				{
+					from: P.nadia,
+					to: [ALEX],
+					hoursAgo: 2,
+					text: "Hi Alex,\n\nPriya suggested we meet — I lead platform partnerships at Northstar and we're exploring edge compute for our retail sites.\n\nI've attached a one-page overview. Would a short call next week work?\n\nBest,\nNadia",
+					attachments: [{ filename: "northstar-overview.pdf", kind: "pdf", lines: ["Northstar — platform partnerships", "", "Retail edge compute pilot", "12 sites, 3 regions", "Looking for a partner for the rollout"] }],
+				},
+			],
+		},
+		{
+			subject: "Quick question about your edge caching talk",
+			labels: ["SCREENER"],
+			unread: true,
+			messages: [
+				{
+					from: P.owen,
+					to: [ALEX],
+					hoursAgo: 5,
+					text: "Hello Alex,\n\nI watched your talk on edge caching and had a question about the retry budget you mentioned. Do you size it per origin or per zone?\n\nThanks,\nOwen",
+				},
+			],
+		},
+		{
+			subject: "Partnership inquiry — Vertex Systems",
+			labels: ["SCREENER"],
+			messages: [
+				{
+					from: P.vertex,
+					to: [ALEX],
+					hoursAgo: 11,
+					text: "Hi Alex,\n\nWe build observability tooling for serverless platforms and would like to explore a partnership. Could we send over a short deck?\n\n— The Vertex Systems team",
 				},
 			],
 		},

@@ -607,6 +607,7 @@ export class DemoWorld {
 		const domain = seed.address.split("@")[1]!;
 		const store = this.addStore({ id: seed.id, address: seed.address, domain, displayName: seed.displayName, createdAt: created, aliases: [] });
 		store.settings.signature = seed.signature;
+		if (seed.screener) store.settings.screener = true;
 		const labelIds = new Map<string, string>();
 		for (const l of seed.labels) labelIds.set(l.name, store.createLabel(l.name, l.color).id);
 
@@ -628,6 +629,7 @@ export class DemoWorld {
 				if (has("IMPORTANT")) labels.add("IMPORTANT");
 				if (has("TRASH")) labels.add("TRASH");
 				if (has("SPAM") && !mine) labels.add("SPAM");
+				if (has("SCREENER") && !mine) labels.add("SCREENER");
 				if (isDraft) labels.add("DRAFT");
 				else if (mine) labels.add("SENT");
 				if (!mine && has("INBOX")) labels.add(t.snoozeHours ? "SNOOZED" : "INBOX");

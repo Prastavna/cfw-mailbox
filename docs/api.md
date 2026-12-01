@@ -34,8 +34,11 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | POST | `/api/mailboxes/:id/messages/modify` `{changes: [{messageId, addLabelIds, removeLabelIds}]}` | mailbox member (per-message changes and undo) |
 | POST | `/api/mailboxes/:id/threads/delete` `{threadIds}` | mailbox member (Trash/Spam only, permanent) |
 | POST/PATCH/DELETE | `/api/mailboxes/:id/labels[/:labelId]` | mailbox member (user labels) |
-| GET/PATCH | `/api/mailboxes/:id/settings` `{signature, undoSendSeconds, spamFilter, vacation, agentSend, allowedRecipients}` | mailbox member |
+| GET/PATCH | `/api/mailboxes/:id/settings` `{signature, undoSendSeconds, spamFilter, screener, vacation, agentSend, allowedRecipients}` | mailbox member |
 | GET | `/api/mailboxes/:id/usage` | mailbox member (message count and sizes) |
+| GET | `/api/mailboxes/:id/screener` | mailbox member (first-time senders grouped: sender, name, count, latestSubject, latestAt, firstAt, hasAttachments) |
+| GET | `/api/mailboxes/:id/screener/:sender` | mailbox member (that sender's Screener conversations as a `ThreadPage`) |
+| POST | `/api/mailboxes/:id/screener/:sender` `{action: "allow"\|"block"}` | mailbox member (`mail:organize` for tokens; viewers refused) |
 | GET | `/api/mailboxes/:id/approvals?status=pending&limit=` | mailbox member (`count=1` answers `{count}` for the sidebar) |
 | GET/PATCH | `/api/mailboxes/:id/approvals/:approvalId` `{to?, cc?, bcc?, subject?, html?}` | mailbox member (`PATCH` edits the held draft while pending) |
 | POST | `/api/mailboxes/:id/approvals/:approvalId/approve` | mailbox member who is a person, never a token |
@@ -87,7 +90,7 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | POST | `/api/push/subscription/remove` `{endpoint}` | signed in |
 | POST | `/api/push/test` `{endpoint}` | signed in (sends a sample notification) |
 
-`threads?label=` takes a label ID or `ALL` (All Mail). Threads in Trash or Spam are hidden from every other view and from the counts.
+`threads?label=` takes a label ID or `ALL` (All Mail). Threads in Trash, Spam or the Screener are hidden from the other views and from the counts (Trash still shows everything trashed).
 
 ## Aliases and catch-all
 
@@ -96,6 +99,12 @@ Incoming mail is routed by address: an exact mailbox first, then an alias (`alia
 Everyone who can open a mailbox sees its aliases in `GET /api/me` (`mailbox.aliases`, sorted). A mailbox may not be created at an alias's address, aliases may not duplicate a mailbox or another alias, and deleting a mailbox deletes its aliases and clears any catch-all pointing at it. Deleting a domain still refuses while it has mailboxes.
 
 A received message's `MessageDetail.deliveredTo` is the envelope address that reached the mailbox, without the plus tag — an alias or, for unknown addresses, the catch-all address. A draft's `from` may only be the mailbox's own address or one of its aliases; anything else answers `400`, at create, update and send time. Replying to mail delivered to an alias starts the draft from that alias; new mail and everything else starts from the mailbox address.
+
+## Screener
+
+With `screener: true`, mail from an unknown sender is filed under `SCREENER` instead of `INBOX` (still `UNREAD`), and does not notify or push. "Unknown" means all of: not the mailbox's own address or an alias, not a saved address-book contact, never a recipient of a message this mailbox sent, not previously allowed, no existing message from them outside the Screener, not a local mailbox on this deployment, and not automated mail (bulk, list, auto-reply, bounce or a no-reply sender). Filters still run, so a filter that archives or trashes the message wins.
+
+`GET /api/mailboxes/:id/screener` groups waiting mail by sender, newest first. `GET /api/mailboxes/:id/screener/:sender` returns that sender's Screener conversations as a `ThreadPage`. `POST` with `{action: "allow"}` records the sender as allowed and moves their Screener mail to the Inbox; `block` records them as blocked, adds the address to the blocked-senders list and moves the mail to Spam. Turning the setting on does not move existing mail, and turning it off leaves Screener mail where it is. Screened mail is hidden from Inbox, All Mail, labels, search and the other folders, and is counted only under Screener; `in:screener` finds it in search.
 
 ## Webhooks
 
@@ -111,7 +120,7 @@ Every request is `POST` with a JSON body and these headers:
 | `X-Mailbox-Attempt` | `1` … `6` |
 | `X-Mailbox-Signature` | `v1=<hex HMAC-SHA256(secret, "<timestamp>.<raw body>")>` |
 
-The body is `{id, type, created_at, mailbox, data}`; `data` carries the message's IDs, sender, recipients, subject, snippet, attachment flag, labels, folder and spam flag, plus `detail` (`recipient`, `reason`, `url`, `providerMessageId`) where the event has one. It never contains the message body.
+The body is `{id, type, created_at, mailbox, data}`; `data` carries the message's IDs, sender, recipients, subject, snippet, attachment flag, labels, folder and spam flag, plus `detail` (`recipient`, `reason`, `url`, `providerMessageId`) where the event has one. It never contains the message body. A screened message still produces `message.received`, with `SCREENER` in `labels` and `folder: "screener"`; mail from a blocked sender produces no event.
 
 A `2xx` settles the delivery. Anything else is retried after 1 minute, 5 minutes, 30 minutes, 2 hours and 6 hours, then marked `failed`. An endpoint disables itself after 20 consecutive failed attempts spread over at least 12 hours; a success resets the streak.
 
@@ -126,7 +135,7 @@ A token is sent as `Authorization: Bearer ttk_<id>_<secret>`. It acts as the ema
 | `mail:read` | every `GET`/`HEAD` mailbox route, including search, attachments, exports and the AI assistant |
 | `mail:draft` | creating, editing, attaching to and discarding drafts |
 | `mail:send` | `POST /drafts/:id/send` and `cancel-send` |
-| `mail:organize` / `mailboxes:manage` | labels, filters, blocked senders, snooze, message changes, settings and the address book (either scope) |
+| `mail:organize` / `mailboxes:manage` | labels, filters, blocked senders, the Screener, snooze, message changes, settings and the address book (either scope) |
 | `webhooks:manage` | the webhook routes |
 | `admin` | `/api/tokens` and `/api/admin/*` |
 

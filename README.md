@@ -21,6 +21,7 @@ Self-hosted, Gmail-style webmail that runs entirely on your own Cloudflare accou
 - Gmail-style compose: rich text, attachments, auto-saved drafts, signature, undo send and schedule send
 - Search with Gmail's operators, snooze, filters, vacation responder, keyboard shortcuts
 - Spam handling that works on its own: mail that fails authentication (and mail from senders you block) goes to Spam, with a warning banner; no blacklists or body scanning needed
+- Optional **Screener** for first contact: mail from people you have never written to waits for one click of Allow or Block, keeping the Inbox for senders you know
 - Address book with vCard import and export, and recipient suggestions from your contacts and mail history
 - Trash and Spam empty themselves after 30 days; download any mailbox as mbox
 - Installable app with new-mail notifications, offline reading and swipe actions on phones

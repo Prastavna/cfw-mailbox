@@ -4,7 +4,7 @@
 
 1. Email Routing calls the Worker's `email()` handler. Unknown recipients and messages over 25 MiB are rejected.
 2. The Worker parses the message with `postal-mime` and puts the raw `.eml`, the attachments and any HTML body over 256 KB into R2 under `mailboxes/<id>/messages/<messageId>/`.
-3. The mailbox Durable Object stores the message in one transaction. It skips duplicates (same Message-ID, since Email Routing may redeliver), finds the thread (by `In-Reply-To`/`References`, then by a reply arriving before its parent, then by a `Re:` subject within 30 days), labels it `INBOX` + `UNREAD`, runs your filters, and notifies connected browsers. The vacation responder answers afterwards, if it's on. Before filtering, it also checks the sender: blocked addresses and domains, and messages whose `Authentication-Results` fail (DMARC failed, or SPF failed with no DKIM), are filed as `SPAM` and recorded in `spam_signals` for the warning banner.
+3. The mailbox Durable Object stores the message in one transaction. It skips duplicates (same Message-ID, since Email Routing may redeliver), finds the thread (by `In-Reply-To`/`References`, then by a reply arriving before its parent, then by a `Re:` subject within 30 days), labels it `INBOX` + `UNREAD`, runs your filters, and notifies connected browsers. The vacation responder answers afterwards, if it's on. Before filtering, it also checks the sender: blocked addresses and domains, and messages whose `Authentication-Results` fail (DMARC failed, or SPF failed with no DKIM), are filed as `SPAM` and recorded in `spam_signals` for the warning banner. When the Screener is on, a first-contact message is filed as `SCREENER` instead of `INBOX` at the same point, before filters.
 4. If storing fails, the R2 uploads are removed and the error is rethrown, so the delivery fails instead of the message being silently dropped.
 
 To try it locally while `pnpm dev` runs, post a raw message to the local email endpoint:
@@ -21,6 +21,24 @@ Mail to `user+tag@domain` is filed under `user@domain`. If `REPLY_WEBHOOK_URL` i
 ## Aliases and catch-all
 
 The directory (`RegistryDO`) decides where an address goes before the mailbox sees the message: an exact mailbox, then an alias (`aliases`), then the domain's optional catch-all mailbox (`domains.catch_all_mailbox_id`). A plus tag is stripped first, so `user+tag@` and `user@` route the same way. Only a domain this deployment serves can carry an alias or a catch-all; a catch-all must be a mailbox on that domain. Deleting a mailbox deletes its aliases and clears any catch-all pointing at it. The envelope address (without the tag) is stored as `messages.delivered_to`, which the composer uses to start a reply from the alias the mail was delivered to; the send path re-checks that a draft's From is the mailbox's own address or one of its aliases.
+
+## Screener
+
+The Screener is an opt-in setting (`MailboxSettings.screener`, off by default). When it is on, `MailboxDO.ingest` judges a new message after the Spam check and before filters. `shouldScreen` asks whether the sender is **known**; an unknown sender's message loses `INBOX` and gains `SCREENER` (keeping `UNREAD`), so it produces no notification and no push. Filters still run, so one that trashes or archives the message has the last word.
+
+A sender is known when any of these is true:
+
+- they are the mailbox's own address or one of its aliases (`Mailbox.aliases`);
+- their address is in `address_book_emails` (a saved contact);
+- `contacts.sent_count` is above zero, meaning this mailbox has written to them;
+- `screener_senders` has a verdict for them (allowed or blocked);
+- the mailbox already has a message from them outside `SCREENER`, so an existing thread passes and mail whose only history is screened stays screened;
+- `RegistryDO.resolveAddress` finds a local mailbox for them, so local mail is never screened;
+- the message is automated (`Precedence: bulk`, `List-Id`, `List-Unsubscribe`, `Auto-Submitted`, a no-reply sender or a delivery report), so newsletters and bounces never wait.
+
+`SCREENER` is a system label. `hiddenLabelsFor` hides it from Inbox, Starred, Important, Sent, All Mail, user labels, search and every other folder except the Screener itself; Spam also hides it, while Trash still shows everything trashed. `listLabels` and the thread queries use the same rule, so screened mail is counted only under Screener. Search leaves it out by default and `in:screener` asks for it. A `message.received` webhook still fires for screened mail, with `SCREENER` in `data.labels` and `folder: "screener"`; a blocked sender still emits nothing.
+
+`POST /screener/:sender` writes a row to `screener_senders` and moves every Screener message from that address. `allow` removes any blocked-sender entry and adds `INBOX`; `block` adds the address to `blocked_senders` and adds `SPAM`, so later mail follows the ordinary blocked-sender path. Turning the setting on or off never moves existing mail.
 
 ## How sending works
 

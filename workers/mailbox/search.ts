@@ -38,6 +38,7 @@ const FOLDERS: Record<string, string> = {
 	outbox: "OUTBOX",
 	scheduled: "OUTBOX",
 	muted: "MUTED",
+	screener: "SCREENER",
 };
 
 const STATE_LABELS: Record<string, [label: string, present: boolean]> = {

@@ -153,6 +153,35 @@ export interface BlockedSender {
 	createdAt: number;
 }
 
+/** One first-time sender waiting in the Screener, with their screened mail summarised. */
+export interface ScreenerSender {
+	/** The sender's address (lower-cased). */
+	sender: string;
+	/** The newest display name the sender used, or "". */
+	name: string;
+	/** Screened messages from this sender. */
+	count: number;
+	latestSubject: string;
+	/** When their newest screened message arrived (ms since epoch). */
+	latestAt: number;
+	/** When their oldest screened message arrived (ms since epoch). */
+	firstAt: number;
+	hasAttachments: boolean;
+}
+
+/** What the Screener does with a sender. */
+export type ScreenerAction = "allow" | "block";
+
+/** POST /api/mailboxes/:id/screener/:sender */
+export interface ScreenerActionRequest {
+	action: ScreenerAction;
+}
+
+/** How many messages the decision moved out of the Screener. */
+export interface ScreenerActionResult {
+	moved: number;
+}
+
 export interface MessageDetail {
 	id: string;
 	threadId: string;
@@ -321,6 +350,8 @@ export interface MailboxSettings {
 	undoSendSeconds: number;
 	/** Move mail from senders that fail authentication to Spam on arrival. */
 	spamFilter: boolean;
+	/** Hold mail from people this mailbox has never written to in the Screener. */
+	screener: boolean;
 	vacation: VacationSettings;
 	/** What API tokens may do with sends from this mailbox. */
 	agentSend: AgentSendMode;

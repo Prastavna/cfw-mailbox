@@ -244,6 +244,12 @@ export function createDemoServer(world: DemoWorld) {
 	on("GET", "/mailboxes/:id/blocked-senders", ({ params }) => mb(params[0]).blockedSenders);
 	on("POST", "/mailboxes/:id/blocked-senders", async ({ params, body }) => mb(params[0]).blockSender((await body()).value), 201);
 	on("DELETE", "/mailboxes/:id/blocked-senders/:blocked", ({ params }) => void mb(params[0]).unblockSender(params[1]!));
+	on("GET", "/mailboxes/:id/screener", ({ params }) => mb(params[0]).listScreener());
+	on("GET", "/mailboxes/:id/screener/:sender", ({ params }) => mb(params[0]).screenerThreads(decodeURIComponent(params[1]!)));
+	on("POST", "/mailboxes/:id/screener/:sender", async ({ params, body }) => {
+		const { action } = await body();
+		return mb(params[0]).screenerAction(decodeURIComponent(params[1]!), action);
+	});
 	on("GET", "/mailboxes/:id/address-book", ({ params }) => mb(params[0]).listSavedContacts());
 	on("GET", "/mailboxes/:id/address-book/other", ({ params }) => mb(params[0]).listOtherContacts());
 	on("POST", "/mailboxes/:id/address-book", async ({ params, body }) => mb(params[0]).saveContact(null, await body()), 201);

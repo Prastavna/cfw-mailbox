@@ -21,6 +21,8 @@ import {
 	type Me,
 	type ModifyResult,
 	type MessageDelivery,
+	type ScreenerActionResult,
+	type ScreenerSender,
 	ALL_SCOPES,
 	SEND_LIMITS,
 	type Scope,
@@ -141,6 +143,7 @@ const VacationBody = z
 const SettingsBody = z.object({
 	signature: z.string().max(10_000).optional(),
 	spamFilter: z.boolean().optional(),
+	screener: z.boolean().optional(),
 	vacation: VacationBody.optional(),
 	undoSendSeconds: z
 		.number()
@@ -183,6 +186,7 @@ const ContactsQuery = z.object({
 	limit: z.coerce.number().int().min(1).max(20).default(8),
 });
 const BlockSenderBody = z.object({ value: z.string().trim().min(1, "Enter an address or domain").max(320) });
+const ScreenerActionBody = z.object({ action: z.enum(["allow", "block"]) });
 
 const CreateApiTokenBody = z.object({
 	name: z.string().trim().min(1, "Give the token a name").max(100),
@@ -357,6 +361,7 @@ export function requiredScopes(method: string, path: string): Requirement {
 				"/labels",
 				"/filters",
 				"/blocked-senders",
+				"/screener",
 				"/address-book",
 				"/settings",
 			].some((prefix) => suffix === prefix || suffix.startsWith(`${prefix}/`))
@@ -696,6 +701,17 @@ mailbox.post("/blocked-senders", async (c) => {
 mailbox.delete("/blocked-senders/:blockedId", async (c) => {
 	unwrap(await mailboxStub(c).unblockSender(c.req.param("blockedId")));
 	return c.body(null, 204);
+});
+
+// ---- Screener: first-contact mail -------------------------------------------
+
+mailbox.get("/screener", async (c) => c.json<ScreenerSender[]>(await mailboxStub(c).listScreener()));
+mailbox.get("/screener/:sender", async (c) => {
+	return c.json(await mailboxStub(c).getScreenerThreads(c.req.param("sender")));
+});
+mailbox.post("/screener/:sender", async (c) => {
+	const { action } = await parseBody(c.req.raw, ScreenerActionBody);
+	return c.json<ScreenerActionResult>(unwrap(await mailboxStub(c).screenerAction(c.req.param("sender"), action)));
 });
 
 // ---- Address book ----------------------------------------------------------------

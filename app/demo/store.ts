@@ -8,6 +8,8 @@ import {
 	type OtherContact,
 	type SavedContact,
 	type SavedContactInput,
+	type ScreenerActionResult,
+	type ScreenerSender,
 	type AttachmentInfo,
 	type BlockedSender,
 	type Contact,
@@ -104,13 +106,13 @@ export interface StoredApproval {
 	error: string | null;
 }
 
-const SYSTEM_LABELS = ["INBOX", "SENT", "DRAFT", "SPAM", "TRASH", "STARRED", "IMPORTANT", "UNREAD", "OUTBOX", "SNOOZED", "MUTED"];
+const SYSTEM_LABELS = ["INBOX", "SENT", "DRAFT", "SPAM", "TRASH", "STARRED", "IMPORTANT", "UNREAD", "OUTBOX", "SNOOZED", "MUTED", "SCREENER"];
 const LATEST_MESSAGE_ONLY = new Set(["STARRED", "UNREAD"]);
-const RESERVED_LABEL_NAMES = new Set(["inbox", "sent", "draft", "drafts", "spam", "trash", "starred", "important", "unread", "all mail", "all", "muted"]);
+const RESERVED_LABEL_NAMES = new Set(["inbox", "sent", "draft", "drafts", "spam", "trash", "starred", "important", "unread", "all mail", "all", "muted", "screener"]);
 const DAY_MS = 86_400_000;
 
 const hiddenLabelsFor = (labelId: string): string[] =>
-	labelId === "TRASH" ? [] : labelId === "SPAM" ? ["TRASH"] : ["TRASH", "SPAM"];
+	labelId === "TRASH" ? [] : labelId === "SCREENER" ? ["TRASH", "SPAM"] : labelId === "SPAM" ? ["TRASH", "SCREENER"] : ["TRASH", "SPAM", "SCREENER"];
 
 export const uid = () => crypto.randomUUID();
 
@@ -126,11 +128,14 @@ export class DemoMailbox {
 		signature: "",
 		undoSendSeconds: 5,
 		spamFilter: true,
+		screener: false,
 		vacation: DEFAULT_VACATION,
 		agentSend: "approve",
 		allowedRecipients: [],
 	};
 	blockedSenders: BlockedSender[] = [];
+	/** Verdicts from the Screener; blocked addresses also appear in blockedSenders. */
+	screenerSenders = new Map<string, "allowed" | "blocked">();
 	/** Aliases that deliver here; the world keeps the directory copy in sync. */
 	aliases: string[] = [];
 	/** The delivery ledger, keyed by message id, mirroring delivery_events. */
@@ -395,7 +400,7 @@ export class DemoMailbox {
 		const folders: Record<string, string> = {
 			inbox: "INBOX", sent: "SENT", draft: "DRAFT", drafts: "DRAFT", spam: "SPAM", trash: "TRASH", bin: "TRASH",
 			starred: "STARRED", important: "IMPORTANT", all: "ALL", anywhere: "ANYWHERE", outbox: "OUTBOX", scheduled: "OUTBOX",
-			snoozed: "SNOOZED", muted: "MUTED",
+			snoozed: "SNOOZED", muted: "MUTED", screener: "SCREENER",
 		};
 		return folders[value] ?? this.userLabelId(value);
 	}
@@ -661,6 +666,96 @@ export class DemoMailbox {
 		const before = this.blockedSenders.length;
 		this.blockedSenders = this.blockedSenders.filter((b) => b.id !== id);
 		if (this.blockedSenders.length === before) throw new HttpError(404, "Blocked sender not found");
+	}
+
+	// ---- Screener ---------------------------------------------------------------------------------
+
+	/** First-time senders waiting in the Screener, newest first. */
+	listScreener(): ScreenerSender[] {
+		const groups = new Map<string, ScreenerSender>();
+		for (const m of this.messages.values()) {
+			if (!m.labels.has("SCREENER") || m.labels.has("TRASH") || m.labels.has("SPAM")) continue;
+			const sender = normalizeAddress(m.from.address);
+			const attachments = m.attachments.some((a) => a.disposition === "attachment");
+			const existing = groups.get(sender);
+			if (!existing) {
+				groups.set(sender, {
+					sender,
+					name: m.from.name || "",
+					count: 1,
+					latestSubject: m.subject,
+					latestAt: m.receivedAt,
+					firstAt: m.receivedAt,
+					hasAttachments: attachments,
+				});
+				continue;
+			}
+			existing.count += 1;
+			existing.firstAt = Math.min(existing.firstAt, m.receivedAt);
+			existing.hasAttachments ||= attachments;
+			if (m.receivedAt >= existing.latestAt) {
+				existing.latestAt = m.receivedAt;
+				existing.latestSubject = m.subject;
+				existing.name = m.from.name || existing.name;
+			}
+		}
+		return [...groups.values()].sort((a, b) => b.latestAt - a.latestAt || a.sender.localeCompare(b.sender));
+	}
+
+	/** The Screener conversations from one sender. */
+	screenerThreads(rawSender: string): ThreadPage {
+		const sender = normalizeAddress(rawSender);
+		const ids = new Set(
+			[...this.messages.values()]
+				.filter((m) => m.labels.has("SCREENER") && normalizeAddress(m.from.address) === sender)
+				.map((m) => m.threadId),
+		);
+		const threads = this.allSummaries().filter(
+			(t) => ids.has(t.id) && !t.labelIds.some((l) => l === "TRASH" || l === "SPAM"),
+		);
+		return { threads, nextCursor: null };
+	}
+
+	/** Allow or block a first-time sender, moving their screened mail. */
+	screenerAction(rawSender: string, action: "allow" | "block"): ScreenerActionResult {
+		const sender = normalizeAddress(rawSender);
+		if (!isValidAddress(sender)) throw new HttpError(400, "Enter a valid email address");
+		this.screenerSenders.set(sender, action === "allow" ? "allowed" : "blocked");
+		if (action === "allow") {
+			this.blockedSenders = this.blockedSenders.filter((b) => !(b.kind === "address" && b.value === sender));
+		} else {
+			this.blockSender(sender);
+		}
+		const touched = new Set<string>();
+		let moved = 0;
+		for (const m of this.messages.values()) {
+			if (!m.labels.has("SCREENER") || normalizeAddress(m.from.address) !== sender) continue;
+			m.labels.delete("SCREENER");
+			if (action === "allow") {
+				m.labels.add("INBOX");
+			} else {
+				m.labels.delete("INBOX");
+				m.labels.add("SPAM");
+				m.spamSignals = { blocked: true, authentication: false, reasons: ["You blocked this sender"] };
+			}
+			touched.add(m.threadId);
+			moved++;
+		}
+		this.changed(touched);
+		return { moved };
+	}
+
+	/** Whether a first-contact sender should wait in the Screener (the demo's version of MailboxDO.shouldScreen). */
+	private isUnknownSender(sender: string, exceptId: string): boolean {
+		const own = [this.address, ...this.aliases].map(normalizeAddress);
+		if (own.includes(sender)) return false;
+		if (this.savedContacts.some((c) => c.emails.includes(sender))) return false;
+		if ((this.contacts.get(sender)?.sent ?? 0) > 0) return false;
+		if (this.screenerSenders.has(sender)) return false;
+		for (const m of this.messages.values()) {
+			if (m.id !== exceptId && normalizeAddress(m.from.address) === sender && !m.labels.has("SCREENER")) return false;
+		}
+		return true;
 	}
 
 	listContacts(query: string, limit: number): Contact[] {
@@ -1158,6 +1253,8 @@ export class DemoMailbox {
 		attachments?: StoredAttachment[];
 		/** The envelope recipient; defaults to the first To address. */
 		deliveredTo?: string;
+		/** Bulk, list, auto-reply or bounce mail: never held for screening. */
+		automated?: boolean;
 	}): StoredMessage {
 		const now = Date.now();
 		const subject = normalizeSubject(input.subject);
@@ -1191,11 +1288,16 @@ export class DemoMailbox {
 			m.labels.delete("INBOX");
 			m.labels.add("SPAM");
 			m.spamSignals = { blocked: true, authentication: false, reasons: ["You blocked this sender"] };
+		} else if (this.settings.screener && !input.automated && this.isUnknownSender(normalizeAddress(input.from.address), m.id)) {
+			// First-contact mail waits in the Screener instead of the Inbox.
+			m.labels.delete("INBOX");
+			m.labels.add("SCREENER");
 		}
 		// A reply brings a snoozed or archived conversation back.
 		this.cancelSnoozes([threadId]);
 		for (const other of this.messagesOf(threadId))
-			if (!other.labels.has("DRAFT") && !other.labels.has("OUTBOX") && !other.labels.has("SPAM")) other.labels.add("INBOX");
+			if (!other.labels.has("DRAFT") && !other.labels.has("OUTBOX") && !other.labels.has("SPAM") && !other.labels.has("SCREENER"))
+				other.labels.add("INBOX");
 		this.recordContacts([input.from], "received", now);
 		for (const f of this.filters) {
 			if (!this.matches(m, parseSearch(f.query), new Date().getTimezoneOffset())) continue;

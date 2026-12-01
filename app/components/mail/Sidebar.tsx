@@ -9,6 +9,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
 import type { MailActions } from "~/lib/actions";
 import { usePendingApprovalCount } from "~/lib/api";
+import { useSettings } from "~/lib/compose-store";
 import { useReadyExtensions } from "~/lib/extensions";
 import { SYSTEM_FOLDERS, UserLabelIcon } from "~/lib/folders";
 import { cn } from "~/lib/utils";
@@ -43,6 +44,9 @@ export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onC
 	const pages = sidebarPages(ready);
 	const panels = sidebarPanels(ready);
 	const pendingApprovals = usePendingApprovalCount(mailboxId).data?.count ?? 0;
+	// The Screener appears once it's switched on, or while it still holds mail after being switched off.
+	const { data: settings } = useSettings(mailboxId);
+	const showScreener = !!settings?.screener || (labels?.find((l) => l.id === "SCREENER")?.total ?? 0) > 0;
 
 	// Read after mount: the app renders on the server first, where storage doesn't exist.
 	useEffect(() => {
@@ -151,6 +155,7 @@ export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onC
 			</div>
 
 			{SYSTEM_FOLDERS.flatMap((f) => {
+				if (f.slug === "screener" && !showScreener) return [];
 				const folder = item(`/mail/${mailboxId}/${f.slug}`, f.name, f.icon, countFor(labels?.find((l) => l.id === f.labelId), f.count));
 				// Agent sends waiting for a person, right below Drafts.
 				if (f.slug !== "drafts") return [folder];

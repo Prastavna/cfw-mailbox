@@ -65,6 +65,7 @@ export function SettingsDialog({ mailboxId, address, labels, open, onOpenChange,
 	const [signature, setSignature] = useState("");
 	const [undoSendSeconds, setUndoSendSeconds] = useState(5);
 	const [spamFilter, setSpamFilter] = useState(true);
+	const [screener, setScreener] = useState(false);
 	const [agentSend, setAgentSend] = useState<MailboxSettings["agentSend"]>("approve");
 	const [allowedRecipients, setAllowedRecipients] = useState<string[]>([]);
 	const [vacation, setVacation] = useState<VacationSettings | null>(null);
@@ -81,6 +82,7 @@ export function SettingsDialog({ mailboxId, address, labels, open, onOpenChange,
 		setSignature(data.signature);
 		setUndoSendSeconds(data.undoSendSeconds);
 		setSpamFilter(data.spamFilter ?? true);
+		setScreener(data.screener ?? false);
 		setAgentSend(data.agentSend ?? "approve");
 		setAllowedRecipients(data.allowedRecipients ?? []);
 		setVacation(data.vacation);
@@ -106,6 +108,7 @@ export function SettingsDialog({ mailboxId, address, labels, open, onOpenChange,
 					signature,
 					undoSendSeconds,
 					spamFilter,
+					screener,
 					agentSend,
 					allowedRecipients,
 					vacation: { ...vacation, startAt: dayStart(firstDay), endAt: dayEnd(lastDay) },
@@ -197,6 +200,15 @@ export function SettingsDialog({ mailboxId, address, labels, open, onOpenChange,
 										<AllowedRecipientsEditor value={allowedRecipients} onChange={setAllowedRecipients} />
 									)}
 								</div>
+								<label className="flex items-center justify-between gap-4 text-sm">
+									<span>
+										<span className="font-medium">Screen first-time senders</span>
+										<span className="block text-xs text-muted-foreground">
+											Mail from someone you have never written to waits in the Screener until you allow or block them.
+										</span>
+									</span>
+									<Switch checked={screener} onCheckedChange={setScreener} aria-label="Screen first-time senders" />
+								</label>
 								<SpamSection mailboxId={mailboxId} enabled={spamFilter} onEnabledChange={setSpamFilter} />
 								<StorageSection mailboxId={mailboxId} />
 							</TabsContent>

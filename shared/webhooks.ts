@@ -26,7 +26,7 @@ export const WEBHOOK_EVENT_INFO: Record<WebhookEventType, { label: string; descr
 };
 
 /** The folder a message is in, as a single word for consumers. */
-export const WEBHOOK_FOLDERS = ["inbox", "sent", "draft", "outbox", "spam", "trash", "archive"] as const;
+export const WEBHOOK_FOLDERS = ["inbox", "sent", "draft", "outbox", "spam", "trash", "screener", "archive"] as const;
 export type WebhookFolder = (typeof WEBHOOK_FOLDERS)[number];
 
 /** Extra facts a particular event carries. Never the message body. */

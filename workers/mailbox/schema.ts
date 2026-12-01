@@ -27,6 +27,8 @@ export const SystemLabel = {
 	SNOOZED: "SNOOZED",
 	/** New mail in the conversation skips the Inbox and notifications. */
 	MUTED: "MUTED",
+	/** Mail from a first-time sender, waiting for Allow or Block. */
+	SCREENER: "SCREENER",
 } as const;
 export type SystemLabelId = (typeof SystemLabel)[keyof typeof SystemLabel];
 
@@ -472,6 +474,22 @@ export const MAILBOX_MIGRATIONS: readonly Migration[] = [
 			-- The envelope recipient this message was delivered to, without a plus tag.
 			-- A reply defaults its From to this address when it is one of the mailbox's aliases.
 			ALTER TABLE messages ADD COLUMN delivered_to TEXT;
+		`,
+	},
+	{
+		version: 17,
+		name: "screener",
+		sql: `
+			-- First-contact mail waits here until the mailbox's people allow or block the sender.
+			INSERT OR IGNORE INTO labels (id, name, type, color, created_at) VALUES ('SCREENER', 'Screener', 'system', NULL, 0);
+
+			-- A sender's verdict from the Screener. "blocked" is also added to blocked_senders,
+			-- so future mail is filed as Spam by the ordinary blocked-sender path.
+			CREATE TABLE screener_senders (
+				address TEXT PRIMARY KEY,
+				state TEXT NOT NULL CHECK (state IN ('allowed', 'blocked')),
+				created_at INTEGER NOT NULL
+			);
 		`,
 	},
 ];

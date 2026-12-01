@@ -1,4 +1,4 @@
-import { AlertOctagon, CalendarClock, Clock, File, Inbox, type LucideIcon, Mails, Send, Star, Tag, Tags, Trash2 } from "lucide-react";
+import { AlertOctagon, CalendarClock, Clock, File, Inbox, type LucideIcon, Mails, Send, ShieldQuestion, Star, Tag, Tags, Trash2 } from "lucide-react";
 import type { Label } from "../../shared/api";
 
 /** Sidebar entries for system labels, in Gmail's order. The slug is the URL segment. */
@@ -21,6 +21,7 @@ export const SYSTEM_FOLDERS: readonly Folder[] = [
 	{ slug: "scheduled", labelId: "OUTBOX", name: "Scheduled", icon: CalendarClock, count: "none" },
 	{ slug: "all", labelId: "ALL", name: "All Mail", icon: Mails, count: "none" },
 	{ slug: "spam", labelId: "SPAM", name: "Spam", icon: AlertOctagon, count: "unread" },
+	{ slug: "screener", labelId: "SCREENER", name: "Screener", icon: ShieldQuestion, count: "unread" },
 	{ slug: "trash", labelId: "TRASH", name: "Trash", icon: Trash2, count: "none" },
 ];
 

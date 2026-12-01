@@ -42,8 +42,12 @@ export const Actions = {
 	unmute: { remove: ["MUTED"] },
 } satisfies Record<string, LabelDelta>;
 
-const HIDDEN: Record<string, string[]> = { TRASH: [], SPAM: ["TRASH"] };
-const hiddenIn = (labelId: string) => HIDDEN[labelId] ?? ["TRASH", "SPAM"];
+const HIDDEN: Record<string, string[]> = {
+	TRASH: [],
+	SCREENER: ["TRASH", "SPAM"],
+	SPAM: ["TRASH", "SCREENER"],
+};
+const hiddenIn = (labelId: string) => HIDDEN[labelId] ?? ["TRASH", "SPAM", "SCREENER"];
 
 /** Whether a thread with these labels appears in the given list. Mirrors MailboxDO.listThreads. */
 export function belongsTo(listLabelId: string, labelIds: string[]): boolean {
@@ -51,7 +55,7 @@ export function belongsTo(listLabelId: string, labelIds: string[]): boolean {
 	if (listLabelId.startsWith("search:")) {
 		return searchesHiddenFolders(parseSearch(listLabelId.slice(7))) || belongsTo(ALL_MAIL, labelIds);
 	}
-	if (listLabelId === ALL_MAIL) return !labelIds.includes("TRASH") && !labelIds.includes("SPAM");
+	if (listLabelId === ALL_MAIL) return !labelIds.includes("TRASH") && !labelIds.includes("SPAM") && !labelIds.includes("SCREENER");
 	return labelIds.includes(listLabelId) && !hiddenIn(listLabelId).some((l) => labelIds.includes(l));
 }
 

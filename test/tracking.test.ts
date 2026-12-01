@@ -337,6 +337,9 @@ describe("migration", () => {
 			// v15 added the webhook outbox.
 			sql.exec("DROP TABLE outbox_events");
 			sql.exec("ALTER TABLE messages DROP COLUMN delivered_to");
+			// v17 added the Screener (and its system label).
+			sql.exec("DROP TABLE screener_senders");
+			sql.exec("DELETE FROM labels WHERE id = 'SCREENER'");
 			sql.exec("DELETE FROM _migrations WHERE version >= 10");
 			runMigrations(state.storage, MAILBOX_MIGRATIONS);
 
@@ -353,6 +356,8 @@ describe("migration", () => {
 			expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'approvals'").toArray()).toHaveLength(1);
 			expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'delivery_events'").toArray()).toHaveLength(1);
 			expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'outbox_events'").toArray()).toHaveLength(1);
+			expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'screener_senders'").toArray()).toHaveLength(1);
+			expect(sql.exec("SELECT id FROM labels WHERE id = 'SCREENER'").toArray()).toHaveLength(1);
 			expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = 'message_opens_cleanup'").toArray()).toHaveLength(1);
 			expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = 'delivery_events_cleanup'").toArray()).toHaveLength(1);
 			expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = 'attachments_fts_insert'").toArray()).toHaveLength(0);

@@ -340,6 +340,7 @@ describe("settings", () => {
 			signature: "",
 			undoSendSeconds: 5,
 			spamFilter: true,
+			screener: false,
 			vacation: DEFAULT_VACATION,
 			agentSend: "approve",
 			allowedRecipients: [],

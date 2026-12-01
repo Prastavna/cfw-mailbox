@@ -15,6 +15,9 @@ import {
 	type OtherContact,
 	type SavedContact,
 	type SavedContactInput,
+	type ScreenerAction,
+	type ScreenerActionResult,
+	type ScreenerSender,
 	type SpamSignals,
 	DEFAULT_VACATION,
 	type FilterActions,
@@ -40,7 +43,7 @@ import type {
 } from "../../shared/api";
 import type { MimeSource } from "../email/mime";
 import { buildEmail, describeSendError, normalizeMessageId, type OutgoingMessage, referencesHeader, transport } from "../email/outbound";
-import { htmlToText, isReplySubject, makeSnippet, normalizeSubject } from "../email/parse";
+import { htmlToText, isNoReplyAddress, isReplySubject, makeSnippet, normalizeSubject } from "../email/parse";
 import { adminEmails } from "../auth/access";
 import { addressInDomains, domainOf, isValidAddress, isValidDomain, normalizeAddress } from "../../shared/address";
 import { runMigrations } from "../lib/migrate";
@@ -88,6 +91,11 @@ export interface IngestInput {
 	 * reply defaults its From to it when it is one of the mailbox's aliases.
 	 */
 	deliveredTo?: string | null;
+	/**
+	 * Bulk, list, auto-reply or bounce mail (`Precedence: bulk`, `Auto-Submitted`,
+	 * a no-reply sender, a delivery report). It never waits in the Screener.
+	 */
+	automated?: boolean;
 	/**
 	 * Mail copied from another server (an import). It is stored like any other
 	 * message but never emits a `message.received` webhook. `importMessage`
@@ -254,12 +262,15 @@ function decodeCursor(cursor: string | undefined): { at: number; id: string } | 
 
 /**
  * Threads in Trash or Spam are hidden from every other view, like Gmail.
- * Spam also hides trashed threads; Trash shows everything trashed.
+ * Screened mail is hidden everywhere except the Screener (and Trash, which
+ * still shows everything trashed). Spam also hides trashed threads; Trash
+ * shows everything trashed.
  */
 function hiddenLabelsFor(labelId: string): string[] {
 	if (labelId === SystemLabel.TRASH) return [];
-	if (labelId === SystemLabel.SPAM) return [SystemLabel.TRASH];
-	return [SystemLabel.TRASH, SystemLabel.SPAM];
+	if (labelId === SystemLabel.SCREENER) return [SystemLabel.TRASH, SystemLabel.SPAM];
+	if (labelId === SystemLabel.SPAM) return [SystemLabel.TRASH, SystemLabel.SCREENER];
+	return [SystemLabel.TRASH, SystemLabel.SPAM, SystemLabel.SCREENER];
 }
 
 /** The one-word folder an outbox event reports for a message's labels. */
@@ -269,6 +280,7 @@ function folderOf(labels: readonly string[]): WebhookFolder {
 	if (labels.includes(SystemLabel.SENT)) return "sent";
 	if (labels.includes(SystemLabel.SPAM)) return "spam";
 	if (labels.includes(SystemLabel.TRASH)) return "trash";
+	if (labels.includes(SystemLabel.SCREENER)) return "screener";
 	if (labels.includes(SystemLabel.INBOX)) return "inbox";
 	return "archive";
 }
@@ -302,7 +314,7 @@ export interface WebhookFlushResult {
 const LATEST_MESSAGE_ONLY = new Set<string>([SystemLabel.STARRED, SystemLabel.UNREAD]);
 
 /** Names user labels can't take, so they don't look like system folders. */
-const RESERVED_LABEL_NAMES = new Set(["inbox", "sent", "draft", "drafts", "spam", "trash", "starred", "important", "unread", "all mail", "all", "muted"]);
+const RESERVED_LABEL_NAMES = new Set(["inbox", "sent", "draft", "drafts", "spam", "trash", "starred", "important", "unread", "all mail", "all", "muted", "screener"]);
 
 const MAX_BATCH = 500;
 
@@ -310,6 +322,7 @@ const DEFAULT_SETTINGS: MailboxSettings = {
 	signature: "",
 	undoSendSeconds: 5,
 	spamFilter: true,
+	screener: false,
 	vacation: DEFAULT_VACATION,
 	agentSend: "approve",
 	allowedRecipients: [],
@@ -449,6 +462,13 @@ export class MailboxDO extends DurableObject<Env> {
 	/** Stores a message and files it into a thread. Messages already stored (same Message-ID) are skipped. */
 	async ingest(input: IngestInput): Promise<IngestResult> {
 		if (this.ctx.storage.sql.databaseSize >= STORAGE_LIMITS.databaseBytes) return { status: "full" };
+		// The Screener needs two facts that live outside this Durable Object, so look
+		// them up before opening the synchronous transaction: the mailbox's own
+		// addresses, and whether the sender is a local mailbox on this deployment.
+		// When the Screener is off (the default) neither lookup is needed.
+		const screening = this.screenerEnabled();
+		const own = screening ? await this.ownAddresses() : null;
+		const senderIsLocal = screening ? !!(await getRegistry(this.env).resolveAddress(input.from.address)) : false;
 		const result = this.ctx.storage.transactionSync((): IngestResult => {
 			if (input.messageId) {
 				const existing = this.sql
@@ -477,11 +497,23 @@ export class MailboxDO extends DurableObject<Env> {
 			for (const stray of strays) this.mergeThread(stray, threadId);
 			// New mail in a snoozed conversation brings it back, like Gmail.
 			this.cancelSnoozes([threadId]);
-			if (!spam.fileAsSpam && input.labelIds.includes(SystemLabel.INBOX)) {
+			// First-contact screening comes after the Spam judgement and before filters, so a
+			// filter that archives, trashes or labels the message still has the last word.
+			let screened = false;
+			if (!spam.fileAsSpam && input.labelIds.includes(SystemLabel.INBOX) && this.shouldScreen(input, own, senderIsLocal, screening)) {
+				this.sql.exec("DELETE FROM message_labels WHERE message_id = ? AND label_id = 'INBOX'", input.id);
+				this.sql.exec(
+					"INSERT OR IGNORE INTO message_labels (message_id, label_id, added_at) VALUES (?, 'SCREENER', ?)",
+					input.id,
+					input.receivedAt,
+				);
+				screened = true;
+			}
+			if (!spam.fileAsSpam && (input.labelIds.includes(SystemLabel.INBOX) || screened)) {
 				this.applyFilters(input.id);
 				this.recordContacts([input.from], "received", input.receivedAt);
 				// A muted conversation stays out of the Inbox (and so out of notifications), like Gmail.
-				if (this.isMuted(threadId)) {
+				if (!screened && this.isMuted(threadId)) {
 					this.sql.exec("DELETE FROM message_labels WHERE message_id = ? AND label_id = 'INBOX'", input.id);
 				}
 			}
@@ -762,10 +794,12 @@ export class MailboxDO extends DurableObject<Env> {
 
 	async listLabels(): Promise<Label[]> {
 		// A thread counts towards a label unless it's hidden there (see hiddenLabelsFor).
+		// Screened mail is counted only under SCREENER; Trash still counts everything trashed.
 		const visible = `NOT EXISTS (
 			SELECT 1 FROM thread_labels x WHERE x.thread_id = tl.thread_id AND (
-				(l.id NOT IN ('TRASH', 'SPAM') AND x.label_id IN ('TRASH', 'SPAM'))
-				OR (l.id = 'SPAM' AND x.label_id = 'TRASH')))`;
+				(l.id = 'SCREENER' AND x.label_id IN ('TRASH', 'SPAM'))
+				OR (l.id = 'SPAM' AND x.label_id IN ('TRASH', 'SCREENER'))
+				OR (l.id NOT IN ('TRASH', 'SPAM', 'SCREENER') AND x.label_id IN ('TRASH', 'SPAM', 'SCREENER'))))`;
 		return this.sql
 			.exec<{ id: string; name: string; type: "system" | "user"; color: string | null; total: number; unread: number }>(
 				`SELECT l.id, l.name, l.type, l.color,
@@ -788,7 +822,7 @@ export class MailboxDO extends DurableObject<Env> {
 						.exec<ThreadRow>(
 							`SELECT ${THREAD_COLUMNS} FROM threads t
 							 WHERE (? IS NULL OR t.last_message_at < ? OR (t.last_message_at = ? AND t.id < ?))
-							   AND NOT EXISTS (SELECT 1 FROM thread_labels x WHERE x.thread_id = t.id AND x.label_id IN ('TRASH', 'SPAM'))
+							   AND NOT EXISTS (SELECT 1 FROM thread_labels x WHERE x.thread_id = t.id AND x.label_id IN ('TRASH', 'SPAM', 'SCREENER'))
 							 ORDER BY t.last_message_at DESC, t.id DESC
 							 LIMIT ?`,
 							...cursorArgs,
@@ -837,7 +871,7 @@ export class MailboxDO extends DurableObject<Env> {
 		};
 		const clauses: string[] = [];
 		if (compiled.scope === "ALL") {
-			clauses.push("NOT EXISTS (SELECT 1 FROM thread_labels x WHERE x.thread_id = t.id AND x.label_id IN ('TRASH', 'SPAM'))");
+			clauses.push("NOT EXISTS (SELECT 1 FROM thread_labels x WHERE x.thread_id = t.id AND x.label_id IN ('TRASH', 'SPAM', 'SCREENER'))");
 		} else if (compiled.scope !== "ANYWHERE") {
 			clauses.push(`EXISTS (SELECT 1 FROM thread_labels x WHERE x.thread_id = t.id AND x.label_id = ${bind(compiled.scope)})`);
 			const hidden = hiddenLabelsFor(compiled.scope);
@@ -872,6 +906,142 @@ export class MailboxDO extends DurableObject<Env> {
 		const page = rows.slice(0, opts.limit);
 		const last = page.at(-1);
 		return ok({ threads: page.map(toThreadSummary), nextCursor: rows.length > opts.limit && last ? encodeCursor(last) : null });
+	}
+
+	// ---- Screener -----------------------------------------------------------
+
+	/** First-time senders with mail waiting in the Screener, newest first. */
+	async listScreener(): Promise<ScreenerSender[]> {
+		const rows = this.sql
+			.exec<{
+				sender: string;
+				name: string | null;
+				count: number;
+				latest_subject: string | null;
+				latest_at: number;
+				first_at: number;
+				has_attachments: number;
+			}>(
+				`SELECT m.from_address AS sender,
+					COUNT(*) AS count,
+					MIN(m.received_at) AS first_at,
+					MAX(m.received_at) AS latest_at,
+					MAX(m.has_attachments) AS has_attachments,
+					(SELECT m2.from_name FROM messages m2
+					  JOIN message_labels ml2 ON ml2.message_id = m2.id AND ml2.label_id = 'SCREENER'
+					 WHERE m2.from_address = m.from_address
+					   AND NOT EXISTS (SELECT 1 FROM message_labels x WHERE x.message_id = m2.id AND x.label_id IN ('TRASH', 'SPAM'))
+					 ORDER BY m2.received_at DESC LIMIT 1) AS name,
+					(SELECT m3.subject FROM messages m3
+					  JOIN message_labels ml3 ON ml3.message_id = m3.id AND ml3.label_id = 'SCREENER'
+					 WHERE m3.from_address = m.from_address
+					   AND NOT EXISTS (SELECT 1 FROM message_labels x WHERE x.message_id = m3.id AND x.label_id IN ('TRASH', 'SPAM'))
+					 ORDER BY m3.received_at DESC LIMIT 1) AS latest_subject
+				 FROM messages m JOIN message_labels ml ON ml.message_id = m.id AND ml.label_id = 'SCREENER'
+				 WHERE NOT EXISTS (SELECT 1 FROM message_labels x WHERE x.message_id = m.id AND x.label_id IN ('TRASH', 'SPAM'))
+				 GROUP BY m.from_address
+				 ORDER BY latest_at DESC, sender`,
+			)
+			.toArray();
+		return rows.map((row) => ({
+			sender: row.sender,
+			name: row.name ?? "",
+			count: row.count,
+			latestSubject: row.latest_subject ?? "",
+			latestAt: row.latest_at,
+			firstAt: row.first_at,
+			hasAttachments: !!row.has_attachments,
+		}));
+	}
+
+	/** The Screener conversations from one sender, newest first. */
+	async getScreenerThreads(rawSender: string, limit = 100): Promise<ThreadPage> {
+		const sender = normalizeAddress(rawSender);
+		if (!isValidAddress(sender)) return { threads: [], nextCursor: null };
+		const rows = this.sql
+			.exec<ThreadRow>(
+				`SELECT ${THREAD_COLUMNS} FROM threads t
+				 WHERE EXISTS (SELECT 1 FROM messages m
+				               JOIN message_labels ml ON ml.message_id = m.id AND ml.label_id = 'SCREENER'
+				               WHERE m.thread_id = t.id AND m.from_address = ?1)
+				   AND NOT EXISTS (SELECT 1 FROM thread_labels x WHERE x.thread_id = t.id AND x.label_id IN ('TRASH', 'SPAM'))
+				 ORDER BY t.last_message_at DESC, t.id DESC
+				 LIMIT ?2`,
+				sender,
+				Math.min(Math.max(Math.trunc(limit) || 100, 1), 200),
+			)
+			.toArray();
+		return { threads: rows.map(toThreadSummary), nextCursor: null };
+	}
+
+	/**
+	 * Allow or block a Screener sender. Allow moves their screened mail to the
+	 * Inbox and lifts any blocked-sender entry; block moves it to Spam and adds
+	 * the address to the blocked list, so future mail is filed as Spam as usual.
+	 */
+	async screenerAction(rawSender: string, action: ScreenerAction): Promise<Result<ScreenerActionResult>> {
+		const sender = normalizeAddress(rawSender);
+		if (!isValidAddress(sender)) return fail("invalid", "Enter a valid email address");
+		const now = Date.now();
+		const result = this.ctx.storage.transactionSync(() => {
+			this.sql.exec(
+				`INSERT INTO screener_senders (address, state, created_at) VALUES (?, ?, ?)
+				 ON CONFLICT (address) DO UPDATE SET state = excluded.state`,
+				sender,
+				action === "allow" ? "allowed" : "blocked",
+				now,
+			);
+			if (action === "allow") {
+				this.sql.exec("DELETE FROM blocked_senders WHERE kind = 'address' AND value = ?", sender);
+			} else {
+				this.sql.exec(
+					"INSERT OR IGNORE INTO blocked_senders (id, kind, value, created_at) VALUES (?, 'address', ?, ?)",
+					crypto.randomUUID(),
+					sender,
+					now,
+				);
+			}
+
+			const messages = this.sql
+				.exec<{ id: string; thread_id: string }>(
+					`SELECT m.id, m.thread_id FROM messages m
+					  JOIN message_labels ml ON ml.message_id = m.id AND ml.label_id = 'SCREENER'
+					 WHERE m.from_address = ?`,
+					sender,
+				)
+				.toArray();
+			const threadIds = new Set<string>();
+			for (const message of messages) {
+				this.sql.exec("DELETE FROM message_labels WHERE message_id = ? AND label_id = 'SCREENER'", message.id);
+				if (action === "allow") {
+					this.sql.exec(
+						"INSERT OR IGNORE INTO message_labels (message_id, label_id, added_at) VALUES (?, 'INBOX', ?)",
+						message.id,
+						now,
+					);
+				} else {
+					this.sql.exec("DELETE FROM message_labels WHERE message_id = ? AND label_id = 'INBOX'", message.id);
+					this.sql.exec(
+						"INSERT OR IGNORE INTO message_labels (message_id, label_id, added_at) VALUES (?, 'SPAM', ?)",
+						message.id,
+						now,
+					);
+					// The backlog shows the same blocked-sender warning as mail that arrives later.
+					this.sql.exec(
+						"UPDATE messages SET spam_signals = ? WHERE id = ?",
+						JSON.stringify({ blocked: true, authentication: false, reasons: ["You blocked this sender"] }),
+						message.id,
+					);
+				}
+				threadIds.add(message.thread_id);
+			}
+			for (const id of threadIds) this.refreshThreadLabels(id);
+			return { moved: messages.length, threadIds: [...threadIds] };
+		});
+		// Moving mail to Spam starts the 30-day clock.
+		await this.scheduleAlarm();
+		if (result.threadIds.length) this.broadcast({ type: "threads.changed", threadIds: result.threadIds });
+		return ok({ moved: result.moved });
 	}
 
 	/** The conversation a message belongs to, or null if there's no such message. */
@@ -2571,6 +2741,12 @@ export class MailboxDO extends DurableObject<Env> {
 		return row ? JSON.parse(row.value) !== false : true;
 	}
 
+	/** Whether first-contact mail waits in the Screener (default false). */
+	private screenerEnabled(): boolean {
+		const row = this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE key = 'screener'").toArray()[0];
+		return row ? JSON.parse(row.value) === true : false;
+	}
+
 	private isBlocked(address: string): boolean {
 		const value = address.toLowerCase();
 		const domain = value.split("@")[1] ?? "";
@@ -2595,6 +2771,43 @@ export class MailboxDO extends DurableObject<Env> {
 			signals: { blocked, authentication: auth.suspicious, reasons },
 			fileAsSpam: blocked || (auth.suspicious && this.spamFilterEnabled()),
 		};
+	}
+
+	/**
+	 * Whether a first-contact message should wait in the Screener. "Known" means any
+	 * of: the mailbox's own address or an alias, a saved contact, somebody this
+	 * mailbox has written to, a sender already allowed, a conversation already in
+	 * the mailbox outside the Screener, a local mailbox, or machine mail.
+	 * Call inside the ingest transaction, after the message row exists.
+	 */
+	private shouldScreen(input: IngestInput, own: { address: string; aliases: string[] } | null, senderIsLocal: boolean, enabled: boolean): boolean {
+		if (input.imported || input.automated || !enabled) return false;
+		const sender = normalizeAddress(input.from.address);
+		if (!sender || isNoReplyAddress(sender)) return false;
+		if (own && (sender === normalizeAddress(own.address) || own.aliases.some((alias) => normalizeAddress(alias) === sender))) {
+			return false;
+		}
+		// Local mail on this deployment is never screened.
+		if (senderIsLocal) return false;
+		// A saved contact, or anyone this mailbox has written to.
+		if (this.sql.exec("SELECT 1 FROM address_book_emails WHERE address = ? LIMIT 1", sender).toArray().length > 0) return false;
+		const contact = this.sql.exec<{ sent_count: number }>("SELECT sent_count FROM contacts WHERE address = ?", sender).toArray()[0];
+		if (contact && contact.sent_count > 0) return false;
+		// An explicit verdict from a previous visit: allowed senders pass, blocked ones
+		// are handled by blocked_senders (the Screener itself does not re-screen them).
+		if (this.sql.exec("SELECT 1 FROM screener_senders WHERE address = ? LIMIT 1", sender).toArray().length > 0) return false;
+		// A conversation already in the mailbox passes; one whose only mail is screened does not.
+		const knownThread = this.sql
+			.exec(
+				`SELECT 1 FROM messages m
+				 WHERE m.from_address = ? AND m.id != ?
+				   AND NOT EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label_id = 'SCREENER')
+				 LIMIT 1`,
+				sender,
+				input.id,
+			)
+			.toArray();
+		return knownThread.length === 0;
 	}
 
 	// ---- Blocked senders ------------------------------------------------------

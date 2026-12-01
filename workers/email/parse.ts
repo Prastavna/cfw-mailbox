@@ -39,6 +39,11 @@ export interface ParsedMessage {
 
 const NO_REPLY_SENDER = /^(mailer-daemon|postmaster|no-?reply|do-?not-?reply|bounces?|notifications?)([+.@-]|$)/i;
 
+/** Machine senders that should never be held for screening or answered automatically. */
+export function isNoReplyAddress(address: string): boolean {
+	return NO_REPLY_SENDER.test(address);
+}
+
 /**
  * Cost bounds for one inbound message, not memory guards. The parser's own
  * defaults (10,000 parts, 2 MiB of headers) let one unauthenticated message
