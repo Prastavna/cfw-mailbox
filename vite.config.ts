@@ -37,7 +37,16 @@ export default defineConfig(({ command }) => ({
 				persistState: process.env.E2E ? { path: ".wrangler/e2e-state" } : true,
 				// …and need nothing remote (their AI provider is a local fake), so they run without a Cloudflare login.
 				remoteBindings: !process.env.E2E,
-				config: command === "serve" ? (config) => ({ vars: { ...config.vars, ...DEV_VARS }, ...(e2eLimits ? { ratelimits: e2eLimits } : {}) }) : undefined,
+				config:
+					command === "serve"
+						? (config) => {
+								// The plugin merges the returned config with the file by concatenating arrays,
+								// so clear the file's limits before returning the E2E ones. Otherwise the
+								// production 600/min is the first binding and the suite rate-limits itself.
+								if (e2eLimits) config.ratelimits = [];
+								return { vars: { ...config.vars, ...DEV_VARS }, ...(e2eLimits ? { ratelimits: e2eLimits } : {}) };
+							}
+						: undefined,
 			}),
 		tailwindcss(),
 		reactRouter(),
