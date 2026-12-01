@@ -212,6 +212,9 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 	const editorRef = useRef<Editor | null>(null);
 
 	const draftId = useRef(win.draftId);
+	// Whether the window opened on a saved draft. Autosave gives a new message a
+	// draftId later, which must not turn it into "keep the saved choice" mid-compose.
+	const openedAsDraft = useRef(Boolean(win.draftId));
 	const dirty = useRef(false);
 	const inherited = useRef(initial.inherited);
 	const queue = useRef<Promise<unknown>>(Promise.resolve());
@@ -229,19 +232,23 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 		return { to: valid(to), cc: valid(cc), bcc: valid(bcc), subject, trackOpens, html: (editorRef.current?.getHTML() ?? initial.body) + (initial.quote ?? "") };
 	};
 
-	// A new message follows "Track new messages by default"; an existing draft keeps
-	// its saved choice. Once the user touches the switch, later fetches leave it alone.
+	// A new message follows "Track new messages by default"; a draft opened from the
+	// list keeps its saved choice. Once the user touches the switch, later fetches
+	// leave it alone. The draft may not exist yet when the setting arrives, and the
+	// one autosave creates in the meantime must not count as a saved choice.
 	useEffect(() => {
 		if (trackTouched.current) return;
 		// A saved draft keeps its choice. A new message starts tracked when either this
 		// mailbox's domain is configured to track by default or the person chose it globally.
-		const next = win.draftId
+		const next = openedAsDraft.current
 			? initial.trackOpens
 			: Boolean(trackingReady && (mailbox.trackingByDefault || trackingSettings?.trackByDefault));
 		if (next === latest.current.trackOpens) return;
 		latest.current = { ...latest.current, trackOpens: next };
 		setTrackOpens(next);
-	}, [initial.trackOpens, mailbox.trackingByDefault, trackingReady, trackingSettings?.trackByDefault, win.draftId]);
+		// If autosave already saved the draft with the old value, save the new one too.
+		if (draftId.current) changed();
+	}, [initial.trackOpens, mailbox.trackingByDefault, trackingReady, trackingSettings?.trackByDefault]);
 
 	const toggleTracking = () => {
 		trackTouched.current = true;

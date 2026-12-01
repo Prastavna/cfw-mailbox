@@ -62,6 +62,26 @@ test("track new messages by default", async ({ page, request, mailbox }) => {
 	);
 });
 
+test("tracking by default survives the first autosave", async ({ page, request, mailbox }) => {
+	await request.put("/api/extensions/tracking", { data: { enabled: true, trackByDefault: true } });
+	await openMailbox(page, mailbox);
+
+	await page.getByRole("button", { name: "Compose" }).click();
+	const compose = page.getByRole("dialog", { name: "New Message" });
+	await expect(compose.getByRole("button", { name: "Tracking opens" })).toHaveAttribute("aria-pressed", "true");
+
+	await compose.getByLabel("To recipients").fill("Bob <bob@example.net>");
+	await compose.getByLabel("Subject").fill("Still tracked");
+	const window = page.getByRole("dialog", { name: "Still tracked" });
+	await window.getByRole("textbox", { name: "Message body" }).click();
+	await page.keyboard.type("The autosave must keep this tracked.");
+	await expect(window.getByText("Draft saved")).toBeVisible({ timeout: 10_000 });
+
+	// Creating the draft must not turn the default-off (regression).
+	await page.waitForTimeout(1000);
+	await expect(window.getByRole("button", { name: "Tracking opens" })).toHaveAttribute("aria-pressed", "true");
+});
+
 test("has no composer switch when the extension is off", async ({ page, mailbox }) => {
 	await openMailbox(page, mailbox);
 	await page.getByRole("button", { name: "Compose" }).click();
