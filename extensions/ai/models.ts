@@ -67,7 +67,12 @@ export async function listModels(env: Env, config: AiConfig): Promise<AiModelOpt
 		}
 		case "openai-compatible": {
 			const body = await get(`${(baseUrl ?? "").replace(/\/+$/, "")}/models`, apiKey ? { authorization: `Bearer ${apiKey}` } : {});
-			return ((body.data ?? []) as { id: string }[]).map((m) => ({ id: m.id, name: m.id })).sort((a, b) => a.id.localeCompare(b.id));
+			// Most servers answer {data:[…]}, a few use {models:[…]} or a bare array.
+			const list = (Array.isArray(body) ? body : (body.data ?? body.models ?? [])) as { id?: unknown; name?: unknown }[];
+			return list
+				.filter((m) => typeof m?.id === "string")
+				.map((m) => ({ id: m.id as string, name: typeof m.name === "string" ? m.name : (m.id as string) }))
+				.sort((a, b) => a.id.localeCompare(b.id));
 		}
 		case "workers-ai": {
 			const models = await env.AI.models({ task: "Text Generation", per_page: 200, hide_experimental: true });

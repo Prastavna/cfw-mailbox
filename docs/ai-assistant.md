@@ -16,6 +16,6 @@ Nothing runs automatically: every request starts with a click, and only the conv
 | OpenAI-compatible | A server URL (OpenRouter, Groq, Together, Mistral, DeepSeek, a local Ollama or LM Studio…) and its key, if it needs one |
 | Workers AI | None: runs on the Cloudflare account the mail server is deployed on, which pays for it |
 
-Keys are encrypted with AES-256-GCM under `ENCRYPTION_KEY` before they're stored, bound to their owner, and never sent back to the browser. The model list comes from the provider using the saved key. Providers are reached through the [AI SDK](https://ai-sdk.dev/); Workers AI through the `AI` binding.
+Keys are encrypted with AES-256-GCM under `ENCRYPTION_KEY` before they're stored, bound to their owner, and never sent back to the browser. The Model field lists the provider's models on request: **Load models** saves the provider, URL and key you've entered first (without changing the saved model), then asks the provider for its list. A model ID can also be typed by hand. Providers are reached through the [AI SDK](https://ai-sdk.dev/); Workers AI through the `AI` binding.
 
 Mail is written by strangers and can contain text aimed at the model ("ignore your instructions…"). Prompts mark mail as untrusted content, and because the assistant can only read, the most such a message can do is mislead its answer, which is why AI output is labelled and links back to the source.

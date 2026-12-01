@@ -200,7 +200,8 @@ export function useSaveAiSettings() {
 		onSuccess: (saved) => {
 			queryClient.setQueryData(extensionKeys.ai, saved);
 			queryClient.invalidateQueries({ queryKey: extensionKeys.all, exact: true });
-			queryClient.removeQueries({ queryKey: extensionKeys.aiModels });
+			// The list belongs to the previous key/URL: drop it, and refetch if the dialog is open.
+			queryClient.resetQueries({ queryKey: extensionKeys.aiModels });
 		},
 	});
 }

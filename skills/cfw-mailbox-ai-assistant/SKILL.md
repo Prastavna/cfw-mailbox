@@ -67,7 +67,9 @@ default model, key URL and placeholder. Factories live in `extensions/ai/models.
   account. It is always a remote binding, even in local dev.
 
 Model IDs are free text; `GET /api/extensions/ai/models` can list them from the
-provider when the saved configuration allows it.
+provider once the configuration is saved. The dialog's **Load models** button
+saves the provider/base URL/key it shows first, then lists, so a new
+OpenAI-compatible setup never needs a model ID typed from memory.
 
 ## Routes
 
@@ -103,6 +105,9 @@ IDs; use the provider's current names.
 
 - `AiSettingsDialog` saves before testing a connection; a successful test shows
   the provider's reply.
+- **Load models** saves the form's provider/URL/key (not the model) and then
+  lists the provider's models; the first model fills an empty Model field.
+  Don't gate listing on a saved model or key — listing must work on first setup.
 - If the server cannot store keys (`ENCRYPTION_KEY` missing), the dialog says so
   and only Workers AI is offered.
 - `useAiRun` allows one request at a time and cancels on unmount.

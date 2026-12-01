@@ -42,6 +42,7 @@ function AiSettingsForm({ saved, onDone }: { saved: AiSettings; onDone: () => vo
 	const [replacingKey, setReplacingKey] = useState(!saved.hasKey);
 	const [removeKey, setRemoveKey] = useState(false);
 	const [testing, setTesting] = useState(false);
+	const [loadingModels, setLoadingModels] = useState(false);
 	const ids = { provider: useId(), key: useId(), model: useId(), url: useId(), models: useId() };
 
 	const p = AI_PROVIDERS[provider];
@@ -49,8 +50,9 @@ function AiSettingsForm({ saved, onDone }: { saved: AiSettings; onDone: () => vo
 	const keyStored = saved.hasKey && !providerChanged && !removeKey;
 	const showKeyInput = !keyStored || replacingKey;
 	// Models come from the provider with the saved key, so they're listed once settings are saved.
-	const canListModels = !providerChanged && (provider === "workers-ai" || (p.needsBaseUrl ? !!saved.baseUrl : saved.hasKey));
-	const models = useAiModels(canListModels);
+	const models = useAiModels(!providerChanged && (provider === "workers-ai" || (p.needsBaseUrl ? !!saved.baseUrl : saved.hasKey)));
+	// What's in the form is enough to ask the provider for its models, even before saving it.
+	const canLoadModels = provider === "workers-ai" || (p.needsBaseUrl ? !!baseUrl.trim() : !p.needsKey || keyStored || !!apiKey.trim());
 
 	useEffect(() => {
 		if (models.data?.length && !model) setModel(models.data[0]!.id);
@@ -75,6 +77,29 @@ function AiSettingsForm({ saved, onDone }: { saved: AiSettings; onDone: () => vo
 			onDone();
 		} catch (err) {
 			toast.error(`Couldn't save: ${(err as Error).message}`);
+		}
+	};
+
+	/**
+	 * Lists the provider's models from what's in the form. The server reads the saved settings,
+	 * so the form's provider, URL and key go in first (without touching the saved model); saving
+	 * also resets the cached list, which refetches it.
+	 */
+	const loadModels = async () => {
+		setLoadingModels(true);
+		try {
+			await save.mutateAsync({
+				...(providerChanged ? { provider } : {}),
+				...(p.needsBaseUrl ? { baseUrl: baseUrl.trim() || null } : {}),
+				...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
+			});
+			setApiKey("");
+			setReplacingKey(false);
+			setRemoveKey(false);
+		} catch (err) {
+			toast.error(`Couldn't save: ${(err as Error).message}`);
+		} finally {
+			setLoadingModels(false);
 		}
 	};
 
@@ -192,14 +217,15 @@ function AiSettingsForm({ saved, onDone }: { saved: AiSettings; onDone: () => vo
 			<div className="grid gap-2">
 				<div className="flex items-center justify-between">
 					<Label htmlFor={ids.model}>Model</Label>
-					{canListModels && (
+					{canLoadModels && (
 						<button
 							type="button"
 							className="flex items-center gap-1 text-xs text-primary hover:underline disabled:opacity-50"
-							onClick={() => void models.refetch()}
-							disabled={models.isFetching}
+							onClick={() => void loadModels()}
+							disabled={loadingModels || models.isFetching || save.isPending}
 						>
-							<RefreshCw className={models.isFetching ? "size-3 animate-spin" : "size-3"} aria-hidden /> Refresh list
+							<RefreshCw className={loadingModels || models.isFetching ? "size-3 animate-spin" : "size-3"} aria-hidden />
+							{models.data ? "Refresh list" : "Load models"}
 						</button>
 					)}
 				</div>
@@ -224,9 +250,13 @@ function AiSettingsForm({ saved, onDone }: { saved: AiSettings; onDone: () => vo
 						? `Couldn't list models: ${models.error.message}`
 						: models.data
 							? `${models.data.length} models available; type to search.`
-							: canListModels
+							: loadingModels || models.isFetching
 								? "Loading the provider's models…"
-								: "Save your key to see the provider's models, or type a model ID."}
+								: canLoadModels
+									? "Load the provider's models, or type a model ID."
+									: p.needsBaseUrl
+										? "Add the server URL to load its models, or type a model ID."
+										: "Add your API key to load the provider's models, or type a model ID."}
 				</p>
 			</div>
 

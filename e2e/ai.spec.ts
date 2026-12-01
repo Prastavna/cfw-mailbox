@@ -20,7 +20,20 @@ test("set up the AI Assistant from the extensions menu", async ({ page, request,
 	await dialog.getByLabel("Provider").selectOption("openai-compatible");
 	await dialog.getByLabel("Server URL").fill(FAKE_LLM_URL);
 	await dialog.getByLabel("API key (optional)").fill("sk-e2e-not-a-real-key");
-	await dialog.getByLabel("Model").fill(FAKE_LLM_MODEL);
+
+	// The models can be listed before anything is saved or a model is typed, so a new user
+	// never has to know a model ID to get started.
+	await expect(dialog.getByLabel("Model")).toHaveValue("");
+	await dialog.getByRole("button", { name: "Load models" }).click();
+	await expect(dialog.getByText("2 models available")).toBeVisible();
+	await expect(dialog.getByLabel("Model")).toHaveValue(FAKE_LLM_MODEL);
+
+	// Changing the model sticks, and refreshing the list doesn't undo it.
+	await dialog.getByLabel("Model").fill("fake-model-large");
+	await dialog.getByRole("button", { name: "Refresh list" }).click();
+	await expect(dialog.getByText("2 models available")).toBeVisible();
+	await expect(dialog.getByLabel("Model")).toHaveValue("fake-model-large");
+
 	await dialog.getByRole("button", { name: "Test" }).click();
 	await expect(toast(page, 'It works. OpenAI-compatible answered: "OK"')).toBeVisible();
 
@@ -30,6 +43,7 @@ test("set up the AI Assistant from the extensions menu", async ({ page, request,
 	await dialog.getByRole("switch", { name: "Turn on AI Assistant" }).click();
 	await dialog.getByRole("button", { name: "Save" }).click();
 	await expect(toast(page, "AI Assistant is on.")).toBeVisible();
+	expect(await (await request.get("/api/extensions/ai")).json()).toMatchObject({ model: "fake-model-large", baseUrl: FAKE_LLM_URL });
 
 	await page.getByRole("button", { name: "Extensions" }).click();
 	await expect(page.getByRole("button", { name: /AI Assistant/ })).toContainText("On");
