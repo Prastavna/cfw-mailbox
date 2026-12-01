@@ -1,3 +1,4 @@
+import { TEXT_LIMIT } from "../mailbox/keys";
 import type { ParsedMessage } from "./parse";
 import { htmlToText } from "./parse";
 
@@ -29,6 +30,10 @@ function base64(bytes: Uint8Array | ArrayBuffer | string): string {
 export function replyPayload(parsed: ParsedMessage, fallbackId: string, tag: string): string {
 	const files = parsed.attachments ?? [];
 	const size = files.reduce((n, a) => n + a.size, 0);
+	// The storage path already caps the text at TEXT_LIMIT; the webhook must not hand a
+	// sender's multi-megabyte body to the operator's endpoint instead. The full message
+	// stays in the mailbox and its raw copy.
+	const text = parsed.text?.trim() || htmlToText(parsed.html ?? "");
 	return JSON.stringify({
 		tag,
 		messageId: parsed.messageId || fallbackId,
@@ -36,7 +41,8 @@ export function replyPayload(parsed: ParsedMessage, fallbackId: string, tag: str
 		to: parsed.to.map((a) => a.address).filter(Boolean),
 		cc: parsed.cc.map((a) => a.address).filter(Boolean),
 		subject: parsed.subject,
-		text: parsed.text?.trim() || htmlToText(parsed.html ?? ""),
+		text: text.slice(0, TEXT_LIMIT),
+		textTruncated: text.length > TEXT_LIMIT,
 		autoSubmitted: parsed.autoSubmitted,
 		attachments:
 			size <= ATTACHMENTS_MAX

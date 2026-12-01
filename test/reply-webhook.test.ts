@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { handleInbound } from "../workers/email/inbound";
 import { parseMessage } from "../workers/email/parse";
 import { notifyReplyWebhook, replyPayload, webhookTransport } from "../workers/email/reply-webhook";
+import { TEXT_LIMIT } from "../workers/mailbox/keys";
 import { eml, inbound, makeMailbox } from "./helpers";
 
 const encode = (s: string) => new TextEncoder().encode(s);
@@ -30,8 +31,17 @@ describe("replyPayload", () => {
 		expect(payload.cc).toEqual(["person@example.test"]);
 		expect(payload.subject).toBe("Re: Order");
 		expect(payload.text).toBe("The document is attached.");
+		expect(payload.textTruncated).toBe(false);
 		expect(payload.autoSubmitted).toBe("auto-replied");
 		expect(payload.attachmentsOmitted).toBe(false);
+	});
+
+	it("bounds a sender's body at the storage limit", async () => {
+		const big = "x".repeat(TEXT_LIMIT + 10_000);
+		const parsed = await parseMessage(encode(eml({ to: "me@example.test", text: big })));
+		const payload = JSON.parse(replyPayload(parsed, "id", "tag")) as { text: string; textTruncated: boolean };
+		expect(payload.text).toHaveLength(TEXT_LIMIT);
+		expect(payload.textTruncated).toBe(true);
 	});
 
 	it("uses the stored message id when the reply has none", async () => {
