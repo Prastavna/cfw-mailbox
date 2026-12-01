@@ -1,4 +1,4 @@
-import type { ApiToken, Domain, EmailAddress, Mailbox, MailboxAccess, MailboxRole, Member, Scope } from "../../shared/api";
+import type { Alias, ApiToken, Domain, EmailAddress, Mailbox, MailboxAccess, MailboxRole, Member, Scope } from "../../shared/api";
 import type {
 	CreateWebhookRequest,
 	CreateWebhookResponse,
@@ -9,6 +9,7 @@ import type {
 	WebhookTestResult,
 } from "../../shared/webhooks";
 import { AI_PROVIDERS, type AiSettings, type TrackingSettings } from "../../shared/extensions";
+import { normalizeAddress } from "../../shared/address";
 import { seedAttachmentFile } from "./files";
 import { DEMO_DOMAINS, DEMO_USER, EXTRA_MEMBERS, LIVE_MAIL, type Person, SEED_MAILBOXES, type SeedMailbox } from "./seed";
 import { DemoMailbox, HttpError, type StoredAttachment, type StoredMessage, uid } from "./store";
@@ -19,6 +20,8 @@ export class DemoWorld {
 	domains: Domain[] = [];
 	mailboxes = new Map<string, { info: Mailbox; store: DemoMailbox }>();
 	members: Member[] = [];
+	/** Addresses that deliver to a mailbox without being one (admin: aliases). */
+	aliases: Alias[] = [];
 	ai: AiSettings = {
 		enabled: true,
 		provider: "workers-ai",
@@ -41,9 +44,10 @@ export class DemoWorld {
 
 	constructor() {
 		const created = Date.now() - 90 * 86_400_000;
-		this.domains = DEMO_DOMAINS.map((domain) => ({ domain, createdAt: created }));
+		this.domains = DEMO_DOMAINS.map((domain) => ({ domain, createdAt: created, catchAllMailboxId: null }));
 		for (const seed of SEED_MAILBOXES) this.seedMailbox(seed, created);
 		for (const m of EXTRA_MEMBERS) this.members.push({ mailboxId: m.mailboxId, userEmail: m.email, role: m.role, createdAt: created });
+		this.seedAliases();
 		this.seedTokens(created);
 		this.seedApprovals();
 		this.seedWebhooks(created);
@@ -61,8 +65,15 @@ export class DemoWorld {
 
 	accessible(): MailboxAccess[] {
 		return [...this.mailboxes.values()]
-			.map((m) => ({ ...m.info, role: "owner" as const }))
+			.map((m) => ({ ...m.info, role: "owner" as const, aliases: this.aliasesFor(m.info.id) }))
 			.sort((a, b) => a.domain.localeCompare(b.domain) || a.address.localeCompare(b.address));
+	}
+
+	private aliasesFor(mailboxId: string): string[] {
+		return this.aliases
+			.filter((a) => a.mailboxId === mailboxId)
+			.map((a) => a.address)
+			.sort();
 	}
 
 	mailbox(id: string): DemoMailbox {
@@ -75,7 +86,7 @@ export class DemoWorld {
 		const domain = raw.trim().toLowerCase();
 		if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(domain)) throw new HttpError(400, "Invalid domain");
 		if (this.domains.some((d) => d.domain === domain)) throw new HttpError(409, `Domain ${domain} already exists`);
-		const d = { domain, createdAt: Date.now() };
+		const d: Domain = { domain, createdAt: Date.now(), catchAllMailboxId: null };
 		this.domains.push(d);
 		this.domains.sort((a, b) => a.domain.localeCompare(b.domain));
 		return d;
@@ -83,6 +94,7 @@ export class DemoWorld {
 
 	removeDomain(domain: string) {
 		if ([...this.mailboxes.values()].some((m) => m.info.domain === domain)) throw new HttpError(409, `Domain ${domain} still has mailboxes`);
+		if (this.aliases.some((a) => a.address.endsWith(`@${domain}`))) throw new HttpError(409, `Domain ${domain} still has aliases`);
 		const before = this.domains.length;
 		this.domains = this.domains.filter((d) => d.domain !== domain);
 		if (before === this.domains.length) throw new HttpError(404, `Domain ${domain} not found`);
@@ -93,8 +105,9 @@ export class DemoWorld {
 		const domain = address.split("@")[1] ?? "";
 		if (!domain) throw new HttpError(400, "Invalid email address");
 		if (!this.domains.some((d) => d.domain === domain)) throw new HttpError(400, `Add the domain ${domain} before creating mailboxes on it`);
+		if (this.aliases.some((a) => a.address === address)) throw new HttpError(409, `${address} is an alias; remove the alias first`);
 		if ([...this.mailboxes.values()].some((m) => m.info.address === address)) throw new HttpError(409, `Mailbox ${address} already exists`);
-		const info: Mailbox = { id: `mbx-${uid().slice(0, 8)}`, address, domain, displayName: input.displayName.trim(), createdAt: Date.now() };
+		const info: Mailbox = { id: `mbx-${uid().slice(0, 8)}`, address, domain, displayName: input.displayName.trim(), createdAt: Date.now(), aliases: [] };
 		this.addStore(info);
 		if (input.ownerEmail) this.setMember(info.id, input.ownerEmail, "owner");
 		return info;
@@ -102,7 +115,54 @@ export class DemoWorld {
 
 	deleteMailbox(id: string) {
 		if (!this.mailboxes.delete(id)) throw new HttpError(404, "Mailbox not found");
+		this.aliases = this.aliases.filter((a) => a.mailboxId !== id);
+		for (const domain of this.domains) if (domain.catchAllMailboxId === id) domain.catchAllMailboxId = null;
 		this.members = this.members.filter((m) => m.mailboxId !== id);
+	}
+
+	// ---- Aliases and catch-all -----------------------------------------------------
+
+	listAliases(mailboxId?: string): Alias[] {
+		return [...this.aliases]
+			.filter((a) => !mailboxId || a.mailboxId === mailboxId)
+			.sort((a, b) => a.address.localeCompare(b.address))
+			.map((a) => ({ ...a }));
+	}
+
+	addAlias(raw: string, mailboxId: string): Alias {
+		const address = raw.trim().toLowerCase();
+		const domain = address.split("@")[1] ?? "";
+		if (!domain || !/^[^@\s]+@[^@\s]+$/.test(address)) throw new HttpError(400, "Invalid email address");
+		if (!this.domains.some((d) => d.domain === domain)) throw new HttpError(400, `Add the domain ${domain} before creating aliases on it`);
+		const mailbox = this.mailboxes.get(mailboxId);
+		if (!mailbox) throw new HttpError(404, "Mailbox not found");
+		if (this.aliases.some((a) => a.address === address)) throw new HttpError(409, `${address} is already an alias`);
+		if ([...this.mailboxes.values()].some((m) => m.info.address === address)) throw new HttpError(409, `${address} already belongs to a mailbox`);
+		const alias: Alias = { address, mailboxId };
+		this.aliases.push(alias);
+		mailbox.store.aliases = this.aliasesFor(mailboxId);
+		return { ...alias };
+	}
+
+	deleteAlias(raw: string): void {
+		const address = raw.trim().toLowerCase();
+		const alias = this.aliases.find((a) => a.address === address);
+		if (!alias) throw new HttpError(404, "Alias not found");
+		this.aliases = this.aliases.filter((a) => a !== alias);
+		const mailbox = this.mailboxes.get(alias.mailboxId);
+		if (mailbox) mailbox.store.aliases = this.aliasesFor(alias.mailboxId);
+	}
+
+	setCatchAll(rawDomain: string, mailboxId: string | null): Domain {
+		const domain = this.domains.find((d) => d.domain === rawDomain.trim().toLowerCase());
+		if (!domain) throw new HttpError(404, `Domain ${rawDomain} not found`);
+		if (mailboxId !== null) {
+			const mailbox = this.mailboxes.get(mailboxId);
+			if (!mailbox) throw new HttpError(404, "Mailbox not found");
+			if (mailbox.info.domain !== domain.domain) throw new HttpError(400, `The catch-all must be a mailbox on ${domain.domain}`);
+		}
+		domain.catchAllMailboxId = mailboxId;
+		return domain;
 	}
 
 	listMembers(mailboxId: string): Member[] {
@@ -341,6 +401,7 @@ export class DemoWorld {
 
 	private addStore(info: Mailbox): DemoMailbox {
 		const store = new DemoMailbox(info.id, info.address, info.displayName);
+		store.aliases = this.aliasesFor(info.id);
 		store.onSent = (m) => this.afterSend(store, m);
 		this.mailboxes.set(info.id, { info, store });
 		return store;
@@ -352,13 +413,29 @@ export class DemoWorld {
 	 */
 	private afterSend(sender: DemoMailbox, m: StoredMessage) {
 		const recipients = [...m.to, ...m.cc, ...m.bcc];
+		const localFor = (address: string) => {
+			const value = address.toLowerCase();
+			return [...this.mailboxes.values()].find((x) => x.info.address === value || x.store.aliases.includes(value));
+		};
 		for (const r of recipients) {
-			const local = [...this.mailboxes.values()].find((x) => x.info.address === r.address.toLowerCase());
+			const local = localFor(r.address);
 			if (local && local.store !== sender) {
-				setTimeout(() => local.store.receive({ from: sender.me, to: m.to, cc: m.cc, subject: m.subject, html: m.html ?? undefined, attachments: m.attachments }), 1500);
+				setTimeout(
+					() =>
+						local.store.receive({
+							from: sender.me,
+							to: m.to,
+							cc: m.cc,
+							subject: m.subject,
+							html: m.html ?? undefined,
+							attachments: m.attachments,
+							deliveredTo: r.address,
+						}),
+					1500,
+				);
 			}
 		}
-		const external = recipients.find((r) => ![...this.mailboxes.values()].some((x) => x.info.address === r.address.toLowerCase()));
+		const external = recipients.find((r) => !localFor(r.address));
 		if (!external || this.answered.has(m.threadId)) return;
 		this.answered.add(m.threadId);
 		const first = (external.name || external.address).split(/[\s@]/)[0];
@@ -386,6 +463,15 @@ export class DemoWorld {
 	}
 
 	// ---- Seeding ------------------------------------------------------------------------
+
+	/** A couple of aliases and a catch-all, so the admin page and the From picker have content. */
+	private seedAliases() {
+		if (!this.mailboxes.has("mbx-alex")) return;
+		this.addAlias("me@example.com", "mbx-alex");
+		this.addAlias("invoices@example.com", "mbx-alex");
+		if (this.mailboxes.has("mbx-hello")) this.addAlias("partners@example.org", "mbx-hello");
+		this.setCatchAll("example.com", "mbx-alex");
+	}
 
 	private seedTokens(created: number) {
 		const firstMailbox = SEED_MAILBOXES[0]?.id ?? "";
@@ -519,7 +605,7 @@ export class DemoWorld {
 
 	private seedMailbox(seed: SeedMailbox, created: number) {
 		const domain = seed.address.split("@")[1]!;
-		const store = this.addStore({ id: seed.id, address: seed.address, domain, displayName: seed.displayName, createdAt: created });
+		const store = this.addStore({ id: seed.id, address: seed.address, domain, displayName: seed.displayName, createdAt: created, aliases: [] });
 		store.settings.signature = seed.signature;
 		const labelIds = new Map<string, string>();
 		for (const l of seed.labels) labelIds.set(l.name, store.createLabel(l.name, l.color).id);
@@ -570,6 +656,7 @@ export class DemoWorld {
 					html: sm.html ?? null,
 					sentAt: at,
 					receivedAt: at,
+					deliveredTo: mine ? null : normalizeAddress(sm.to?.[0]?.[1] ?? store.address),
 					labels,
 					attachments,
 					authResults: mine ? null : { spf: "pass", dkim: "pass", dmarc: "pass" },

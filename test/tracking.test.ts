@@ -336,6 +336,7 @@ describe("migration", () => {
 			sql.exec("ALTER TABLE messages DROP COLUMN delivery_status");
 			// v15 added the webhook outbox.
 			sql.exec("DROP TABLE outbox_events");
+			sql.exec("ALTER TABLE messages DROP COLUMN delivered_to");
 			sql.exec("DELETE FROM _migrations WHERE version >= 10");
 			runMigrations(state.storage, MAILBOX_MIGRATIONS);
 
@@ -347,6 +348,7 @@ describe("migration", () => {
 			expect(columns).toContain("tracking_origin");
 			expect(columns).toContain("queued_by");
 			expect(columns).toContain("delivery_status");
+			expect(columns).toContain("delivered_to");
 			expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'message_opens'").toArray()).toHaveLength(1);
 			expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'approvals'").toArray()).toHaveLength(1);
 			expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'delivery_events'").toArray()).toHaveLength(1);

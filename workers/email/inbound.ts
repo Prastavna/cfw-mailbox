@@ -32,11 +32,13 @@ export async function handleInbound(message: InboundMessage, env: Env, ctx?: Pic
 	}
 
 	const recipient = splitSubaddress(message.to);
-	const mailboxEntry = await getRegistry(env).resolveAddress(recipient.address);
-	if (!mailboxEntry) {
+	// Exact mailbox, then an alias, then the domain's catch-all; null rejects as before.
+	const resolved = await getRegistry(env).resolveRecipient(recipient.address);
+	if (!resolved) {
 		message.setReject("Unknown recipient");
 		return;
 	}
+	const mailboxEntry = resolved.mailbox;
 
 	const raw = new Uint8Array(await new Response(message.raw).arrayBuffer());
 	const receivedAt = Date.now();
@@ -113,6 +115,7 @@ export async function handleInbound(message: InboundMessage, env: Env, ctx?: Pic
 			authResults: parsed.authResults,
 			attachments: attachments.map(({ content: _content, ...a }) => ({ ...a, r2Key: keys.attachment(a.id) })),
 			labelIds: [SystemLabel.INBOX, SystemLabel.UNREAD],
+			deliveredTo: resolved.deliveredTo,
 		};
 
 		const result = await mailbox.ingest(input);

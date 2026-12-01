@@ -17,6 +17,17 @@ export interface Mailbox {
 	domain: string;
 	displayName: string;
 	createdAt: number;
+	/**
+	 * Extra addresses that deliver to this mailbox, sorted. An alias is on a
+	 * domain this deployment serves and is not a mailbox's own address.
+	 */
+	aliases: string[];
+}
+
+/** An address that delivers to a mailbox without being a mailbox of its own. */
+export interface Alias {
+	address: string;
+	mailboxId: string;
 }
 
 export interface MailboxAccess extends Mailbox {
@@ -35,6 +46,8 @@ export interface Me {
 export interface Domain {
 	domain: string;
 	createdAt: number;
+	/** Mailbox that receives mail to an address on this domain with no mailbox or alias. */
+	catchAllMailboxId: string | null;
 }
 
 export interface Member {
@@ -165,6 +178,8 @@ export interface MessageDetail {
 	openTracking: OpenTracking | null;
 	/** The delivery ledger's summary for a sent message; null for received mail. */
 	delivery: DeliverySummary | null;
+	/** The envelope recipient this message was delivered to, without a plus tag. Received mail only. */
+	deliveredTo?: string | null;
 	/** Whether "Show original" is available (sent mail has no stored raw copy). */
 	hasRaw: boolean;
 }
@@ -236,6 +251,12 @@ export interface DraftFields {
 	html: string;
 	/** Saved preference for the Open Tracking extension. Omitted by older API clients. */
 	trackOpens?: boolean;
+	/**
+	 * The address this message is from: the mailbox's own address or one of its
+	 * aliases. Omitted means "the mailbox address", or for a reply the address it
+	 * was delivered to when that is an alias.
+	 */
+	from?: string;
 }
 
 export interface CreateDraftRequest extends Partial<DraftFields> {
@@ -246,6 +267,8 @@ export interface CreateDraftRequest extends Partial<DraftFields> {
 export interface DraftDetail extends DraftFields {
 	id: string;
 	threadId: string;
+	/** The address this draft sends from (the mailbox's own or one of its aliases). */
+	from: string;
 	trackOpens: boolean;
 	attachments: AttachmentInfo[];
 	/** Set while the message waits out the undo-send delay or its schedule. */

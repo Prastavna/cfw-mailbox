@@ -51,6 +51,8 @@ interface Initial {
 	subject: string;
 	body: string;
 	quote: string | null;
+	/** The address the message goes out from. */
+	from: string;
 	parent?: CreateDraftRequest["parent"];
 	attachments: AttachmentInfo[];
 	/** The attachments are a forward's originals, not yet copied into a draft. */
@@ -68,7 +70,16 @@ function ComposeFrame({ win, mailbox }: { win: ComposeWindow; mailbox: MailboxAc
 	const { update, close } = useComposeStore.getState();
 	const desktop = useMediaQuery("(min-width: 768px)");
 	const [initial, setInitial] = useState<Initial | null>(() =>
-		win.seed ? { ...win.seed, attachments: win.seed.inheritedAttachments, inherited: win.seed.inheritedAttachments.length > 0, sendError: null, trackOpens: false } : null,
+		win.seed
+			? {
+					...win.seed,
+					from: win.seed.from ?? mailbox.address,
+					attachments: win.seed.inheritedAttachments,
+					inherited: win.seed.inheritedAttachments.length > 0,
+					sendError: null,
+					trackOpens: false,
+				}
+			: null,
 	);
 
 	useEffect(() => {
@@ -194,6 +205,7 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 	const [to, setTo] = useState(initial.to);
 	const [cc, setCc] = useState(initial.cc);
 	const [bcc, setBcc] = useState(initial.bcc);
+	const [from, setFrom] = useState(initial.from);
 	const [showCc, setShowCc] = useState(initial.cc.length > 0);
 	const [showBcc, setShowBcc] = useState(initial.bcc.length > 0);
 	const [subject, setSubject] = useState(initial.subject);
@@ -223,7 +235,7 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 	const inherited = useRef(initial.inherited);
 	const queue = useRef<Promise<unknown>>(Promise.resolve());
 	const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-	const latest = useRef({ to, cc, bcc, subject, trackOpens: initial.trackOpens });
+	const latest = useRef({ to, cc, bcc, from, subject, trackOpens: initial.trackOpens });
 	const trackTouched = useRef(false);
 	const toRef = useRef<RecipientInputHandle>(null);
 	const ccRef = useRef<RecipientInputHandle>(null);
@@ -238,8 +250,8 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 
 	const fields = (): DraftFields => {
 		const valid = (list: EmailAddress[]) => list.filter((a) => isValidAddress(a.address));
-		const { to, cc, bcc, subject, trackOpens } = latest.current;
-		return { to: valid(to), cc: valid(cc), bcc: valid(bcc), subject, trackOpens, html: (editorRef.current?.getHTML() ?? initial.body) + (initial.quote ?? "") };
+		const { to, cc, bcc, subject, trackOpens, from } = latest.current;
+		return { to: valid(to), cc: valid(cc), bcc: valid(bcc), subject, trackOpens, from, html: (editorRef.current?.getHTML() ?? initial.body) + (initial.quote ?? "") };
 	};
 
 	// A new message follows "Track new messages by default"; a draft opened from the
@@ -500,9 +512,24 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 			)}
 			<div className="flex h-9 items-center border-b px-4 text-sm">
 				<span className="w-14 shrink-0 text-muted-foreground">From</span>
-				<span className="truncate">
-					{mailbox.displayName} &lt;{mailbox.address}&gt;
-				</span>
+				{mailbox.aliases.length > 0 ? (
+					<select
+						aria-label="From address"
+						className="h-8 min-w-0 max-w-full flex-1 truncate rounded-md border bg-transparent px-1 text-sm outline-none"
+						value={from}
+						onChange={(e) => setField("from", setFrom)(e.target.value)}
+					>
+						{[mailbox.address, ...mailbox.aliases].map((address) => (
+							<option key={address} value={address}>
+								{address === mailbox.address ? `${mailbox.displayName} <${address}>` : address}
+							</option>
+						))}
+					</select>
+				) : (
+					<span className="truncate">
+						{mailbox.displayName} &lt;{mailbox.address}&gt;
+					</span>
+				)}
 			</div>
 			<RecipientInput
 				ref={toRef}

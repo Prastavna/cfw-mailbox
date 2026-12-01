@@ -73,6 +73,8 @@ export interface StoredMessage {
 	html: string | null;
 	sentAt: number;
 	receivedAt: number;
+	/** Where the envelope delivered it, without a plus tag; null for mail this mailbox sent. */
+	deliveredTo: string | null;
 	labels: Set<string>;
 	attachments: StoredAttachment[];
 	authResults: MessageDetail["authResults"];
@@ -129,6 +131,8 @@ export class DemoMailbox {
 		allowedRecipients: [],
 	};
 	blockedSenders: BlockedSender[] = [];
+	/** Aliases that deliver here; the world keeps the directory copy in sync. */
+	aliases: string[] = [];
 	/** The delivery ledger, keyed by message id, mirroring delivery_events. */
 	deliveryEvents = new Map<string, DeliveryEvent[]>();
 	private listeners = new Set<(e: MailboxEvent) => void>();
@@ -364,6 +368,7 @@ export class DemoMailbox {
 			spamSignals: m.spamSignals ?? null,
 			openTracking: null,
 			delivery: m.labels.has("SENT") ? deliverySummary(this.eventsOf(m.id)) : null,
+			deliveredTo: m.deliveredTo,
 			hasRaw: m.hasRaw,
 		};
 	}
@@ -778,6 +783,15 @@ export class DemoMailbox {
 
 	// ---- Drafts ---------------------------------------------------------------------------
 
+	/** Validates a From address against this mailbox's own address and aliases. */
+	private assertFrom(raw: string): string {
+		const address = normalizeAddress(raw);
+		if (address !== this.address && !this.aliases.includes(address)) {
+			throw new HttpError(400, "A message can only be sent from this mailbox's own address or one of its aliases");
+		}
+		return address;
+	}
+
 	createDraft(request: CreateDraftRequest): DraftDetail {
 		const parent = request.parent ? this.messages.get(request.parent.messageId) : undefined;
 		if (request.parent && !parent) throw new HttpError(404, "The message you're replying to no longer exists");
@@ -785,11 +799,14 @@ export class DemoMailbox {
 		const now = Date.now();
 		const html = request.html ?? "";
 		const id = uid();
+		// A reply goes from the address it was delivered to when that is an alias.
+		const replyFrom = parent?.deliveredTo && this.aliases.includes(parent.deliveredTo) ? parent.deliveredTo : this.address;
+		const from = this.assertFrom(request.from ?? replyFrom);
 		this.messages.set(id, {
 			id,
 			threadId,
 			messageId: null,
-			from: this.me,
+			from: { name: this.displayName, address: from },
 			to: request.to ?? [],
 			cc: request.cc ?? [],
 			bcc: request.bcc ?? [],
@@ -798,6 +815,7 @@ export class DemoMailbox {
 			html,
 			sentAt: now,
 			receivedAt: now,
+			deliveredTo: null,
 			labels: new Set(["DRAFT"]),
 			attachments: request.parent?.kind === "forward" && parent ? parent.attachments.map((a) => ({ ...a, id: uid() })) : [],
 			authResults: null,
@@ -827,6 +845,7 @@ export class DemoMailbox {
 			bcc: m.bcc,
 			subject: m.subject,
 			html: m.html ?? "",
+			from: m.from.address,
 			trackOpens: false,
 			attachments: m.attachments.map(({ dataUrl: _, ...a }) => a),
 			sendAt,
@@ -853,6 +872,7 @@ export class DemoMailbox {
 			subject: fields.subject.replace(/[\r\n]+/g, " "),
 			html: fields.html,
 			text: htmlToText(fields.html),
+			from: fields.from === undefined ? m.from : { name: this.displayName, address: this.assertFrom(fields.from) },
 			sentAt: now,
 			receivedAt: now,
 			sendError: null,
@@ -889,6 +909,8 @@ export class DemoMailbox {
 
 	sendDraft(id: string, at?: number): SendResult {
 		const m = this.draft(id);
+		// The alias a draft sends from may have been removed since it was saved.
+		this.assertFrom(m.from.address);
 		const recipients = [...m.to, ...m.cc, ...m.bcc];
 		if (!recipients.length) throw new HttpError(400, "Add at least one recipient");
 		if (recipients.length > SEND_LIMITS.recipients) throw new HttpError(400, `At most ${SEND_LIMITS.recipients} recipients per message`);
@@ -1126,7 +1148,17 @@ export class DemoMailbox {
 	// ---- Incoming mail -------------------------------------------------------------------------
 
 	/** Delivers a message to this mailbox: threads it by subject, applies filters, notifies the UI. */
-	receive(input: { from: EmailAddress; to: EmailAddress[]; cc?: EmailAddress[]; subject: string; text?: string; html?: string; attachments?: StoredAttachment[] }): StoredMessage {
+	receive(input: {
+		from: EmailAddress;
+		to: EmailAddress[];
+		cc?: EmailAddress[];
+		subject: string;
+		text?: string;
+		html?: string;
+		attachments?: StoredAttachment[];
+		/** The envelope recipient; defaults to the first To address. */
+		deliveredTo?: string;
+	}): StoredMessage {
 		const now = Date.now();
 		const subject = normalizeSubject(input.subject);
 		const existing = [...this.threads.keys()]
@@ -1146,6 +1178,7 @@ export class DemoMailbox {
 			html: input.html ?? null,
 			sentAt: now,
 			receivedAt: now,
+			deliveredTo: normalizeAddress(input.deliveredTo ?? input.to[0]?.address ?? this.address),
 			labels: new Set(["INBOX", "UNREAD"]),
 			attachments: input.attachments ?? [],
 			authResults: { spf: "pass", dkim: "pass", dmarc: "pass" },

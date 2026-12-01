@@ -1,9 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, ChevronDown, ChevronRight, Globe, Inbox, Plus, Trash2, UserPlus } from "lucide-react";
+import { ArrowLeft, AtSign, ChevronDown, ChevronRight, Globe, Inbox, Plus, Trash2, UserPlus } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
 import { toast } from "sonner";
-import type { Domain, Mailbox, MailboxRole, Member } from "../../shared/api";
+import type { Alias, Domain, Mailbox, MailboxRole, Member } from "../../shared/api";
 import { ConfirmDialog } from "~/components/mail/LabelDialog";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
@@ -20,6 +20,7 @@ const adminKeys = {
 	domains: ["admin", "domains"] as const,
 	mailboxes: ["admin", "mailboxes"] as const,
 	members: (id: string) => ["admin", "members", id] as const,
+	aliases: (id: string) => ["admin", "aliases", id] as const,
 };
 
 /** Admin screen: domains this install serves, mailboxes on them, and who can open each. */
@@ -84,6 +85,7 @@ function useInvalidateAll() {
 
 function DomainsSection() {
 	const { data: domains } = useQuery({ queryKey: adminKeys.domains, queryFn: () => apiFetch<Domain[]>("/admin/domains") });
+	const { data: mailboxes } = useQuery({ queryKey: adminKeys.mailboxes, queryFn: () => apiFetch<Mailbox[]>("/admin/mailboxes") });
 	const invalidate = useInvalidateAll();
 	const [domain, setDomain] = useState("");
 	const [removing, setRemoving] = useState<string | null>(null);
@@ -105,18 +107,48 @@ function DomainsSection() {
 		},
 		onError: (err) => toast.error(err.message),
 	});
+	const setCatchAll = useMutation({
+		mutationFn: ({ domain, mailboxId }: { domain: string; mailboxId: string | null }) =>
+			apiFetch<Domain>(`/admin/domains/${encodeURIComponent(domain)}/catch-all`, {
+				method: "PUT",
+				body: JSON.stringify({ mailboxId }),
+			}),
+		onSuccess: (d) => {
+			toast(d.catchAllMailboxId ? `Catch-all for ${d.domain} updated.` : `Catch-all for ${d.domain} cleared.`);
+			invalidate();
+		},
+		onError: (err) => toast.error(err.message),
+	});
 
 	return (
 		<Section title="Domains" icon={Globe}>
 			<p className="text-muted-foreground mb-4 text-sm">
 				For each domain, turn on Cloudflare Email Routing and add a catch-all rule that sends to this Worker. Mail to addresses
-				without a mailbox is rejected.
+				without a mailbox or alias is rejected, unless the domain has a catch-all mailbox.
 			</p>
 			<ul className="mb-4 divide-y rounded-lg border">
 				{domains?.length === 0 && <li className="text-muted-foreground p-3 text-sm">No domains yet.</li>}
 				{domains?.map((d) => (
-					<li key={d.domain} className="flex items-center justify-between p-3 text-sm">
+					<li key={d.domain} className="flex flex-wrap items-center gap-x-3 gap-y-2 p-3 text-sm">
 						<span className="font-medium">{d.domain}</span>
+						<label className="ml-auto flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+							Catch-all
+							<select
+								aria-label={`Catch-all for ${d.domain}`}
+								value={d.catchAllMailboxId ?? ""}
+								onChange={(e) => setCatchAll.mutate({ domain: d.domain, mailboxId: e.target.value || null })}
+								className="h-7 min-w-0 max-w-[14rem] rounded-md border bg-transparent px-1 text-xs"
+							>
+								<option value="">None (reject)</option>
+								{mailboxes
+									?.filter((m) => m.domain === d.domain)
+									.map((m) => (
+										<option key={m.id} value={m.id}>
+											{m.address}
+										</option>
+									))}
+							</select>
+						</label>
 						<Button variant="ghost" size="icon-sm" onClick={() => setRemoving(d.domain)} aria-label={`Remove ${d.domain}`}>
 							<Trash2 className="size-4" />
 						</Button>
@@ -216,7 +248,12 @@ function MailboxesSection() {
 								<Trash2 className="size-4" />
 							</Button>
 						</div>
-						{open === m.id && <Members mailbox={m} />}
+						{open === m.id && (
+							<>
+								<Aliases mailbox={m} />
+								<Members mailbox={m} />
+							</>
+						)}
 					</li>
 				))}
 			</ul>
@@ -282,6 +319,98 @@ function MailboxesSection() {
 				onConfirm={() => remove.mutate(deleting!.id)}
 			/>
 		</Section>
+	);
+}
+
+function Aliases({ mailbox }: { mailbox: Mailbox }) {
+	const queryClient = useQueryClient();
+	const key = adminKeys.aliases(mailbox.id);
+	const { data: aliases } = useQuery({ queryKey: key, queryFn: () => apiFetch<Alias[]>(`/admin/aliases?mailboxId=${mailbox.id}`) });
+	const { data: domains } = useQuery({ queryKey: adminKeys.domains, queryFn: () => apiFetch<Domain[]>("/admin/domains") });
+	const [local, setLocal] = useState("");
+	const [domain, setDomain] = useState(mailbox.domain);
+	const chosenDomain = domain || mailbox.domain;
+	const refresh = () => {
+		queryClient.invalidateQueries({ queryKey: key });
+		queryClient.invalidateQueries({ queryKey: adminKeys.mailboxes });
+		queryClient.invalidateQueries({ queryKey: queryKeys.me });
+	};
+
+	const save = useMutation({
+		mutationFn: () =>
+			apiFetch<Alias>("/admin/aliases", {
+				method: "POST",
+				body: JSON.stringify({ address: `${local.trim()}@${chosenDomain}`, mailboxId: mailbox.id }),
+			}),
+		onSuccess: (a) => {
+			toast(`Added alias ${a.address}.`);
+			setLocal("");
+			refresh();
+		},
+		onError: (err) => toast.error(err.message),
+	});
+	const remove = useMutation({
+		mutationFn: (address: string) => apiFetch(`/admin/aliases/${encodeURIComponent(address)}`, { method: "DELETE" }),
+		onSuccess: (_, address) => {
+			toast(`Removed ${address}.`);
+			refresh();
+		},
+		onError: (err) => toast.error(err.message),
+	});
+
+	return (
+		<div className="border-t bg-mail-canvas/50 px-9 py-3">
+			<p className="text-muted-foreground mb-2 flex items-center gap-1.5 text-xs">
+				<AtSign className="size-3.5" aria-hidden /> Aliases: other addresses on a served domain that deliver here.
+			</p>
+			<ul className="mb-3 flex flex-col gap-1">
+				{aliases?.length === 0 && <li className="text-muted-foreground text-sm">No aliases yet.</li>}
+				{aliases?.map((a) => (
+					<li key={a.address} className="flex items-center gap-2">
+						<span className="flex-1 truncate">{a.address}</span>
+						<Button
+							variant="ghost"
+							size="icon-xs"
+							onClick={() => remove.mutate(a.address)}
+							aria-label={`Remove alias ${a.address}`}
+						>
+							<Trash2 className="size-3.5" />
+						</Button>
+					</li>
+				))}
+			</ul>
+			<form
+				className="flex flex-wrap items-center gap-2"
+				onSubmit={(e) => {
+					e.preventDefault();
+					save.mutate();
+				}}
+			>
+				<Input
+					placeholder="alias"
+					value={local}
+					onChange={(e) => setLocal(e.target.value)}
+					aria-label="Alias local part"
+					className="h-7 min-w-0 max-w-[12rem] flex-1"
+				/>
+				<span className="text-muted-foreground text-xs">@</span>
+				<select
+					aria-label="Alias domain"
+					value={chosenDomain}
+					onChange={(e) => setDomain(e.target.value)}
+					className="h-7 min-w-0 max-w-[12rem] rounded-md border bg-transparent px-1 text-xs"
+				>
+					{domains?.map((d) => (
+						<option key={d.domain} value={d.domain}>
+							{d.domain}
+						</option>
+					))}
+				</select>
+				<Button type="submit" size="sm" disabled={!local.trim() || save.isPending}>
+					<Plus className="size-3.5" /> Add alias
+				</Button>
+			</form>
+		</div>
 	);
 }
 

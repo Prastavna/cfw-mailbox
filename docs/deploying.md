@@ -13,7 +13,7 @@
 4. Optional: to use the [MCP endpoint](mcp.md) from a command-line AI client, set `MCP_TOKEN` (and optionally `MCP_USER_EMAIL`) and give clients the bearer token. Leave it unset to disable token access.
 5. Optional: to offer Open Tracking, set `TRACKING_SECRET` (any long random string) and follow [Open tracking and Access](#open-tracking-and-access) below.
 6. Only if you're migrating from agentic-inbox: set `IMPORT_TOKEN` to at least 32 random characters (`openssl rand -hex 32`). It enables `/internal/import`, which can create mailboxes and write mail into any of them. Leave it unset otherwise, and delete it once the migration is done.
-7. For each domain, enable **Email Routing** and add a catch-all rule that sends to this Worker. Mail to addresses that have no mailbox is rejected.
+7. For each domain, enable **Email Routing** and add a catch-all rule that sends to this Worker. Mail to addresses that have no mailbox is rejected. If you give a domain a **catch-all mailbox** in *Manage mailboxes*, unknown addresses on it are delivered there instead; add the aliases you need on the same page.
 8. Enable **Email Service** sending for each domain (`npx wrangler email sending enable example.com`). Until a domain is onboarded, sending from it fails with a message saying so, and the draft stays in Drafts.
 
 `.dev.vars.example` lists the secrets. Workers Builds and the Deploy button keep redeploying from your repository's default branch.

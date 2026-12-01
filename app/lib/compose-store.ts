@@ -10,6 +10,7 @@ import type {
 	MessageDetail,
 	SendResult,
 } from "../../shared/api";
+import { normalizeAddress } from "../../shared/address";
 import { apiFetch, ApiRequestError, apiUrl, queryKeys } from "./api";
 import { initialBody, prefixSubject, quoteBlock, quoteDate, replyRecipients, textToHtml } from "./compose";
 import { API_REDIRECT, handleExpiredSession, isSessionExpired, setUnsavedWorkCheck } from "./session";
@@ -24,6 +25,8 @@ export interface ComposeSeed {
 	body: string;
 	/** Quoted reply / forwarded message, appended below the body. */
 	quote: string | null;
+	/** The address to send from: the mailbox's own or one of its aliases. */
+	from?: string;
 	parent?: CreateDraftRequest["parent"];
 	/** A forward's attachments, copied into the draft when it's first saved. */
 	inheritedAttachments: AttachmentInfo[];
@@ -136,7 +139,7 @@ async function quotableHtml(message: MessageDetail, keepInlineImages: boolean): 
 }
 
 /** Opens compose windows for this mailbox: new message, reply, reply all, forward, or an existing draft. */
-export function useComposer(mailbox: { id: string; address: string }) {
+export function useComposer(mailbox: { id: string; address: string; aliases: string[] }) {
 	const { data: settings } = useSettings(mailbox.id);
 	const open = useComposeStore((s) => s.open);
 	const signature = settings?.signature ?? "";
@@ -149,18 +152,21 @@ export function useComposer(mailbox: { id: string; address: string }) {
 					mailboxId: mailbox.id,
 					draftId: null,
 					title: "New Message",
-					seed: { to: [], cc: [], bcc: [], subject: "", body, quote: null, inheritedAttachments: [], ...seed },
+					seed: { to: [], cc: [], bcc: [], subject: "", body, quote: null, from: mailbox.address, inheritedAttachments: [], ...seed },
 				});
 			},
 			async reply(message: MessageDetail, all = false) {
 				const { to, cc } = replyRecipients(message, mailbox.address, all);
 				const quote = quoteBlock(message, await quotableHtml(message, false), "reply", quoteDate);
 				const subject = prefixSubject(message.subject, "Re");
+				// Reply from the address the message was sent to, when it is one of this mailbox's aliases.
+				const delivered = message.deliveredTo ? normalizeAddress(message.deliveredTo) : null;
+				const from = delivered && mailbox.aliases.includes(delivered) ? delivered : mailbox.address;
 				open({
 					mailboxId: mailbox.id,
 					draftId: null,
 					title: subject,
-					seed: { to, cc, bcc: [], subject, body, quote, parent: { messageId: message.id, kind: "reply" }, inheritedAttachments: [] },
+					seed: { to, cc, bcc: [], subject, body, quote, from, parent: { messageId: message.id, kind: "reply" }, inheritedAttachments: [] },
 				});
 			},
 			async forward(message: MessageDetail) {
@@ -177,6 +183,7 @@ export function useComposer(mailbox: { id: string; address: string }) {
 						subject,
 						body,
 						quote,
+						from: mailbox.address,
 						parent: { messageId: message.id, kind: "forward" },
 						inheritedAttachments: message.attachments,
 					},
@@ -186,7 +193,7 @@ export function useComposer(mailbox: { id: string; address: string }) {
 				open({ mailboxId: mailbox.id, draftId, title, seed: null });
 			},
 		};
-	}, [open, mailbox.id, mailbox.address, signature]);
+	}, [open, mailbox.id, mailbox.address, mailbox.aliases, signature]);
 }
 
 export type Composer = ReturnType<typeof useComposer>;

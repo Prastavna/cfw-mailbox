@@ -39,6 +39,15 @@ export function createDemoServer(world: DemoWorld) {
 	on("GET", "/admin/domains", () => world.domains);
 	on("POST", "/admin/domains", async ({ body }) => world.addDomain((await body()).domain), 201);
 	on("DELETE", "/admin/domains/:d", ({ params }) => void world.removeDomain(decodeURIComponent(params[0]!)));
+	on("PUT", "/admin/domains/:d/catch-all", async ({ params, body }) =>
+		world.setCatchAll(decodeURIComponent(params[0]!), (await body()).mailboxId ?? null),
+	);
+	on("GET", "/admin/aliases", ({ url }) => world.listAliases(url.searchParams.get("mailboxId") ?? undefined));
+	on("POST", "/admin/aliases", async ({ body }) => {
+		const { address, mailboxId } = await body();
+		return world.addAlias(address, mailboxId);
+	}, 201);
+	on("DELETE", "/admin/aliases/:address", ({ params }) => void world.deleteAlias(decodeURIComponent(params[0]!)));
 	on("GET", "/admin/mailboxes", () => world.accessible().map(({ role: _, ...m }) => m));
 	on("POST", "/admin/mailboxes", async ({ body }) => world.createMailbox(await body()), 201);
 	on("DELETE", "/admin/mailboxes/:id", ({ params }) => void world.deleteMailbox(params[0]!));

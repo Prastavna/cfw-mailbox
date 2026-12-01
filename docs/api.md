@@ -5,7 +5,7 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | Method | Path | Who |
 |---|---|---|
 | GET | `/api/health` | anyone |
-| GET | `/api/me` | signed in (for a token: its email, mailboxes and `isAdmin` from its scopes) |
+| GET | `/api/me` | signed in (for a token: its email, mailboxes, each mailbox's `aliases`, and `isAdmin` from its scopes) |
 | GET/POST | `/api/tokens` `{name, email, scopes, mailboxIds?, expiresInDays?}` | admin (or a token with the `admin` scope); the secret is in the `POST` response only |
 | DELETE | `/api/tokens/:id` | admin (or `admin` scope); revokes the token |
 | GET/POST | `/api/webhooks` `{name, url, events, mailboxIds?, enabled?}` | admin or `webhooks:manage`; the `POST` response contains the signing secret, shown once |
@@ -16,6 +16,9 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | POST | `/api/webhooks/deliveries/:deliveryId/retry` | admin or `webhooks:manage`; queues and tries it once now |
 | GET (SSE) | `/api/events?mailbox=&since=` | signed in with `mail:read` (repeatable `mailbox`, or every accessible one, at most 20) |
 | GET/POST/DELETE | `/api/admin/domains[/:domain]` | admin |
+| PUT | `/api/admin/domains/:domain/catch-all` `{mailboxId \| null}` | admin (the mailbox must be on that domain) |
+| GET/POST | `/api/admin/aliases[?mailboxId=]` `{address, mailboxId}` | admin (aliases on a served domain; the address must not be a mailbox or another alias) |
+| DELETE | `/api/admin/aliases/:address` | admin |
 | GET/POST/DELETE | `/api/admin/mailboxes[/:id]` | admin |
 | GET/PUT/DELETE | `/api/admin/mailboxes/:id/members[/:email]` | admin |
 | GET | `/api/mailboxes/:id/labels` | mailbox member (with total/unread counts) |
@@ -51,7 +54,7 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | GET | `/api/mailboxes/:id/address-book.vcf` | mailbox member (export as vCard 3.0) |
 | GET/POST | `/api/mailboxes/:id/filters` `{query, actions, applyToExisting?}` | mailbox member |
 | DELETE | `/api/mailboxes/:id/filters/:filterId` | mailbox member |
-| POST | `/api/mailboxes/:id/drafts` `{to, cc, bcc, subject, html, trackOpens?, parent?: {messageId, kind: "reply"\|"forward"}}` | mailbox member |
+| POST | `/api/mailboxes/:id/drafts` `{to, cc, bcc, subject, html, trackOpens?, from?, parent?: {messageId, kind: "reply"\|"forward"}}` | mailbox member (`from` is the mailbox address or one of its aliases) |
 | GET/PUT/DELETE | `/api/mailboxes/:id/drafts/:draftId` | mailbox member (open, save, discard; `trackOpens` is the Open Tracking preference) |
 | POST/DELETE | `/api/mailboxes/:id/drafts/:draftId/attachments[/:attachmentId]` | mailbox member (upload: raw body, `?filename=`) |
 | POST | `/api/mailboxes/:id/drafts/:draftId/send` `{at?}` | mailbox member (`at` schedules the send; without it the undo-send delay applies) |
@@ -85,6 +88,14 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | POST | `/api/push/test` `{endpoint}` | signed in (sends a sample notification) |
 
 `threads?label=` takes a label ID or `ALL` (All Mail). Threads in Trash or Spam are hidden from every other view and from the counts.
+
+## Aliases and catch-all
+
+Incoming mail is routed by address: an exact mailbox first, then an alias (`aliases`), then the domain's catch-all (`domains.catch_all_mailbox_id`), and otherwise rejected as an unknown recipient. A plus tag (`user+tag@domain`) is stripped before routing and still reaches the same recipient. Only domains this deployment serves can carry aliases or a catch-all, and a catch-all must be a mailbox on that same domain.
+
+Everyone who can open a mailbox sees its aliases in `GET /api/me` (`mailbox.aliases`, sorted). A mailbox may not be created at an alias's address, aliases may not duplicate a mailbox or another alias, and deleting a mailbox deletes its aliases and clears any catch-all pointing at it. Deleting a domain still refuses while it has mailboxes.
+
+A received message's `MessageDetail.deliveredTo` is the envelope address that reached the mailbox, without the plus tag — an alias or, for unknown addresses, the catch-all address. A draft's `from` may only be the mailbox's own address or one of its aliases; anything else answers `400`, at create, update and send time. Replying to mail delivered to an alias starts the draft from that alias; new mail and everything else starts from the mailbox address.
 
 ## Webhooks
 

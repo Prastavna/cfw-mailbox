@@ -465,4 +465,13 @@ export const MAILBOX_MIGRATIONS: readonly Migration[] = [
 			CREATE INDEX idx_outbox_events_id ON outbox_events(id);
 		`,
 	},
+	{
+		version: 16,
+		name: "delivered-to",
+		sql: `
+			-- The envelope recipient this message was delivered to, without a plus tag.
+			-- A reply defaults its From to this address when it is one of the mailbox's aliases.
+			ALTER TABLE messages ADD COLUMN delivered_to TEXT;
+		`,
+	},
 ];

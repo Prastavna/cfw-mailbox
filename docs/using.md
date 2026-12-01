@@ -26,6 +26,12 @@ The search box has an options panel that builds these for you.
 
 Compose like Gmail: rich text, attachments, a signature, and drafts that save themselves. **Send** goes out at once (or after the undo-send delay set in Settings). The arrow beside it opens **Schedule send**: pick tomorrow morning, tomorrow afternoon, Monday morning or any date and time. A scheduled message waits under **Scheduled** in the sidebar and goes out through the mailbox's alarm. Open it to edit: the schedule is cancelled and it becomes a draft again. **Undo** in the toast cancels the schedule.
 
+### Aliases, catch-all and the From line
+
+A mailbox can answer at more than one address. An admin adds **aliases** under **Manage mailboxes**: extra addresses on a domain this install serves that deliver to the same mailbox, with all its mail, labels, filters and settings. A domain can also have one **catch-all** mailbox: mail to an address with no mailbox or alias on that domain lands there instead of being rejected. The catch-all is set per domain on the same admin page. Without one, an unknown address is still refused, which is what most deployments want.
+
+When a mailbox has aliases, the composer shows a small **From** menu above the recipients. It lists the mailbox's own address and its aliases; the choice is saved with the draft and used when the message goes out, with the mailbox's display name. Replying to mail that arrived at an alias starts with that alias selected; new messages start from the mailbox address. An alias can be removed at any time, but a draft still holding it as its From can't be sent until you pick another address.
+
 Attachments open in a preview first: images, PDFs and plain text (HTML, SVG and anything scriptable is never rendered, only downloaded). **Download all** puts every attachment of a message in one ZIP.
 
 The printer button in a conversation's toolbar prints the whole thread: headers, sanitised bodies and the attachment names.

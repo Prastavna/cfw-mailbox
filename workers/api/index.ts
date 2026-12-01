@@ -58,6 +58,8 @@ const CreateMailboxBody = z.object({
 	displayName: z.string().trim().min(1).max(100),
 	ownerEmail: addressSchema.optional(),
 });
+const CreateAliasBody = z.object({ address: addressSchema, mailboxId: z.string().min(1).max(100) });
+const CatchAllBody = z.object({ mailboxId: z.string().min(1).max(100).nullable() });
 const SetMemberBody = z.object({ email: addressSchema, role: z.enum(["owner", "member", "viewer"]) });
 const ListThreadsQuery = z.object({
 	label: z.string().min(1).max(100).default("INBOX"),
@@ -116,6 +118,8 @@ const DraftFieldsBody = z.object({
 	subject: z.string().max(SEND_LIMITS.subjectChars).default(""),
 	html: z.string().max(MAX_DRAFT_HTML, "The message is too long").default(""),
 	trackOpens: z.boolean().optional(),
+	/** The mailbox's own address or one of its aliases. */
+	from: addressSchema.optional(),
 });
 const CreateDraftBody = DraftFieldsBody.extend({
 	parent: z.object({ messageId: Id, kind: z.enum(["reply", "forward"]) }).optional(),
@@ -408,6 +412,25 @@ admin.post("/domains", async (c) => {
 });
 admin.delete("/domains/:domain", async (c) => {
 	unwrap(await getRegistry(c.env).removeDomain(c.req.param("domain")));
+	return c.body(null, 204);
+});
+// Where mail to an address with no mailbox or alias on this domain goes.
+admin.put("/domains/:domain/catch-all", async (c) => {
+	const { mailboxId } = await parseBody(c.req.raw, CatchAllBody);
+	return c.json(unwrap(await getRegistry(c.env).setCatchAll(c.req.param("domain"), mailboxId)));
+});
+
+// Extra addresses that deliver to a mailbox.
+admin.get("/aliases", async (c) => {
+	const mailboxId = c.req.query("mailboxId") || undefined;
+	return c.json(await getRegistry(c.env).listAliases(mailboxId));
+});
+admin.post("/aliases", async (c) => {
+	const { address, mailboxId } = await parseBody(c.req.raw, CreateAliasBody);
+	return c.json(unwrap(await getRegistry(c.env).createAlias(address, mailboxId)), 201);
+});
+admin.delete("/aliases/:address", async (c) => {
+	unwrap(await getRegistry(c.env).deleteAlias(c.req.param("address")));
 	return c.body(null, 204);
 });
 

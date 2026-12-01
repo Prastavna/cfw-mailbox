@@ -83,6 +83,12 @@ export interface IngestInput {
 	attachments: (AttachmentInfo & { r2Key: string })[];
 	labelIds: string[];
 	/**
+	 * The envelope recipient this message was delivered to, without a plus tag
+	 * (an alias or a catch-all address, possibly unknown to the directory). A
+	 * reply defaults its From to it when it is one of the mailbox's aliases.
+	 */
+	deliveredTo?: string | null;
+	/**
 	 * Mail copied from another server (an import). It is stored like any other
 	 * message but never emits a `message.received` webhook. `importMessage`
 	 * bypasses this entirely; this flag is for importers that reuse `ingest`.
@@ -176,6 +182,7 @@ type MessageRow = {
 	last_opened_at: number | null;
 	has_raw: number;
 	delivery_status: string | null;
+	delivered_to: string | null;
 };
 
 type AttachmentRow = {
@@ -624,8 +631,8 @@ export class MailboxDO extends DurableObject<Env> {
 		this.sql.exec(
 			`INSERT INTO messages (id, thread_id, message_id, in_reply_to, "references", from_address, from_name,
 				"to", cc, bcc, reply_to, subject, snippet, text_body, html_body, html_key, raw_key, size,
-				has_attachments, auth_results, sent_at, received_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				has_attachments, auth_results, sent_at, received_at, delivered_to)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			input.id,
 			threadId,
 			input.messageId,
@@ -648,6 +655,7 @@ export class MailboxDO extends DurableObject<Env> {
 			input.authResults ? JSON.stringify(input.authResults) : null,
 			input.sentAt,
 			input.receivedAt,
+			input.deliveredTo ?? null,
 		);
 		for (const ref of refs) this.sql.exec("INSERT OR IGNORE INTO message_refs (ref, message_id) VALUES (?, ?)", ref, input.id);
 		const labelAddedAt = Date.now();
@@ -881,7 +889,7 @@ export class MailboxDO extends DurableObject<Env> {
 					m.subject, m.snippet, m.text_body, m.html_body, m.html_key, m.auth_results, m.spam_signals, m.sent_at, m.received_at,
 					m.track_opens, m.tracking_origin,
 					o.open_count, o.first_opened_at, o.last_opened_at,
-					m.raw_key IS NOT NULL AS has_raw, m.delivery_status,
+					m.raw_key IS NOT NULL AS has_raw, m.delivery_status, m.delivered_to,
 					(SELECT group_concat(label_id) FROM message_labels WHERE message_id = m.id) AS label_ids
 				 FROM messages m
 				 LEFT JOIN message_opens o ON o.message_id = m.id
@@ -942,6 +950,7 @@ export class MailboxDO extends DurableObject<Env> {
 								clicked: engagement.get(m.id)?.clicked ?? false,
 							}
 						: null,
+					deliveredTo: m.delivered_to,
 					hasRaw: !!m.has_raw,
 				};
 			}),
@@ -1273,6 +1282,24 @@ export class MailboxDO extends DurableObject<Env> {
 
 	// ---- Drafts ----------------------------------------------------------------
 
+	/** The addresses this mailbox may send from: its own, then its aliases. */
+	private async ownAddresses(): Promise<{ address: string; aliases: string[] } | null> {
+		const mailboxId = this.ctx.id.name;
+		if (!mailboxId) return null;
+		const entry = await getRegistry(this.env).getMailbox(mailboxId);
+		return entry ? { address: entry.address, aliases: entry.aliases } : null;
+	}
+
+	/** Validates a draft's From against the mailbox's own address and aliases. */
+	private async chosenFrom(raw: string | undefined): Promise<Result<string>> {
+		const own = await this.ownAddresses();
+		if (!own) return fail("not_found", "Mailbox not found");
+		const address = raw ? normalizeAddress(raw) : own.address;
+		return address === own.address || own.aliases.includes(address)
+			? ok(address)
+			: fail("invalid", "A message can only be sent from this mailbox's own address or one of its aliases");
+	}
+
 	/**
 	 * Creates a draft. Replies and forwards join the parent's thread and carry
 	 * In-Reply-To/References; forwards also copy the parent's attachments.
@@ -1283,16 +1310,23 @@ export class MailboxDO extends DurableObject<Env> {
 		request: CreateDraftRequest;
 	}): Promise<Result<DraftDetail>> {
 		const { request } = input;
-		let parent: { thread_id: string; message_id: string | null; references: string | null } | undefined;
+		let parent: { thread_id: string; message_id: string | null; references: string | null; delivered_to: string | null } | undefined;
 		if (request.parent) {
 			parent = this.sql
-				.exec<{ thread_id: string; message_id: string | null; references: string | null }>(
-					`SELECT thread_id, message_id, "references" FROM messages WHERE id = ?`,
+				.exec<{ thread_id: string; message_id: string | null; references: string | null; delivered_to: string | null }>(
+					`SELECT thread_id, message_id, "references", delivered_to FROM messages WHERE id = ?`,
 					request.parent.messageId,
 				)
 				.toArray()[0];
 			if (!parent) return fail("not_found", "The message you're replying to no longer exists");
 		}
+
+		// A reply goes out from the address it was delivered to when that is one of
+		// this mailbox's aliases; otherwise, and for new mail, from the mailbox itself.
+		const own = await this.ownAddresses();
+		const replyFrom = parent?.delivered_to && own?.aliases.includes(parent.delivered_to) ? parent.delivered_to : undefined;
+		const chosenFrom = await this.chosenFrom(request.from ?? replyFrom);
+		if (!chosenFrom.ok) return chosenFrom;
 
 		const id = crypto.randomUUID();
 		const keys = messageKeys(input.mailboxId, id);
@@ -1331,8 +1365,8 @@ export class MailboxDO extends DurableObject<Env> {
 				messageId: null,
 				inReplyTo: parent?.message_id ?? null,
 				references: references.slice(-MAX_REFERENCES),
-				from: input.sender,
 				...fields,
+				from: { name: input.sender.name, address: chosenFrom.value },
 				replyTo: [],
 				sentAt: now,
 				receivedAt: now,
@@ -1375,6 +1409,7 @@ export class MailboxDO extends DurableObject<Env> {
 			bcc: JSON.parse(row.bcc),
 			subject: row.subject,
 			html: row.html_body ?? "",
+			from: row.from_address,
 			trackOpens: !!row.track_opens,
 			attachments: this.attachmentsOf(id),
 			sendAt,
@@ -1406,6 +1441,8 @@ export class MailboxDO extends DurableObject<Env> {
 	async updateDraft(id: string, fields: DraftFields): Promise<Result<DraftDetail>> {
 		const problem = this.draftProblem(id);
 		if (problem) return problem;
+		const chosenFrom = fields.from === undefined ? null : await this.chosenFrom(fields.from);
+		if (chosenFrom && !chosenFrom.ok) return chosenFrom;
 		const subject = cleanSubject(fields.subject);
 		const text = htmlToText(fields.html);
 		const now = Date.now();
@@ -1417,6 +1454,7 @@ export class MailboxDO extends DurableObject<Env> {
 			this.sql.exec(
 				`UPDATE messages SET "to" = ?, cc = ?, bcc = ?, subject = ?, html_body = ?, text_body = ?, snippet = ?,
 					size = ?, sent_at = ?, received_at = ?, send_error = NULL,
+					from_address = coalesce(?, from_address),
 					track_opens = coalesce(?, track_opens)
 				 WHERE id = ?`,
 				JSON.stringify(fields.to),
@@ -1429,6 +1467,7 @@ export class MailboxDO extends DurableObject<Env> {
 				fields.html.length + attachmentBytes,
 				now,
 				now,
+				chosenFrom ? chosenFrom.value : null,
 				fields.trackOpens === undefined ? null : fields.trackOpens ? 1 : 0,
 				id,
 			);
@@ -1737,6 +1776,14 @@ export class MailboxDO extends DurableObject<Env> {
 		const problem = this.draftProblem(id);
 		if (problem) return problem;
 		const row = this.draftRow(id)!;
+		// The alias a draft sends from may have been removed since it was saved.
+		const own = await this.ownAddresses();
+		if (own) {
+			const from = normalizeAddress(row.from_address);
+			if (from !== own.address && !own.aliases.includes(from)) {
+				return fail("invalid", "This draft's From address is no longer one of this mailbox's addresses");
+			}
+		}
 		const { at, trackingOrigin } = options;
 		const recipients = [...JSON.parse(row.to), ...JSON.parse(row.cc), ...JSON.parse(row.bcc)] as EmailAddress[];
 		if (!recipients.length) return fail("invalid", "Add at least one recipient");

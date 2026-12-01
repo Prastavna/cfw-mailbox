@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { and, asc, desc, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { drizzle, type DrizzleSqliteDODatabase } from "drizzle-orm/durable-sqlite";
-import type { ApiToken, Domain, Mailbox, MailboxAccess, MailboxRole, Member, Scope } from "../../shared/api";
+import type { Alias, ApiToken, Domain, Mailbox, MailboxAccess, MailboxRole, Member, Scope } from "../../shared/api";
 import {
 	type WebhookDelivery,
 	type WebhookDeliverySummary,
@@ -26,6 +26,7 @@ import {
 } from "../webhooks/delivery";
 import { webhookTransport } from "../webhooks/transport";
 import {
+	aliases,
 	apiTokens,
 	domains,
 	mailboxes,
@@ -37,6 +38,7 @@ import {
 	webhookDeliveries,
 	webhookEndpoints,
 } from "./schema";
+import { splitSubaddress } from "../email/subaddress";
 
 /**
  * The single, global directory: which domains this install serves, which
@@ -70,23 +72,88 @@ export class RegistryDO extends DurableObject<Env> {
 		const domain = normalizeDomain(rawDomain);
 		const inUse = this.db.select({ id: mailboxes.id }).from(mailboxes).where(eq(mailboxes.domain, domain)).limit(1).get();
 		if (inUse) return { ok: false, code: "conflict", message: `Domain ${domain} still has mailboxes` };
+		const aliasInUse = this.db
+			.select({ address: aliases.address })
+			.from(aliases)
+			.all()
+			.some((row) => domainOf(row.address) === domain);
+		if (aliasInUse) return { ok: false, code: "conflict", message: `Domain ${domain} still has aliases` };
 		const deleted = this.db.delete(domains).where(eq(domains.domain, domain)).returning().get();
 		return deleted ? ok(null) : { ok: false, code: "not_found", message: `Domain ${domain} not found` };
 	}
 
 	// ---- Mailboxes -------------------------------------------------------
 
+	/** A mailbox row without its aliases, for internal checks. */
+	private mailboxRow(id: string): typeof mailboxes.$inferSelect | undefined {
+		return this.db.select().from(mailboxes).where(eq(mailboxes.id, id)).get();
+	}
+
+	private aliasAddresses(mailboxId: string): string[] {
+		return this.db
+			.select({ address: aliases.address })
+			.from(aliases)
+			.where(eq(aliases.mailboxId, mailboxId))
+			.orderBy(asc(aliases.address))
+			.all()
+			.map((row) => row.address);
+	}
+
+	/** Every mailbox's aliases, in one query, keyed by mailbox ID. */
+	private aliasMap(): Map<string, string[]> {
+		const map = new Map<string, string[]>();
+		for (const row of this.db.select().from(aliases).orderBy(asc(aliases.address)).all()) {
+			map.set(row.mailboxId, [...(map.get(row.mailboxId) ?? []), row.address]);
+		}
+		return map;
+	}
+
 	async listMailboxes(): Promise<Mailbox[]> {
-		return this.db.select().from(mailboxes).orderBy(asc(mailboxes.domain), asc(mailboxes.address)).all();
+		const aliasesByMailbox = this.aliasMap();
+		return this.db
+			.select()
+			.from(mailboxes)
+			.orderBy(asc(mailboxes.domain), asc(mailboxes.address))
+			.all()
+			.map((row) => toMailbox(row, aliasesByMailbox.get(row.id) ?? []));
 	}
 
 	async getMailbox(id: string): Promise<Mailbox | null> {
-		return this.db.select().from(mailboxes).where(eq(mailboxes.id, id)).get() ?? null;
+		const row = this.mailboxRow(id);
+		return row ? toMailbox(row, this.aliasAddresses(row.id)) : null;
 	}
 
-	/** Which mailbox receives mail sent to this address, if any. */
+	/** Which mailbox owns this exact address, if any. Aliases are not mailboxes; see `resolveRecipient`. */
 	async resolveAddress(rawAddress: string): Promise<Mailbox | null> {
-		return this.db.select().from(mailboxes).where(eq(mailboxes.address, normalizeAddress(rawAddress))).get() ?? null;
+		const row = this.db.select().from(mailboxes).where(eq(mailboxes.address, normalizeAddress(rawAddress))).get();
+		return row ? toMailbox(row, this.aliasAddresses(row.id)) : null;
+	}
+
+	/**
+	 * Where mail addressed to `rawAddress` goes: an exact mailbox, then an alias,
+	 * then the domain's catch-all. `deliveredTo` is the address as delivered,
+	 * with any plus tag removed, so a reply can be sent from it.
+	 */
+	async resolveRecipient(rawAddress: string): Promise<ResolvedRecipient | null> {
+		const { address } = splitSubaddress(rawAddress);
+
+		const exact = this.db.select().from(mailboxes).where(eq(mailboxes.address, address)).get();
+		if (exact) return { mailbox: toMailbox(exact, this.aliasAddresses(exact.id)), via: "mailbox", deliveredTo: address };
+
+		const alias = this.db.select().from(aliases).where(eq(aliases.address, address)).get();
+		if (alias) {
+			const row = this.mailboxRow(alias.mailboxId);
+			if (row) return { mailbox: toMailbox(row, this.aliasAddresses(row.id)), via: "alias", deliveredTo: address };
+		}
+
+		const domain = domainOf(address);
+		const domainRow = domain ? this.db.select().from(domains).where(eq(domains.domain, domain)).get() : undefined;
+		const catchAllId = domainRow?.catchAllMailboxId;
+		if (catchAllId) {
+			const row = this.mailboxRow(catchAllId);
+			if (row) return { mailbox: toMailbox(row, this.aliasAddresses(row.id)), via: "catchall", deliveredTo: address };
+		}
+		return null;
 	}
 
 	async createMailbox(input: { address: string; displayName: string; ownerEmail?: string }): Promise<Result<Mailbox>> {
@@ -94,6 +161,9 @@ export class RegistryDO extends DurableObject<Env> {
 		const domain = domainOf(address);
 		if (!this.db.select().from(domains).where(eq(domains.domain, domain)).get()) {
 			return { ok: false, code: "invalid", message: `Add the domain ${domain} before creating mailboxes on it` };
+		}
+		if (this.db.select().from(aliases).where(eq(aliases.address, address)).get()) {
+			return { ok: false, code: "conflict", message: `${address} is an alias; remove the alias first` };
 		}
 
 		const now = Date.now();
@@ -108,12 +178,72 @@ export class RegistryDO extends DurableObject<Env> {
 			}
 			return inserted;
 		});
-		return created ? ok(created) : { ok: false, code: "conflict", message: `Mailbox ${address} already exists` };
+		return created ? ok(toMailbox(created, [])) : { ok: false, code: "conflict", message: `Mailbox ${address} already exists` };
 	}
 
 	async deleteMailbox(id: string): Promise<Result<null>> {
-		const deleted = this.db.delete(mailboxes).where(eq(mailboxes.id, id)).returning().get();
+		const deleted = this.ctx.storage.transactionSync(() => {
+			// Foreign keys may not be enforced, so the dependants go explicitly.
+			this.db.delete(aliases).where(eq(aliases.mailboxId, id)).run();
+			this.db.update(domains).set({ catchAllMailboxId: null }).where(eq(domains.catchAllMailboxId, id)).run();
+			return this.db.delete(mailboxes).where(eq(mailboxes.id, id)).returning().get();
+		});
 		return deleted ? ok(null) : { ok: false, code: "not_found", message: "Mailbox not found" };
+	}
+
+	// ---- Aliases and catch-all ---------------------------------------------
+
+	async listAliases(mailboxId?: string): Promise<Alias[]> {
+		const query = this.db.select({ address: aliases.address, mailboxId: aliases.mailboxId }).from(aliases);
+		return (
+			mailboxId
+				? query.where(eq(aliases.mailboxId, mailboxId)).orderBy(asc(aliases.address)).all()
+				: query.orderBy(asc(aliases.address)).all()
+		);
+	}
+
+	/** A new address on a served domain that delivers to an existing mailbox. */
+	async createAlias(rawAddress: string, mailboxId: string): Promise<Result<Alias>> {
+		const address = normalizeAddress(rawAddress);
+		const domain = domainOf(address);
+		if (!this.db.select().from(domains).where(eq(domains.domain, domain)).get()) {
+			return { ok: false, code: "invalid", message: `Add the domain ${domain} before creating aliases on it` };
+		}
+		if (!this.mailboxRow(mailboxId)) return { ok: false, code: "not_found", message: "Mailbox not found" };
+		if (this.db.select({ id: mailboxes.id }).from(mailboxes).where(eq(mailboxes.address, address)).get()) {
+			return { ok: false, code: "conflict", message: `${address} already belongs to a mailbox` };
+		}
+		const inserted = this.db
+			.insert(aliases)
+			.values({ address, mailboxId, createdAt: Date.now() })
+			.onConflictDoNothing()
+			.returning()
+			.get();
+		return inserted
+			? ok({ address: inserted.address, mailboxId: inserted.mailboxId })
+			: { ok: false, code: "conflict", message: `${address} is already an alias` };
+	}
+
+	async deleteAlias(rawAddress: string): Promise<Result<null>> {
+		const deleted = this.db.delete(aliases).where(eq(aliases.address, normalizeAddress(rawAddress))).returning().get();
+		return deleted ? ok(null) : { ok: false, code: "not_found", message: "Alias not found" };
+	}
+
+	/** Sets where unknown addresses on a domain go, or clears it with `null`. */
+	async setCatchAll(rawDomain: string, mailboxId: string | null): Promise<Result<Domain>> {
+		const domain = normalizeDomain(rawDomain);
+		if (!this.db.select().from(domains).where(eq(domains.domain, domain)).get()) {
+			return { ok: false, code: "not_found", message: `Domain ${domain} not found` };
+		}
+		if (mailboxId !== null) {
+			const mailbox = this.mailboxRow(mailboxId);
+			if (!mailbox) return { ok: false, code: "not_found", message: "Mailbox not found" };
+			if (mailbox.domain !== domain) {
+				return { ok: false, code: "invalid", message: `The catch-all must be a mailbox on ${domain}` };
+			}
+		}
+		const row = this.db.update(domains).set({ catchAllMailboxId: mailboxId }).where(eq(domains.domain, domain)).returning().get();
+		return row ? ok(row) : { ok: false, code: "not_found", message: `Domain ${domain} not found` };
 	}
 
 	// ---- Membership ------------------------------------------------------
@@ -153,6 +283,7 @@ export class RegistryDO extends DurableObject<Env> {
 		if (isAdmin) {
 			return (await this.listMailboxes()).map((m) => ({ ...m, role: "owner" as const }));
 		}
+		const aliasesByMailbox = this.aliasMap();
 		return this.db
 			.select({
 				id: mailboxes.id,
@@ -166,7 +297,8 @@ export class RegistryDO extends DurableObject<Env> {
 			.innerJoin(mailboxes, eq(mailboxes.id, mailboxMembers.mailboxId))
 			.where(eq(mailboxMembers.userEmail, normalizeAddress(rawEmail)))
 			.orderBy(asc(mailboxes.domain), asc(mailboxes.address))
-			.all();
+			.all()
+			.map((row) => ({ ...row, aliases: aliasesByMailbox.get(row.id) ?? [] }));
 	}
 
 	/** The user's role on a mailbox, or null if they have no access. Admins are always owners. */
@@ -963,6 +1095,18 @@ export interface UserExtension {
 	settings: string;
 	/** Ciphertext, opened in the Worker; the directory never sees plaintext. */
 	secret: string | null;
+}
+
+/** How a recipient address reached a mailbox, and the address it was delivered to. */
+export interface ResolvedRecipient {
+	mailbox: Mailbox;
+	via: "mailbox" | "alias" | "catchall";
+	/** The envelope address without any plus tag; a reply defaults its From to this. */
+	deliveredTo: string;
+}
+
+function toMailbox(row: typeof mailboxes.$inferSelect, aliases: string[]): Mailbox {
+	return { ...row, aliases: [...aliases].sort() };
 }
 
 function toApiToken(row: typeof apiTokens.$inferSelect): ApiToken {

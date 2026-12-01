@@ -18,6 +18,10 @@ curl -X POST "localhost:5173/cdn-cgi/handler/email?from=alice@sender.test&to=hel
 
 Mail to `user+tag@domain` is filed under `user@domain`. If `REPLY_WEBHOOK_URL` is set, the Worker also POSTs each tagged message as JSON (tag, message ID, sender, recipients, subject, text and base64 attachments) to that URL, with `Authorization: Bearer $REPLY_WEBHOOK_SECRET` when the secret is set. This lets another service match a reply to whatever sent it. The webhook is best-effort: it is tried twice, failures are logged and never bounce or drop the mail, and redeliveries are forwarded too so the receiver can deduplicate. Leave `REPLY_WEBHOOK_URL` unset to disable it.
 
+## Aliases and catch-all
+
+The directory (`RegistryDO`) decides where an address goes before the mailbox sees the message: an exact mailbox, then an alias (`aliases`), then the domain's optional catch-all mailbox (`domains.catch_all_mailbox_id`). A plus tag is stripped first, so `user+tag@` and `user@` route the same way. Only a domain this deployment serves can carry an alias or a catch-all; a catch-all must be a mailbox on that domain. Deleting a mailbox deletes its aliases and clears any catch-all pointing at it. The envelope address (without the tag) is stored as `messages.delivered_to`, which the composer uses to start a reply from the alias the mail was delivered to; the send path re-checks that a draft's From is the mailbox's own address or one of its aliases.
+
 ## How sending works
 
 1. A draft is a message with the `DRAFT` label, saved as you type. A reply or forward joins the original's thread and records `In-Reply-To`/`References`; a forward also copies the original's attachments. The quoted text is kept out of the editor and appended as one block marked `gmail_quote`, so it folds away in Gmail and here.

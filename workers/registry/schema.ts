@@ -4,6 +4,8 @@ import type { Migration } from "../lib/migrate";
 export const domains = sqliteTable("domains", {
 	domain: text("domain").primaryKey(),
 	createdAt: integer("created_at").notNull(),
+	/** Where mail to an address with no mailbox or alias lands, or null to reject it. */
+	catchAllMailboxId: text("catch_all_mailbox_id"),
 });
 
 export const mailboxes = sqliteTable("mailboxes", {
@@ -17,6 +19,19 @@ export const mailboxes = sqliteTable("mailboxes", {
 	displayName: text("display_name").notNull(),
 	createdAt: integer("created_at").notNull(),
 });
+
+/** An address that delivers to a mailbox without being a mailbox of its own. */
+export const aliases = sqliteTable(
+	"aliases",
+	{
+		address: text("address").primaryKey(),
+		mailboxId: text("mailbox_id")
+			.notNull()
+			.references(() => mailboxes.id, { onDelete: "cascade" }),
+		createdAt: integer("created_at").notNull(),
+	},
+	(t) => [index("idx_aliases_mailbox").on(t.mailboxId)],
+);
 
 export const mailboxMembers = sqliteTable(
 	"mailbox_members",
@@ -290,6 +305,22 @@ export const REGISTRY_MIGRATIONS: readonly Migration[] = [
 			CREATE INDEX idx_deliveries_endpoint ON webhook_deliveries(endpoint_id, created_at);
 			CREATE INDEX idx_deliveries_due ON webhook_deliveries(status, next_attempt_at);
 			CREATE UNIQUE INDEX idx_deliveries_event ON webhook_deliveries(endpoint_id, event_id);
+		`,
+	},
+	{
+		version: 7,
+		name: "aliases and catch-all",
+		sql: `
+			-- Extra addresses on a served domain that deliver to a mailbox.
+			CREATE TABLE aliases (
+				address TEXT PRIMARY KEY,
+				mailbox_id TEXT NOT NULL REFERENCES mailboxes(id) ON DELETE CASCADE,
+				created_at INTEGER NOT NULL
+			);
+			CREATE INDEX idx_aliases_mailbox ON aliases(mailbox_id);
+
+			-- Where mail to an unknown address on this domain goes; NULL rejects it.
+			ALTER TABLE domains ADD COLUMN catch_all_mailbox_id TEXT REFERENCES mailboxes(id);
 		`,
 	},
 ];
