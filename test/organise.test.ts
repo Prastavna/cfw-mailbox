@@ -228,6 +228,27 @@ describe("vacation responder", () => {
 		expect(outbox).toHaveLength(2);
 	});
 
+	it("never replies to a header From the envelope doesn't vouch for", async () => {
+		const { mb, api } = await setup();
+		await send(`${api}/settings`, { vacation }, "PATCH");
+
+		// The envelope is the attacker's own address; the header names a third party.
+		const spoofed = inbound(
+			eml({ to: mb.address, from: "Victim <victim@third-party.test>", subject: "Statement ready", messageId: "r1@sender.test" }),
+			mb.address,
+			"attacker@sender.test",
+		);
+		await handleInbound(spoofed.message, env);
+		expect(spoofed.rejected).toEqual([]);
+		expect(outbox).toHaveLength(0);
+
+		// When both agree, the reply goes to the envelope address.
+		const genuine = inbound(eml({ to: mb.address, from: "Alice <alice@x.test>", subject: "Hello", messageId: "r2@x.test" }), mb.address);
+		await handleInbound(genuine.message, env);
+		expect(outbox).toHaveLength(1);
+		expect(outbox[0]!.to).toBe("alice@x.test");
+	});
+
 	it("respects the date window, contacts-only, and being off", async () => {
 		const { api, deliver } = await setup();
 		await send(`${api}/settings`, { vacation: { ...vacation, startAt: Date.now() + 86_400_000 } }, "PATCH");

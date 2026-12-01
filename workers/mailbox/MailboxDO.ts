@@ -39,7 +39,7 @@ import type { MimeSource } from "../email/mime";
 import { buildEmail, describeSendError, normalizeMessageId, type OutgoingMessage, referencesHeader, transport } from "../email/outbound";
 import { htmlToText, isReplySubject, makeSnippet, normalizeSubject } from "../email/parse";
 import { adminEmails } from "../auth/access";
-import { addressInDomains, isValidAddress, isValidDomain, normalizeAddress } from "../../shared/address";
+import { addressInDomains, domainOf, isValidAddress, isValidDomain, normalizeAddress } from "../../shared/address";
 import { runMigrations } from "../lib/migrate";
 import { getRegistry } from "../registry/RegistryDO";
 import { fail, ok, type Result } from "../lib/result";
@@ -2040,6 +2040,8 @@ export class MailboxDO extends DurableObject<Env> {
 		messageId: string;
 		mailbox: EmailAddress;
 		from: EmailAddress;
+		/** The SMTP envelope sender (Return-Path) the receiving server saw; replies go here. */
+		envelopeFrom: string;
 		subject: string;
 		inReplyTo: string | null;
 		references: string[];
@@ -2048,10 +2050,15 @@ export class MailboxDO extends DurableObject<Env> {
 		try {
 			const { vacation } = await this.getSettings();
 			const now = Date.now();
-			const sender = input.from.address;
+			const sender = normalizeAddress(input.envelopeFrom);
 			if (!vacation.enabled || !vacation.message.trim() || input.automated || !sender) return "skipped";
+			// Anyone can write the header From, so answer only when the envelope sender agrees
+			// with it, and answer the envelope address rather than the header. Otherwise one
+			// message could make this mailbox reflect its away text to arbitrary third parties.
+			const header = input.from.address;
+			if (!header || domainOf(sender) !== domainOf(header)) return "skipped";
 			if ((vacation.startAt !== null && now < vacation.startAt) || (vacation.endAt !== null && now > vacation.endAt)) return "skipped";
-			if (sender === input.mailbox.address.toLowerCase()) return "skipped";
+			if (sender === normalizeAddress(input.mailbox.address)) return "skipped";
 			const labels = this.sql
 				.exec<{ label_id: string }>("SELECT label_id FROM message_labels WHERE message_id = ?", input.messageId)
 				.toArray()

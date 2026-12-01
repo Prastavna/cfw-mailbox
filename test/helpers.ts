@@ -102,12 +102,21 @@ export function eml(o: EmlOptions): string {
 	return `${headers.join("\r\n")}\r\n\r\n${body}\r\n`;
 }
 
+/** The address in the message's own From header, for a realistic default envelope. */
+function headerFrom(raw: string): string {
+	const line = raw.match(/^From:[ \t]*(.+)$/im)?.[1]?.trim() ?? "";
+	const angle = line.match(/<([^<>]+)>/);
+	return (angle?.[1] ?? line).trim();
+}
+
 /** A stand-in for Email Routing's ForwardableEmailMessage. */
-export function inbound(raw: string, to: string, from = "alice@sender.test") {
+export function inbound(raw: string, to: string, from?: string) {
 	const bytes = new TextEncoder().encode(raw);
 	const rejected: string[] = [];
 	const message: InboundMessage = {
-		from,
+		// Email Routing gives the SMTP envelope sender. Tests that don't name one use the
+		// header From, which is what a normal sender's envelope says.
+		from: from ?? (headerFrom(raw) || "alice@sender.test"),
 		to,
 		raw: new Blob([bytes]).stream(),
 		rawSize: bytes.byteLength,
