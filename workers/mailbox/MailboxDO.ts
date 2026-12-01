@@ -116,7 +116,8 @@ export interface StoredAttachment {
 /** A reply whose subject matches a thread this recent joins it even without References. */
 const SUBJECT_THREAD_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_PARTICIPANTS = 10;
-const MAX_REFERENCES = 50;
+/** How many Message-IDs a message keeps: the window threading actually reads. */
+export const MAX_REFERENCES = 50;
 
 type ThreadRow = {
 	id: string;
@@ -498,6 +499,10 @@ export class MailboxDO extends DurableObject<Env> {
 
 	private insertMessage(threadId: string, input: IngestInput): void {
 		const hasAttachments = input.attachments.some((a) => a.disposition === "attachment");
+		// Bound the reference set once, before either copy is written. A References header can
+		// hold hundreds of thousands of tokens, and each one becomes a retained row (plus its
+		// index entry); threading only ever reads the last MAX_REFERENCES of them.
+		const refs = [...new Set([input.inReplyTo, ...input.references].filter((x): x is string => !!x))].slice(-MAX_REFERENCES);
 		this.sql.exec(
 			`INSERT INTO messages (id, thread_id, message_id, in_reply_to, "references", from_address, from_name,
 				"to", cc, bcc, reply_to, subject, snippet, text_body, html_body, html_key, raw_key, size,
@@ -507,7 +512,7 @@ export class MailboxDO extends DurableObject<Env> {
 			threadId,
 			input.messageId,
 			input.inReplyTo,
-			JSON.stringify(input.references),
+			JSON.stringify(refs),
 			input.from.address,
 			input.from.name || null,
 			JSON.stringify(input.to),
@@ -526,7 +531,6 @@ export class MailboxDO extends DurableObject<Env> {
 			input.sentAt,
 			input.receivedAt,
 		);
-		const refs = [...new Set([input.inReplyTo, ...input.references].filter((x): x is string => !!x))];
 		for (const ref of refs) this.sql.exec("INSERT OR IGNORE INTO message_refs (ref, message_id) VALUES (?, ?)", ref, input.id);
 		const labelAddedAt = Date.now();
 		for (const labelId of input.labelIds) {

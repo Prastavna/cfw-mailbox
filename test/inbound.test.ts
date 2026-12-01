@@ -1,7 +1,9 @@
 import { env, exports } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import type { Label, Mailbox, MailboxEvent, ThreadDetail, ThreadPage } from "../shared/api";
 import { handleInbound, INLINE_HTML_LIMIT, MAX_INBOUND_BYTES } from "../workers/email/inbound";
+import { getMailbox, MAX_REFERENCES } from "../workers/mailbox/MailboxDO";
 import { eml, inbound, makeMailbox, PNG } from "./helpers";
 
 const BASE = "http://localhost";
@@ -114,6 +116,22 @@ describe("threading", () => {
 		const detail = await thread(mb, t!.id);
 		expect(detail.messages.map((m) => m.messageId)).toEqual(["root@a.test", "reply@b.test", "third@a.test"]);
 		expect(detail.messages[1]!.snippet).toBe("Second");
+	});
+
+	it("keeps only the References window threading reads", async () => {
+		const mb = await makeMailbox();
+		const references = Array.from({ length: 500 }, (_, i) => `r${i}@x.test`);
+		await deliver(mb, { subject: "Many references", messageId: "refs@x.test", references, text: "body" });
+
+		const stored = await runInDurableObject(getMailbox(env, mb.id), (_instance, state) => {
+			const rows = state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM message_refs").one();
+			const row = state.storage.sql.exec<{ references: string }>('SELECT "references" FROM messages').one();
+			return { rows: rows.n, references: JSON.parse(row.references) as string[] };
+		});
+		expect(stored.rows).toBe(MAX_REFERENCES);
+		expect(stored.references).toHaveLength(MAX_REFERENCES);
+		// The newest ids survive: they are the ones threading walks.
+		expect(stored.references.at(-1)).toBe("r499@x.test");
 	});
 
 	it("files a message that arrives after its reply into the same thread", async () => {

@@ -1,6 +1,6 @@
 import { normalizeAddress } from "../../shared/address";
 import { INLINE_HTML_LIMIT, messageKeys, TEXT_LIMIT } from "../mailbox/keys";
-import { getMailbox, type IngestInput } from "../mailbox/MailboxDO";
+import { getMailbox, MAX_REFERENCES, type IngestInput } from "../mailbox/MailboxDO";
 import { SystemLabel } from "../mailbox/schema";
 import { notifyNewMail } from "../push/notify";
 import { getRegistry } from "../registry/RegistryDO";
@@ -76,7 +76,9 @@ export async function handleInbound(message: InboundMessage, env: Env, ctx?: Pic
 			id,
 			messageId: parsed.messageId,
 			inReplyTo: parsed.inReplyTo,
-			references: parsed.references,
+			// A References header can be megabytes of tokens; keep only the window threading reads
+			// before handing the message to the Durable Object.
+			references: parsed.references.slice(-MAX_REFERENCES),
 			from: parsed.from.address ? parsed.from : { name: "", address: normalizeAddress(message.from) },
 			to: parsed.to,
 			cc: parsed.cc,
@@ -118,7 +120,7 @@ export async function handleInbound(message: InboundMessage, env: Env, ctx?: Pic
 				from: input.from,
 				subject: parsed.subject,
 				inReplyTo: parsed.inReplyTo,
-				references: parsed.references,
+				references: parsed.references.slice(-MAX_REFERENCES),
 				automated: parsed.automated,
 			})
 			.catch((err) => console.warn("Vacation reply failed", String(err)));
