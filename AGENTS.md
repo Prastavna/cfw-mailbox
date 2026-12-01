@@ -27,6 +27,12 @@ from invented mail in `app/demo/seed.ts`, talks to no server and carries no real
 domain. Keep it that way: never point the demo at the real API, real mail or a
 production hostname.
 
+`pnpm run check:isolation` enforces these rules (CI runs it on every push and
+pull request). It fails on extra git remotes, refs fetched from another
+repository, routes or `workers_dev`/`preview_urls` in `wrangler.jsonc`, other
+deployment hosts, links to other repositories, and absolute paths. Extend its
+allowlist only for something that genuinely belongs to this project.
+
 ## Commits: this repository only
 
 - Commit only files in this repository. Never stage, amend or push work from

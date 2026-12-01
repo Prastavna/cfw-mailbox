@@ -55,6 +55,7 @@ Sending is **simulated** in local dev: nothing leaves your machine, and wrangler
 Checks:
 
 ```bash
+pnpm run check:isolation  # only one domain, one remote, no other repositories
 pnpm test                 # unit and integration tests in workerd
 pnpm run typecheck
 pnpm run build
