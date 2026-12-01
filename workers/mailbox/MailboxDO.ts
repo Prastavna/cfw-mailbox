@@ -39,7 +39,7 @@ import type { MimeSource } from "../email/mime";
 import { buildEmail, describeSendError, normalizeMessageId, type OutgoingMessage, referencesHeader, transport } from "../email/outbound";
 import { htmlToText, isReplySubject, makeSnippet, normalizeSubject } from "../email/parse";
 import { adminEmails } from "../auth/access";
-import { addressInDomains, isValidAddress, isValidDomain } from "../../shared/address";
+import { addressInDomains, isValidAddress, isValidDomain, normalizeAddress } from "../../shared/address";
 import { runMigrations } from "../lib/migrate";
 import { getRegistry } from "../registry/RegistryDO";
 import { fail, ok, type Result } from "../lib/result";
@@ -260,10 +260,11 @@ type DraftRow = {
 	label_ids: string | null;
 	track_opens: number;
 	tracking_origin: string | null;
+	queued_by: string | null;
 };
 
 const DRAFT_COLUMNS = `m.id, m.thread_id, m.from_address, m.from_name, m."to", m.cc, m.bcc, m.subject, m.html_body, m.text_body,
-	m.in_reply_to, m."references", m.send_at, m.send_error, m.send_attempts, m.received_at, m.track_opens, m.tracking_origin,
+	m.in_reply_to, m."references", m.send_at, m.send_error, m.send_attempts, m.received_at, m.track_opens, m.tracking_origin, m.queued_by,
 	(SELECT group_concat(label_id) FROM message_labels WHERE message_id = m.id) AS label_ids`;
 
 /** The label changes a filter makes. */
@@ -501,8 +502,9 @@ export class MailboxDO extends DurableObject<Env> {
 		const hasAttachments = input.attachments.some((a) => a.disposition === "attachment");
 		// Bound the reference set once, before either copy is written. A References header can
 		// hold hundreds of thousands of tokens, and each one becomes a retained row (plus its
-		// index entry); threading only ever reads the last MAX_REFERENCES of them.
-		const refs = [...new Set([input.inReplyTo, ...input.references].filter((x): x is string => !!x))].slice(-MAX_REFERENCES);
+		// index entry); threading only ever reads the last MAX_REFERENCES of them. inReplyTo is
+		// appended last so the stored list keeps RFC 5322 oldest-to-newest order.
+		const refs = [...new Set([...input.references, input.inReplyTo].filter((x): x is string => !!x))].slice(-MAX_REFERENCES);
 		this.sql.exec(
 			`INSERT INTO messages (id, thread_id, message_id, in_reply_to, "references", from_address, from_name,
 				"to", cc, bcc, reply_to, subject, snippet, text_body, html_body, html_key, raw_key, size,
@@ -1413,7 +1415,7 @@ export class MailboxDO extends DurableObject<Env> {
 	 * Moves a draft to the Outbox. It goes out after the mailbox's undo-send
 	 * delay (via the alarm), or at `at` when the user scheduled it.
 	 */
-	async sendDraft(id: string, options: { at?: number; trackingOrigin?: string | null } = {}): Promise<Result<SendResult>> {
+	async sendDraft(id: string, options: { at?: number; trackingOrigin?: string | null; queuedBy?: string } = {}): Promise<Result<SendResult>> {
 		const problem = this.draftProblem(id);
 		if (problem) return problem;
 		const row = this.draftRow(id)!;
@@ -1434,9 +1436,11 @@ export class MailboxDO extends DurableObject<Env> {
 			this.sql.exec("DELETE FROM message_labels WHERE message_id = ? AND label_id = 'DRAFT'", id);
 			this.sql.exec("INSERT OR IGNORE INTO message_labels (message_id, label_id) VALUES (?, 'OUTBOX')", id);
 			this.sql.exec(
-				"UPDATE messages SET send_at = ?, send_error = NULL, send_attempts = 0, tracking_origin = ? WHERE id = ?",
+				"UPDATE messages SET send_at = ?, send_error = NULL, send_attempts = 0, tracking_origin = ?, queued_by = ? WHERE id = ?",
 				sendAt,
 				trackingOrigin ?? null,
+				// Who asked for the send, so delivery can re-check they still have access.
+				options.queuedBy ? normalizeAddress(options.queuedBy) : null,
 				id,
 			);
 			this.refreshThreadLabels(row.thread_id);
@@ -1469,12 +1473,49 @@ export class MailboxDO extends DurableObject<Env> {
 		this.ctx.storage.transactionSync(() => {
 			this.sql.exec("DELETE FROM message_labels WHERE message_id = ? AND label_id = 'OUTBOX'", id);
 			this.sql.exec("INSERT OR IGNORE INTO message_labels (message_id, label_id) VALUES (?, 'DRAFT')", id);
-			this.sql.exec("UPDATE messages SET send_at = NULL, send_error = NULL, tracking_origin = NULL WHERE id = ?", id);
+			this.sql.exec("UPDATE messages SET send_at = NULL, send_error = NULL, tracking_origin = NULL, queued_by = NULL WHERE id = ?", id);
 			this.refreshThreadLabels(row.thread_id);
 		});
 		await this.scheduleAlarm();
 		this.broadcast({ type: "threads.changed", threadIds: [row.thread_id] });
 		return ok(this.readDraft(id)!);
+	}
+
+	/**
+	 * Parks queued sends before authority is withdrawn: all of them when the mailbox
+	 * is deleted, or just one sender's when that member is removed. Returns how many
+	 * messages went back to Drafts.
+	 */
+	async cancelQueuedSends(userEmail?: string): Promise<number> {
+		const email = userEmail ? normalizeAddress(userEmail) : null;
+		const rows = this.sql
+			.exec<{ id: string }>(
+				`SELECT m.id FROM messages m JOIN message_labels ml ON ml.message_id = m.id AND ml.label_id = 'OUTBOX'
+				 ${email ? "WHERE m.queued_by = ?" : ""}`,
+				...(email ? [email] : []),
+			)
+			.toArray();
+		for (const { id } of rows) this.parkOutbox(id, "Sending was cancelled: access to this mailbox was withdrawn");
+		if (rows.length) await this.scheduleAlarm();
+		return rows.length;
+	}
+
+	/** Moves a queued message back to Drafts, recording why it wasn't sent. */
+	private parkOutbox(id: string, reason: string): void {
+		const threadId = this.ctx.storage.transactionSync(() => {
+			const row = this.sql.exec<{ thread_id: string }>("SELECT thread_id FROM messages WHERE id = ?", id).toArray()[0];
+			if (!row) return null;
+			this.sql.exec("DELETE FROM message_labels WHERE message_id = ? AND label_id = 'OUTBOX'", id);
+			this.sql.exec("INSERT OR IGNORE INTO message_labels (message_id, label_id) VALUES (?, 'DRAFT')", id);
+			this.sql.exec(
+				"UPDATE messages SET send_at = NULL, tracking_origin = NULL, queued_by = NULL, send_error = ? WHERE id = ?",
+				reason,
+				id,
+			);
+			this.refreshThreadLabels(row.thread_id);
+			return row.thread_id;
+		});
+		if (threadId) this.broadcast({ type: "threads.changed", threadIds: [threadId] });
 	}
 
 	/**
@@ -1522,11 +1563,26 @@ export class MailboxDO extends DurableObject<Env> {
 		const row = this.draftRow(id);
 		if (!row?.label_ids?.split(",").includes(SystemLabel.OUTBOX)) return fail("not_found", "Nothing to send");
 
+		// Sending is an authority claim, so re-check it at delivery time and not only when
+		// the message was queued: the mailbox may be gone, or the sender may have lost access.
+		const mailboxId = this.ctx.id.name;
+		const registry = getRegistry(this.env);
+		if (!mailboxId || !(await registry.getMailbox(mailboxId))) {
+			this.parkOutbox(id, "The mailbox was deleted");
+			return fail("not_found", "The mailbox was deleted");
+		}
+		if (row.queued_by) {
+			const role = await registry.roleFor(mailboxId, row.queued_by, adminEmails(this.env).has(row.queued_by));
+			if (!role || role === "viewer") {
+				this.parkOutbox(id, "The sender no longer has access to this mailbox");
+				return fail("rejected", "The sender no longer has access to this mailbox");
+			}
+		}
+
 		this.inFlight.add(id);
 		const attempt = row.send_attempts + 1;
 		this.sql.exec("UPDATE messages SET send_at = ?, send_attempts = ? WHERE id = ?", Date.now() + SEND_LEASE_MS, attempt, id);
 		try {
-			const mailboxId = this.ctx.id.name;
 			let trackingUrl: string | null = null;
 			if (row.tracking_origin && mailboxId && isTrackingReady(this.env)) {
 				const token = await signTrackingToken(this.env.TRACKING_SECRET, mailboxId, id);
@@ -1555,7 +1611,7 @@ export class MailboxDO extends DurableObject<Env> {
 				this.sql.exec("DELETE FROM message_labels WHERE message_id = ? AND label_id = 'OUTBOX'", id);
 				this.sql.exec("INSERT OR IGNORE INTO message_labels (message_id, label_id) VALUES (?, 'SENT')", id);
 				this.sql.exec(
-					`UPDATE messages SET message_id = ?, sent_at = ?, received_at = ?, send_at = NULL, send_error = NULL, tracking_origin = ?
+					`UPDATE messages SET message_id = ?, sent_at = ?, received_at = ?, send_at = NULL, send_error = NULL, tracking_origin = ?, queued_by = NULL
 					 WHERE id = ?`,
 					normalizeMessageId(messageId),
 					now,
@@ -1580,7 +1636,7 @@ export class MailboxDO extends DurableObject<Env> {
 				// Give up: back to Drafts so the sender can fix it and try again.
 				this.sql.exec("DELETE FROM message_labels WHERE message_id = ? AND label_id = 'OUTBOX'", id);
 				this.sql.exec("INSERT OR IGNORE INTO message_labels (message_id, label_id) VALUES (?, 'DRAFT')", id);
-				this.sql.exec("UPDATE messages SET send_at = NULL, send_error = ?, tracking_origin = NULL WHERE id = ?", error.message, id);
+				this.sql.exec("UPDATE messages SET send_at = NULL, send_error = ?, tracking_origin = NULL, queued_by = NULL WHERE id = ?", error.message, id);
 				this.refreshThreadLabels(row.thread_id);
 			});
 			this.broadcast({ type: "threads.changed", threadIds: [row.thread_id] });

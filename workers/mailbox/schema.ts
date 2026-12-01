@@ -385,4 +385,12 @@ export const MAILBOX_MIGRATIONS: readonly Migration[] = [
 			DROP TRIGGER IF EXISTS attachments_fts_delete;
 		`,
 	},
+	{
+		version: 12,
+		name: "outbox sender",
+		sql: `
+			-- Who queued a scheduled send, so delivery can re-check that they still have access.
+			ALTER TABLE messages ADD COLUMN queued_by TEXT;
+		`,
+	},
 ];

@@ -296,9 +296,12 @@ admin.post("/mailboxes", async (c) => {
 	return c.json(unwrap(await getRegistry(c.env).createMailbox(body)), 201);
 });
 admin.delete("/mailboxes/:id", async (c) => {
+	const id = c.req.param("id");
+	// Stop time-based work before the directory row disappears: a deleted mailbox must not send.
+	await getMailbox(c.env, id).cancelQueuedSends();
 	// Removes the mailbox from the directory. Stored mail is purged by a later cleanup job.
-	unwrap(await getRegistry(c.env).deleteMailbox(c.req.param("id")));
-	await getMailbox(c.env, c.req.param("id")).revokeSockets();
+	unwrap(await getRegistry(c.env).deleteMailbox(id));
+	await getMailbox(c.env, id).revokeSockets();
 	return c.body(null, 204);
 });
 
@@ -308,8 +311,12 @@ admin.put("/mailboxes/:id/members", async (c) => {
 	return c.json(unwrap(await getRegistry(c.env).setMember(c.req.param("id"), email, role)));
 });
 admin.delete("/mailboxes/:id/members/:email", async (c) => {
-	unwrap(await getRegistry(c.env).removeMember(c.req.param("id"), c.req.param("email")));
-	await getMailbox(c.env, c.req.param("id")).revokeSockets(normalizeAddress(c.req.param("email")));
+	const id = c.req.param("id");
+	const email = normalizeAddress(c.req.param("email"));
+	unwrap(await getRegistry(c.env).removeMember(id, email));
+	// The former member's queued sends must not outlive their access.
+	await getMailbox(c.env, id).cancelQueuedSends(email);
+	await getMailbox(c.env, id).revokeSockets(email);
 	return c.body(null, 204);
 });
 
@@ -633,7 +640,9 @@ mailbox.post("/drafts/:draftId/send", async (c) => {
 	}
 	// sendDraft still runs when getDraft returns null, so an already-sent draft
 	// answers 409 and an unknown one 404, as before.
-	return c.json<SendResult>(unwrap(await stub.sendDraft(c.req.param("draftId"), { at: body?.at, trackingOrigin })));
+	return c.json<SendResult>(
+		unwrap(await stub.sendDraft(c.req.param("draftId"), { at: body?.at, trackingOrigin, queuedBy: c.get("identity").email })),
+	);
 });
 mailbox.post("/drafts/:draftId/cancel-send", async (c) => {
 	return c.json<DraftDetail>(unwrap(await mailboxStub(c).cancelSend(c.req.param("draftId"))));

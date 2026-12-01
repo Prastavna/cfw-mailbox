@@ -1,10 +1,12 @@
 import { env, exports } from "cloudflare:workers";
-import { runDurableObjectAlarm } from "cloudflare:test";
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_VACATION, type DraftDetail, type Mailbox, type MailboxSettings, type SendResult, type ThreadDetail, type ThreadPage } from "../shared/api";
+import { api } from "../workers/api";
 import { handleInbound } from "../workers/email/inbound";
 import { transport } from "../workers/email/outbound";
 import { getMailbox } from "../workers/mailbox/MailboxDO";
+import { getRegistry } from "../workers/registry/RegistryDO";
 import { eml, inbound, makeMailbox, PNG } from "./helpers";
 
 const BASE = "http://localhost";
@@ -275,6 +277,59 @@ describe("sending", () => {
 		const { api, createDraft } = await setup(0);
 		const draft = await createDraft({ subject: "Nobody" });
 		expect((await send(`${api}/drafts/${draft.id}/send`, {})).status).toBe(400);
+	});
+});
+
+describe("revoking access", () => {
+	const member = "member@example.test";
+	const asMember = (path: string, init?: RequestInit) =>
+		api.fetch(new Request(`http://localhost${path}`, init), { ...env, DEV_USER_EMAIL: member });
+	const post = (body: unknown): RequestInit => ({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+
+	/** Puts a parked message back in the Outbox as due, as if the alarm had come due. */
+	async function queueAgain(stub: ReturnType<typeof getMailbox>, id: string, queuedBy?: string) {
+		await runInDurableObject(stub, async (_instance, state) => {
+			state.storage.sql.exec("UPDATE messages SET send_at = 0, queued_by = ? WHERE id = ?", queuedBy ?? null, id);
+			state.storage.sql.exec("DELETE FROM message_labels WHERE message_id = ? AND label_id = 'DRAFT'", id);
+			state.storage.sql.exec("INSERT OR IGNORE INTO message_labels (message_id, label_id) VALUES (?, 'OUTBOX')", id);
+			await state.storage.setAlarm(Date.now() + 3_600_000);
+		});
+	}
+
+	it("parks a member's scheduled send when they are removed", async () => {
+		const { mb, api: base, createDraft } = await setup(10);
+		expect((await getRegistry(env).setMember(mb.id, member, "member")).ok).toBe(true);
+		const draft = await createDraft({ to: [{ name: "", address: "bob@else.test" }], subject: "Queued by member", html: "<p>x</p>" });
+		const scheduled = await asMember(`${base}/drafts/${draft.id}/send`, post({ at: Date.now() + 86_400_000 }));
+		expect(scheduled.status).toBe(200);
+		expect((await scheduled.json<SendResult>()).status).toBe("scheduled");
+
+		expect((await call(`/api/admin/mailboxes/${mb.id}/members/${member}`, { method: "DELETE" })).status).toBe(204);
+
+		// Removing the member parks the queue immediately...
+		expect((await (await call(`${base}/drafts/${draft.id}`)).json<DraftDetail>()).sendAt).toBeNull();
+		// ...and even a due row that names the removed sender is refused at delivery time.
+		const stub = getMailbox(env, mb.id);
+		await queueAgain(stub, draft.id, member);
+		expect(await runDurableObjectAlarm(stub)).toBe(true);
+		expect(outbox).toHaveLength(0);
+		const detail = await (await call(`${base}/drafts/${draft.id}`)).json<DraftDetail>();
+		expect(detail.sendAt).toBeNull();
+		expect(detail.sendError).toMatch(/no longer has access/);
+	});
+
+	it("parks a scheduled send when its mailbox is deleted", async () => {
+		const { mb, api: base, createDraft } = await setup(10);
+		const draft = await createDraft({ to: [{ name: "", address: "bob@else.test" }], subject: "Queued before deletion", html: "<p>x</p>" });
+		expect((await send(`${base}/drafts/${draft.id}/send`, { at: Date.now() + 86_400_000 })).status).toBe(200);
+
+		expect((await call(`/api/admin/mailboxes/${mb.id}`, { method: "DELETE" })).status).toBe(204);
+		expect(await getRegistry(env).getMailbox(mb.id)).toBeNull();
+
+		const stub = getMailbox(env, mb.id);
+		await queueAgain(stub, draft.id);
+		expect(await runDurableObjectAlarm(stub)).toBe(true);
+		expect(outbox).toHaveLength(0);
 	});
 });
 
