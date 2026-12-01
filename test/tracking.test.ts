@@ -318,7 +318,7 @@ describe("the public pixel", () => {
 });
 
 describe("migration", () => {
-	it("applies the v10 schema to a database that looks like v9", async () => {
+	it("applies the current schema to a database that looks like v9", async () => {
 		const mb = await makeMailbox();
 		const stub = getMailbox(env, mb.id);
 		await runInDurableObject(stub, (_i, state) => {
@@ -327,7 +327,8 @@ describe("migration", () => {
 			sql.exec("DROP TABLE message_opens");
 			sql.exec("ALTER TABLE messages DROP COLUMN tracking_origin");
 			sql.exec("ALTER TABLE messages DROP COLUMN track_opens");
-			sql.exec("DELETE FROM _migrations WHERE version = 10");
+			sql.exec("ALTER TABLE messages DROP COLUMN queued_by");
+			sql.exec("DELETE FROM _migrations WHERE version >= 10");
 			runMigrations(state.storage, MAILBOX_MIGRATIONS);
 
 			const columns = sql
@@ -336,8 +337,10 @@ describe("migration", () => {
 				.map((r) => r.name);
 			expect(columns).toContain("track_opens");
 			expect(columns).toContain("tracking_origin");
+			expect(columns).toContain("queued_by");
 			expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'message_opens'").toArray()).toHaveLength(1);
 			expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = 'message_opens_cleanup'").toArray()).toHaveLength(1);
+			expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = 'attachments_fts_insert'").toArray()).toHaveLength(0);
 		});
 	});
 });
