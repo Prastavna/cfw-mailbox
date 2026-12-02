@@ -8,7 +8,7 @@ import { sidebarPages, sidebarPanels } from "~/components/extensions/registry";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "~/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
 import type { MailActions } from "~/lib/actions";
-import { usePendingApprovalCount } from "~/lib/api";
+import { usePendingApprovalCount, useUpdateStatus } from "~/lib/api";
 import { useSettings } from "~/lib/compose-store";
 import { useReadyExtensions } from "~/lib/extensions";
 import { type Folder, SYSTEM_FOLDERS, UserLabelIcon } from "~/lib/folders";
@@ -37,6 +37,21 @@ function countFor(label: Label | undefined, mode: "unread" | "total" | "none"): 
 	return mode === "unread" ? label.unread : label.total;
 }
 
+/** A small dot that says "there's something to read here", without a number. */
+function UpdateDot({ kind, className }: { kind: "info" | "advisory"; className?: string }) {
+	const label = kind === "advisory" ? "Security update available" : "Update available";
+	return (
+		<>
+			<span
+				className={cn("size-2 shrink-0 rounded-full", kind === "advisory" ? "bg-destructive" : "bg-primary", className)}
+				title={label}
+				aria-hidden
+			/>
+			<span className="sr-only">{label}</span>
+		</>
+	);
+}
+
 export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onCompose, readOnly = false }: SidebarProps) {
 	const userLabels = labels?.filter((l) => l.type === "user") ?? [];
 	const [dialog, setDialog] = useState<{ mode: "create" } | { mode: "edit"; label: Label } | null>(null);
@@ -52,6 +67,9 @@ export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onC
 	const pages = sidebarPages(ready);
 	const panels = sidebarPanels(ready);
 	const pendingApprovals = usePendingApprovalCount(mailboxId).data?.count ?? 0;
+	// The dot on Advanced clears once that person has opened the page for this release.
+	const update = useUpdateStatus().data;
+	const updateDot = update?.available && update.latest !== update.seen ? (update.advisory ? "advisory" : "info") : undefined;
 	// The Screener appears once it's switched on, or while it still holds mail after being switched off.
 	const { data: settings } = useSettings(mailboxId);
 	const showScreener = !!settings?.screener || (labels?.find((l) => l.id === "SCREENER")?.total ?? 0) > 0;
@@ -93,14 +111,14 @@ export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onC
 		});
 	};
 
-	const item = (to: string, name: string, Icon: typeof UserLabelIcon, count: number, opts: { color?: string | null; menu?: React.ReactNode } = {}) => {
+	const item = (to: string, name: string, Icon: typeof UserLabelIcon, count: number, opts: { color?: string | null; menu?: React.ReactNode; dot?: "info" | "advisory" } = {}) => {
 		const link = (
 			<NavLink
 				to={to}
 				onClick={onNavigate}
 				className={({ isActive }) =>
 					cn(
-						"flex h-8 items-center gap-4 rounded-r-full pr-3 text-sm text-foreground/90 transition-colors",
+						"relative flex h-8 items-center gap-4 rounded-r-full pr-3 text-sm text-foreground/90 transition-colors",
 						collapsed ? "w-12 justify-center rounded-full px-0" : "pl-6",
 						opts.menu && !collapsed && "pr-9",
 						isActive ? "bg-mail-active font-semibold text-mail-active-foreground" : "hover:bg-mail-hover",
@@ -112,9 +130,11 @@ export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onC
 				{!collapsed && (
 					<>
 						<span className="flex-1 truncate">{name}</span>
+						{opts.dot && <UpdateDot kind={opts.dot} />}
 						{count > 0 && <span className="text-xs tabular-nums">{count.toLocaleString()}</span>}
 					</>
 				)}
+				{collapsed && opts.dot && <UpdateDot kind={opts.dot} className="absolute top-1.5 right-1.5" />}
 				{collapsed && <span className="sr-only">{name}</span>}
 			</NavLink>
 		);
@@ -253,7 +273,7 @@ export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onC
 					</Suspense>
 				))}
 				{/* Below every extension panel, including the mini calendar. */}
-				{item(`/mail/${mailboxId}/advanced`, "Advanced", SlidersHorizontal, 0)}
+				{item(`/mail/${mailboxId}/advanced`, "Advanced", SlidersHorizontal, 0, { dot: updateDot })}
 			</div>
 
 			<LabelDialog

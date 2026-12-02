@@ -1,12 +1,16 @@
-import { KeyRound, Upload, Webhook } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
+import { KeyRound, RefreshCw, Upload, Webhook } from "lucide-react";
 import { useEffect, useState } from "react";
+import type { UpdateInfo } from "../../shared/api";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/components/ui/tabs";
 import { useMailboxContext } from "~/lib/mailbox-context";
 import { ApiTokensPanel } from "~/components/advanced/ApiTokensPanel";
 import { ImportPanel } from "~/components/advanced/ImportPanel";
+import { UpdatePanel } from "~/components/advanced/UpdatePanel";
 import { WebhooksPanel } from "~/components/advanced/WebhooksPanel";
+import { apiFetch, queryKeys, useUpdateStatus } from "~/lib/api";
 
-type AdvancedTab = "import" | "tokens" | "webhooks";
+type AdvancedTab = "import" | "tokens" | "webhooks" | "update";
 
 /**
  * /mail/:mailboxId/advanced: the deployment-facing corner of a mailbox.
@@ -17,10 +21,26 @@ type AdvancedTab = "import" | "tokens" | "webhooks";
 export default function AdvancedRoute() {
 	const { me, mailbox, readOnly } = useMailboxContext();
 	const [tab, setTab] = useState<AdvancedTab>("import");
+	const queryClient = useQueryClient();
+	const update = useUpdateStatus();
 
 	useEffect(() => {
 		document.title = `Advanced - ${mailbox.address} - Mail`;
 	}, [mailbox.address]);
+
+	// Opening this page is the acknowledgement: one nudge per release, whether
+	// or not the person updates. The panel keeps showing the version after.
+	useEffect(() => {
+		const info = update.data;
+		if (!info?.available || !info.latest || info.latest === info.seen) return;
+		queryClient.setQueryData<UpdateInfo>(queryKeys.update, { ...info, seen: info.latest });
+		void apiFetch("/admin/update/seen", {
+			method: "POST",
+			body: JSON.stringify({ version: info.latest }),
+		}).catch(() => {
+			// The dot is a convenience; a failed acknowledgement isn't worth an error.
+		});
+	}, [update.data, queryClient]);
 
 	const admin = me.isAdmin;
 	return (
@@ -52,6 +72,11 @@ export default function AdvancedRoute() {
 								<Webhook className="size-4" aria-hidden /> Webhooks
 							</TabsTrigger>
 						)}
+						{admin && (
+							<TabsTrigger value="update" className="gap-1.5 rounded-t-md rounded-b-none px-3 py-2">
+								<RefreshCw className="size-4" aria-hidden /> Update
+							</TabsTrigger>
+						)}
 					</TabsList>
 				</div>
 
@@ -73,6 +98,11 @@ export default function AdvancedRoute() {
 					{admin && (
 						<TabsContent value="webhooks" className="mt-0">
 							<WebhooksPanel mailboxId={mailbox.id} />
+						</TabsContent>
+					)}
+					{admin && (
+						<TabsContent value="update" className="mt-0">
+							<UpdatePanel />
 						</TabsContent>
 					)}
 				</div>

@@ -1,5 +1,5 @@
 import type { UIMessage } from "ai";
-import type { ApprovalStatus, Me } from "../../shared/api";
+import type { ApprovalStatus, Me, UpdateInfo } from "../../shared/api";
 import { normalizeAddress } from "../../shared/address";
 import {
 	EXTENSIONS,
@@ -13,6 +13,7 @@ import {
 import * as ai from "./ai";
 import { blobToDataUrl } from "./files";
 import { parseVCards } from "../../shared/vcard";
+import { APP_VERSION } from "../../shared/version";
 import { HttpError } from "./store";
 import type { DemoWorld } from "./world";
 
@@ -34,6 +35,25 @@ export function createDemoServer(world: DemoWorld) {
 
 	on("GET", "/health", () => ({ ok: true }));
 	on("GET", "/me", (): Me => ({ email: world.user.email, isAdmin: true, mailboxes: world.accessible() }));
+	// The demo has no upstream to check against: it is always the latest release.
+	on(
+		"GET",
+		"/admin/update",
+		(): UpdateInfo => ({
+			current: APP_VERSION,
+			latest: APP_VERSION,
+			releaseUrl: null,
+			publishedAt: null,
+			available: false,
+			advisory: false,
+			notes: null,
+			seen: null,
+			checkedAt: Date.now(),
+			ok: true,
+			deployedAt: null,
+		}),
+	);
+	on("POST", "/admin/update/seen", () => undefined);
 
 	// Admin
 	on("GET", "/admin/domains", () => world.domains);

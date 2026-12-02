@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import type { ApiError, ApprovalCount, Label, MailboxEvent, Me, ThreadDetail, ThreadPage } from "../../shared/api";
+import type { ApiError, ApprovalCount, Label, MailboxEvent, Me, ThreadDetail, ThreadPage, UpdateInfo } from "../../shared/api";
 import { noteResponseSource } from "./connection";
 import { API_REDIRECT, handleExpiredSession, isSessionExpired } from "./session";
 
@@ -54,6 +54,7 @@ export const queryKeys = {
 	approvals: (mailboxId: string) => ["mailbox", mailboxId, "approvals"] as const,
 	approvalCount: (mailboxId: string) => ["mailbox", mailboxId, "approvals", "count"] as const,
 	analytics: (mailboxId: string, days: number) => ["mailbox", mailboxId, "analytics", days] as const,
+	update: ["update"] as const,
 };
 
 export const PAGE_SIZE = 50;
@@ -64,6 +65,23 @@ export function useMe() {
 
 export function useLabels(mailboxId: string) {
 	return useQuery({ queryKey: queryKeys.labels(mailboxId), queryFn: () => apiFetch<Label[]>(`/mailboxes/${mailboxId}/labels`) });
+}
+
+/**
+ * Which release this deployment runs, and whether GitHub has a newer one.
+ * Only administrators ask, and the server holds the GitHub answer for six
+ * hours, so this is at most a handful of requests a day.
+ */
+export function useUpdateStatus() {
+	const { data: me } = useMe();
+	return useQuery({
+		queryKey: queryKeys.update,
+		queryFn: () => apiFetch<UpdateInfo>("/admin/update"),
+		enabled: !!me?.isAdmin,
+		staleTime: 6 * 60 * 60 * 1000,
+		refetchOnWindowFocus: false,
+		retry: false,
+	});
 }
 
 /** How many token sends are waiting for this mailbox's people. */
