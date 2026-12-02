@@ -4,7 +4,7 @@
 
 Every action is a label change, as in Gmail. Archive removes `INBOX`; Delete adds `TRASH`; Report spam adds `SPAM`; read and unread toggle `UNREAD`. Star and unread apply to the newest message only; everything else applies to every message in the thread. The server answers with exactly which labels changed on which messages, so **Undo** sends that change back reversed and restores the previous state precisely. `SENT`, `DRAFT` and `OUTBOX` are managed by the server and can't be changed by hand.
 
-Marking a conversation as important puts it in the **Important** folder, adds an amber arrow beside its sender in the list, and shows an **Important** chip in the conversation's header.
+Marking a conversation as important puts it in the **Important** folder, turns its importance arrow amber in the list (every row has the arrow, in grey until then — click it to toggle), and shows an **Important** chip in the conversation's header.
 
 To take mail out of the app, tick conversations in the list and open **More actions**: **Export as .mbox** gives one file that Thunderbird, Apple Mail and most migration tools import, and **Export as .zip of .eml** gives one file per message. A single message's **More** menu has **Download .eml**. Up to 500 conversations can be exported at once. As with **Download all mail** in Settings, received mail is exported byte for byte, mail sent from here is rebuilt from what's stored, and unsent drafts are left out.
 

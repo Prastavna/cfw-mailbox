@@ -1,6 +1,7 @@
 import {
 	AlertOctagon,
 	Archive,
+	ChevronRight,
 	Download,
 	EllipsisVertical,
 	FileArchive,
@@ -258,11 +259,11 @@ export function ActionBar({ mailboxId, targets, currentLabelId, labels, actions,
 				<DropdownMenuContent align="start" className="w-56 whitespace-nowrap">
 					{allImportant ? (
 						<DropdownMenuItem onSelect={() => run(Actions.notImportant, plural(n, "marked as not important"), "changed")}>
-							Mark as not important
+							<ChevronRight className="size-4" aria-hidden /> Mark as not important
 						</DropdownMenuItem>
 					) : (
 						<DropdownMenuItem onSelect={() => run(Actions.important, plural(n, "marked as important"), "changed")}>
-							Mark as important
+							<ChevronRight className="size-4" strokeWidth={3} aria-hidden /> Mark as important
 						</DropdownMenuItem>
 					)}
 					{allStarred ? (

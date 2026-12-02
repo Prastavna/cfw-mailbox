@@ -491,10 +491,40 @@ function ThreadRow({ thread, href, me, chips, selected, onSelect, labelId, readO
 						/>
 					)}
 					<span className="hidden md:block">{star}</span>
-					{important && (
-						<span className="flex size-4 shrink-0 items-center justify-center text-amber-600 dark:text-amber-400" role="img" aria-label="Important" title="Important">
+					{/* Always present, so a row's sender and subject never shift; the colour says whether it's important. */}
+					{readOnly ? (
+						<span
+							role={important ? "img" : undefined}
+							aria-label={important ? "Important" : undefined}
+							aria-hidden={important ? undefined : true}
+							title={important ? "Important" : "Not important"}
+							className={cn(
+								"flex size-6 shrink-0 items-center justify-center",
+								important ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground/40",
+							)}
+						>
 							<ChevronRight className="size-4" strokeWidth={3} aria-hidden />
 						</span>
+					) : (
+						<button
+							type="button"
+							onClick={(e) => {
+								e.preventDefault();
+								e.stopPropagation();
+								actions.modify(ids, important ? Actions.notImportant : Actions.important, {
+									message: important ? "Conversation marked as not important." : "Conversation marked as important.",
+								});
+							}}
+							className={cn(
+								"flex size-6 shrink-0 items-center justify-center rounded-full hover:bg-mail-hover",
+								important ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground/40",
+							)}
+							aria-label={important ? "Mark as not important" : "Mark as important"}
+							aria-pressed={important}
+							title={important ? "Mark as not important" : "Mark as important"}
+						>
+							<ChevronRight className="size-4" strokeWidth={3} aria-hidden />
+						</button>
 					)}
 				</div>
 
