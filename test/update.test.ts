@@ -17,10 +17,16 @@ const update = async (init?: RequestInit): Promise<UpdateInfo> => (await call("/
 const realSend = releaseTransport.send;
 let calls: string[] = [];
 
+/** One minor version above this build, so "newer" stays true after a version bump. */
+const NEXT = (() => {
+	const [major, minor] = APP_VERSION.split(".");
+	return `${major}.${Number(minor) + 1}.0`;
+})();
+
 function release(overrides: Record<string, unknown> = {}) {
 	return {
-		tag_name: "v0.2.0",
-		html_url: "https://github.com/Prastavna/cfw-mailbox/releases/tag/v0.2.0",
+		tag_name: `v${NEXT}`,
+		html_url: `https://github.com/Prastavna/cfw-mailbox/releases/tag/v${NEXT}`,
 		published_at: "2026-11-30T10:00:00Z",
 		body: "A new thing.",
 		...overrides,
@@ -45,8 +51,8 @@ afterEach(() => {
 describe("update check", () => {
 	it("reports a newer release", async () => {
 		const info = await update();
-		expect(info).toMatchObject({ current: APP_VERSION, latest: "0.2.0", available: true, advisory: false, ok: true });
-		expect(info.releaseUrl).toContain("/releases/tag/v0.2.0");
+		expect(info).toMatchObject({ current: APP_VERSION, latest: NEXT, available: true, advisory: false, ok: true });
+		expect(info.releaseUrl).toContain(`/releases/tag/v${NEXT}`);
 		expect(info.notes).toBe("A new thing.");
 		expect(info.checkedAt).toBeGreaterThan(0);
 	});
@@ -98,9 +104,9 @@ describe("update check", () => {
 
 	it("remembers which release a person has opened Advanced for", async () => {
 		expect((await update()).seen).toBe("");
-		const res = await post("/api/admin/update/seen", { version: "0.2.0" });
+		const res = await post("/api/admin/update/seen", { version: NEXT });
 		expect(res.status).toBe(204);
-		expect((await update()).seen).toBe("0.2.0");
+		expect((await update()).seen).toBe(NEXT);
 	});
 
 	it("is for administrators only", async () => {
@@ -122,8 +128,8 @@ describe("update check", () => {
 describe("parseRelease", () => {
 	it("normalizes a release", () => {
 		expect(parseRelease(JSON.stringify(release()))).toEqual({
-			version: "0.2.0",
-			url: "https://github.com/Prastavna/cfw-mailbox/releases/tag/v0.2.0",
+			version: NEXT,
+			url: `https://github.com/Prastavna/cfw-mailbox/releases/tag/v${NEXT}`,
 			publishedAt: Date.parse("2026-11-30T10:00:00Z"),
 			notes: "A new thing.",
 			advisory: false,
