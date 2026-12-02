@@ -71,6 +71,21 @@ import type { VCardContact } from "../../shared/vcard";
 import { isTrackingReady, signTrackingToken, trackingPixelUrl } from "../../extensions/tracking/pixel";
 import { clickTrackingUrl, signClickToken } from "../../extensions/tracking/click";
 import { latestStatus, deliverySummary, type DeliveryEvent, type DeliveryEventType, type DeliverySource, type DeliveryStatus, type MessageDelivery } from "../../shared/delivery";
+import {
+	analyticsWindow,
+	AUTH_FAIL_VERDICTS,
+	AUTH_METHODS,
+	AUTH_NONE_VERDICTS,
+	AUTH_PASS_VERDICTS,
+	DAY_MS,
+	rate,
+	type AnalyticsAuthCounts,
+	type AnalyticsDays,
+	type AnalyticsFolderCounts,
+	type AnalyticsResponse,
+	type AnalyticsTimeseriesPoint,
+	type AuthMethod,
+} from "../../shared/analytics";
 import type { WebhookEvent, WebhookEventData, WebhookEventDetail, WebhookEventType, WebhookFolder } from "../../shared/webhooks";
 import { DELIVERY_WEBHOOK_TYPES } from "../webhooks/delivery";
 import { webhookEnqueue } from "../webhooks/registry-client";
@@ -1904,6 +1919,302 @@ export class MailboxDO extends DurableObject<Env> {
 			messageBytes: row.bytes,
 			databaseBytes: this.ctx.storage.sql.databaseSize,
 			databaseLimitBytes: STORAGE_LIMITS.databaseBytes,
+		};
+	}
+
+	/**
+	 * Aggregates one local-day window of the mailbox: sent and received cohorts,
+	 * the delivery ledger's outcomes, engagement, inbound folders/authentication
+	 * and local storage.
+	 *
+	 * Sent: `SENT` labelled, `sent_at` in the window. Received: no `SENT`,
+	 * `DRAFT` or `OUTBOX` label, `received_at` in the window (so imported mail
+	 * counts on the day it was originally received). Everything is grouped in
+	 * SQL over an indexed range; only the per-message and top lists are limited
+	 * by their own `LIMIT`.
+	 */
+	async analytics(options: { days: AnalyticsDays; tzOffsetMinutes: number }): Promise<AnalyticsResponse> {
+		const window = analyticsWindow(options.days, options.tzOffsetMinutes, Date.now());
+		// Local time is UTC minus the browser offset; shifting converts a timestamp
+		// to a local day number (days since 1970) that SQL can GROUP BY directly.
+		const shift = -options.tzOffsetMinutes * 60_000;
+		const sentCohort = `EXISTS (SELECT 1 FROM message_labels s WHERE s.message_id = m.id AND s.label_id = 'SENT')`;
+		const receivedCohort = `NOT EXISTS (
+			SELECT 1 FROM message_labels s WHERE s.message_id = m.id AND s.label_id IN ('SENT', 'DRAFT', 'OUTBOX'))`;
+		const dayOf = (column: string) => `CAST((${column} + ?1) / ${DAY_MS} AS INTEGER)`;
+
+		type SentDayRow = {
+			day: number;
+			sent: number;
+			delivered: number;
+			bounced: number;
+			failed: number;
+			rejected: number;
+			complained: number;
+			pending: number;
+			opened: number;
+			clicked: number;
+		};
+		const sentByDay = this.sql
+			.exec<SentDayRow>(
+				`SELECT ${dayOf("m.sent_at")} AS day,
+					COUNT(*) AS sent,
+					SUM(m.delivery_status = 'delivered') AS delivered,
+					SUM(m.delivery_status = 'bounced') AS bounced,
+					SUM(m.delivery_status = 'failed') AS failed,
+					SUM(m.delivery_status = 'rejected') AS rejected,
+					SUM(m.delivery_status = 'complained') AS complained,
+					SUM(m.delivery_status IS NULL OR m.delivery_status IN ('queued', 'sent', 'soft_bounced')) AS pending,
+					SUM(EXISTS (SELECT 1 FROM message_opens o WHERE o.message_id = m.id)) AS opened,
+					SUM(EXISTS (SELECT 1 FROM delivery_events e WHERE e.email_id = m.id AND e.type = 'clicked')) AS clicked
+				 FROM messages m
+				 WHERE m.sent_at >= ?2 AND m.sent_at < ?3 AND ${sentCohort}
+				 GROUP BY 1`,
+				shift,
+				window.start,
+				window.end,
+			)
+			.toArray();
+
+		const receivedByDay = this.sql
+			.exec<{ day: number; received: number }>(
+				`SELECT ${dayOf("m.received_at")} AS day, COUNT(*) AS received
+				 FROM messages m
+				 WHERE m.received_at >= ?2 AND m.received_at < ?3 AND ${receivedCohort}
+				 GROUP BY 1`,
+				shift,
+				window.start,
+				window.end,
+			)
+			.toArray();
+
+		// First match wins: Inbox, then Spam, Screener, Trash, and Archive for the rest.
+		const folderRows = this.sql
+			.exec<{ folder: keyof AnalyticsFolderCounts; n: number; unread: number }>(
+				`SELECT CASE
+						WHEN EXISTS (SELECT 1 FROM message_labels f WHERE f.message_id = m.id AND f.label_id = 'INBOX') THEN 'inbox'
+						WHEN EXISTS (SELECT 1 FROM message_labels f WHERE f.message_id = m.id AND f.label_id = 'SPAM') THEN 'spam'
+						WHEN EXISTS (SELECT 1 FROM message_labels f WHERE f.message_id = m.id AND f.label_id = 'SCREENER') THEN 'screener'
+						WHEN EXISTS (SELECT 1 FROM message_labels f WHERE f.message_id = m.id AND f.label_id = 'TRASH') THEN 'trash'
+						ELSE 'archive' END AS folder,
+					COUNT(*) AS n,
+					SUM(EXISTS (SELECT 1 FROM message_labels u WHERE u.message_id = m.id AND u.label_id = 'UNREAD')) AS unread
+				 FROM messages m
+				 WHERE m.received_at >= ?2 AND m.received_at < ?3 AND ${receivedCohort}
+				 GROUP BY 1`,
+				shift,
+				window.start,
+				window.end,
+			)
+			.toArray();
+
+		// One scan of the received cohort, bucketing each auth method's raw verdict.
+		const verdict = (method: AuthMethod) => `lower(coalesce(json_extract(m.auth_results, '$.${method}'), ''))`;
+		const inList = (values: readonly string[]) => values.map((value) => `'${value}'`).join(", ");
+		const authSums = AUTH_METHODS.map(
+			(method) =>
+				`SUM(${verdict(method)} IN (${inList(AUTH_PASS_VERDICTS)})) AS ${method}_pass,
+				 SUM(${verdict(method)} IN (${inList(AUTH_FAIL_VERDICTS)})) AS ${method}_fail,
+				 SUM(${verdict(method)} IN (${inList(AUTH_NONE_VERDICTS)})) AS ${method}_none`,
+		).join(", ");
+		const authRow = this.sql
+			.exec<Record<string, number>>(
+				`SELECT ${authSums}
+				 FROM messages m
+				 WHERE m.received_at >= ?2 AND m.received_at < ?3 AND ${receivedCohort}`,
+				shift,
+				window.start,
+				window.end,
+			)
+			.one();
+
+		const topSenders = this.sql
+			.exec<{ address: string; name: string | null; count: number; last_at: number }>(
+				// SQLite takes the bare `from_name` from the row that satisfies MAX(received_at).
+				`SELECT m.from_address AS address, m.from_name AS name, COUNT(*) AS count, MAX(m.received_at) AS last_at
+				 FROM messages m
+				 WHERE m.received_at >= ?2 AND m.received_at < ?3 AND ${receivedCohort}
+				 GROUP BY m.from_address
+				 ORDER BY count DESC, last_at DESC
+				 LIMIT 20`,
+				shift,
+				window.start,
+				window.end,
+			)
+			.toArray();
+
+		const own = await this.ownAddresses();
+		const topRecipients = this.sql
+			.exec<{ address: string; count: number }>(
+				`SELECT coalesce(nullif(m.delivered_to, ''), ?4) AS address, COUNT(*) AS count
+				 FROM messages m
+				 WHERE m.received_at >= ?2 AND m.received_at < ?3 AND ${receivedCohort}
+				 GROUP BY 1
+				 ORDER BY count DESC, address
+				 LIMIT 10`,
+				shift,
+				window.start,
+				window.end,
+				own?.address ?? "",
+			)
+			.toArray();
+
+		const messages = this.sql
+			.exec<{
+				id: string;
+				thread_id: string;
+				subject: string;
+				sent_at: number;
+				delivery_status: DeliveryStatus | null;
+				opens: number;
+				last_opened_at: number | null;
+				clicks: number;
+				last_clicked_at: number | null;
+				recipient_count: number;
+			}>(
+				`SELECT m.id, m.thread_id, m.subject, m.sent_at, m.delivery_status,
+					COALESCE((SELECT open_count FROM message_opens o WHERE o.message_id = m.id), 0) AS opens,
+					(SELECT last_opened_at FROM message_opens o WHERE o.message_id = m.id) AS last_opened_at,
+					(SELECT COUNT(*) FROM delivery_events e WHERE e.email_id = m.id AND e.type = 'clicked') AS clicks,
+					(SELECT MAX(occurred_at) FROM delivery_events e WHERE e.email_id = m.id AND e.type = 'clicked') AS last_clicked_at,
+					json_array_length(m."to") + json_array_length(m.cc) + json_array_length(m.bcc) AS recipient_count
+				 FROM messages m
+				 WHERE m.sent_at >= ?1 AND m.sent_at < ?2 AND ${sentCohort}
+				 ORDER BY m.sent_at DESC, m.id DESC
+				 LIMIT 100`,
+				window.start,
+				window.end,
+			)
+			.toArray();
+
+		const links = this.sql
+			.exec<{ url: string; clicks: number; last_clicked_at: number }>(
+				`SELECT e.url AS url, COUNT(*) AS clicks, MAX(e.occurred_at) AS last_clicked_at
+				 FROM delivery_events e
+				 JOIN messages m ON m.id = e.email_id
+				 WHERE e.type = 'clicked' AND e.url IS NOT NULL
+				   AND m.sent_at >= ?1 AND m.sent_at < ?2 AND ${sentCohort}
+				 GROUP BY e.url
+				 ORDER BY last_clicked_at DESC, url
+				 LIMIT 50`,
+				window.start,
+				window.end,
+			)
+			.toArray();
+
+		const sum = (rows: readonly Record<string, number>[], key: string) => rows.reduce((total, row) => total + (row[key] ?? 0), 0);
+		const totals = {
+			sent: sum(sentByDay, "sent"),
+			delivered: sum(sentByDay, "delivered"),
+			bounced: sum(sentByDay, "bounced"),
+			failed: sum(sentByDay, "failed"),
+			rejected: sum(sentByDay, "rejected"),
+			complained: sum(sentByDay, "complained"),
+			pending: sum(sentByDay, "pending"),
+			opened: sum(sentByDay, "opened"),
+			clicked: sum(sentByDay, "clicked"),
+			received: sum(receivedByDay, "received"),
+		};
+
+		// A message counts on the day its cohort event happened, not the day it was opened.
+		const dateOfDay = (day: number) => new Date(day * DAY_MS).toISOString().slice(0, 10);
+		const sentDays = new Map(sentByDay.map((row) => [dateOfDay(row.day), row]));
+		const receivedDays = new Map(receivedByDay.map((row) => [dateOfDay(row.day), row]));
+		const timeseries: AnalyticsTimeseriesPoint[] = window.dates.map((date) => {
+			const sent = sentDays.get(date);
+			return {
+				date,
+				sent: sent?.sent ?? 0,
+				delivered: sent?.delivered ?? 0,
+				bounced: sent?.bounced ?? 0,
+				failed: sent?.failed ?? 0,
+				opened: sent?.opened ?? 0,
+				clicked: sent?.clicked ?? 0,
+				received: receivedDays.get(date)?.received ?? 0,
+			};
+		});
+
+		const folders: AnalyticsFolderCounts = { inbox: 0, spam: 0, screener: 0, trash: 0, archive: 0 };
+		let unread = 0;
+		for (const row of folderRows) {
+			folders[row.folder] = row.n;
+			unread += row.unread;
+		}
+
+		const auth = Object.fromEntries(
+			AUTH_METHODS.map((method) => {
+				const pass = authRow[`${method}_pass`] ?? 0;
+				const fail = authRow[`${method}_fail`] ?? 0;
+				const none = authRow[`${method}_none`] ?? 0;
+				// Anything that isn't pass/fail/none is "other" (neutral, a new keyword).
+				return [method, { pass, fail, none, other: Math.max(0, totals.received - pass - fail - none) } satisfies AnalyticsAuthCounts];
+			}),
+		) as Record<AuthMethod, AnalyticsAuthCounts>;
+
+		const usage = this.usage();
+		const attachments = this.sql
+			.exec<{ count: number; bytes: number }>("SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS bytes FROM attachments")
+			.one();
+
+		// Opens and clicks are measured against deliveries when there are any.
+		const openRate = rate(totals.opened, totals.delivered || totals.sent);
+		const clickRate = rate(totals.clicked, totals.delivered || totals.sent);
+
+		return {
+			window,
+			overview: {
+				...totals,
+				rates: {
+					delivery: rate(totals.delivered, totals.sent),
+					bounce: rate(totals.bounced, totals.sent),
+					complaint: rate(totals.complained, totals.sent),
+					open: openRate,
+					click: clickRate,
+				},
+				timeseries,
+			},
+			engagement: {
+				totals: {
+					sent: totals.sent,
+					delivered: totals.delivered,
+					opened: totals.opened,
+					clicked: totals.clicked,
+					openRate,
+					clickRate,
+				},
+				messages: messages.map((row) => ({
+					id: row.id,
+					threadId: row.thread_id,
+					subject: row.subject,
+					sentAt: row.sent_at,
+					recipientCount: row.recipient_count,
+					status: row.delivery_status,
+					opens: row.opens,
+					lastOpenedAt: row.last_opened_at,
+					clicks: row.clicks,
+					lastClickedAt: row.last_clicked_at,
+				})),
+				links: links.map((row) => ({ url: row.url, clicks: row.clicks, lastClickedAt: row.last_clicked_at })),
+			},
+			inbound: {
+				received: totals.received,
+				unread,
+				folders,
+				auth,
+				topSenders: topSenders.map((row) => ({
+					address: row.address,
+					name: row.name ?? "",
+					count: row.count,
+					lastAt: row.last_at,
+				})),
+				topRecipients,
+			},
+			usage: {
+				...usage,
+				attachments,
+				sent: totals.sent,
+				received: totals.received,
+			},
 		};
 	}
 

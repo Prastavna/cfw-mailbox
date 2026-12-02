@@ -342,6 +342,10 @@ describe("migration", () => {
 			sql.exec("DELETE FROM labels WHERE id = 'SCREENER'");
 			// v18 added imports.
 			sql.exec("DROP TABLE imports");
+			// v19 added analytics indexes on tables that already existed.
+			for (const index of ["idx_messages_sent_at", "idx_messages_received_at", "idx_messages_from", "idx_delivery_events_type"]) {
+				sql.exec(`DROP INDEX IF EXISTS ${index}`);
+			}
 			sql.exec("DELETE FROM _migrations WHERE version >= 10");
 			runMigrations(state.storage, MAILBOX_MIGRATIONS);
 

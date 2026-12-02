@@ -36,6 +36,12 @@ import {
 	UNDO_SEND_CHOICES,
 } from "../../shared/api";
 import { addressInDomains, domainOf, isValidAddress, isValidDomain, normalizeAddress } from "../../shared/address";
+import {
+	ANALYTICS_DAYS,
+	DEFAULT_ANALYTICS_DAYS,
+	type AnalyticsDays,
+	type AnalyticsResponse,
+} from "../../shared/analytics";
 import { authenticateRequest, canUseMailbox, hashTokenSecret, hasScope, isAdminPerson, isAgent, newTokenSecret, TOKEN_PREFIX } from "../auth/principal";
 import { adminEmails } from "../auth/access";
 import { exportMbox } from "../email/export";
@@ -188,6 +194,15 @@ const FilterBody = z.object({
 const ContactsQuery = z.object({
 	q: z.string().max(200).default(""),
 	limit: z.coerce.number().int().min(1).max(20).default(8),
+});
+/** Analytics: a fixed range and the browser's timezone offset, like search. */
+const AnalyticsQuery = z.object({
+	days: z.coerce
+		.number()
+		.int()
+		.refine((value): value is AnalyticsDays => (ANALYTICS_DAYS as readonly number[]).includes(value), "days must be 7, 30 or 90")
+		.default(DEFAULT_ANALYTICS_DAYS),
+	tz: z.coerce.number().int().min(-1000).max(1000).default(0),
 });
 const BlockSenderBody = z.object({ value: z.string().trim().min(1, "Enter an address or domain").max(320) });
 const ScreenerActionBody = z.object({ action: z.enum(["allow", "block"]) });
@@ -793,6 +808,15 @@ mailbox.delete("/filters/:filterId", async (c) => {
 
 mailbox.get("/settings", async (c) => c.json<MailboxSettings>(await mailboxStub(c).getSettings()));
 mailbox.get("/usage", async (c) => c.json<MailboxUsage>(await mailboxStub(c).usage()));
+
+// Local analytics for a range of days, bucketed in the caller's time offset.
+mailbox.get("/analytics", async (c) => {
+	const query = AnalyticsQuery.safeParse(c.req.query());
+	if (!query.success) throw new HttpError(400, query.error.issues.map((i) => i.message).join("; "));
+	return c.json<AnalyticsResponse>(
+		await mailboxStub(c).analytics({ days: query.data.days, tzOffsetMinutes: query.data.tz }),
+	);
+});
 
 // ---- Importing old mail -------------------------------------------------------
 

@@ -36,6 +36,7 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | POST/PATCH/DELETE | `/api/mailboxes/:id/labels[/:labelId]` | mailbox member (user labels) |
 | GET/PATCH | `/api/mailboxes/:id/settings` `{signature, undoSendSeconds, spamFilter, screener, vacation, agentSend, allowedRecipients}` | mailbox member |
 | GET | `/api/mailboxes/:id/usage` | mailbox member (message count and sizes) |
+| GET | `/api/mailboxes/:id/analytics?days=30&tz=0` | mailbox member, viewers included (local aggregates for a 7/30/90-day window; `tz` is the browser's timezone offset) |
 | GET | `/api/mailboxes/:id/screener` | mailbox member (first-time senders grouped: sender, name, count, latestSubject, latestAt, firstAt, hasAttachments) |
 | GET | `/api/mailboxes/:id/screener/:sender` | mailbox member (that sender's Screener conversations as a `ThreadPage`) |
 | POST | `/api/mailboxes/:id/screener/:sender` `{action: "allow"\|"block"}` | mailbox member (`mail:organize` for tokens; viewers refused) |
@@ -170,6 +171,22 @@ Every outbound message has a ledger of `DeliveryEvent`s — `queued`, `sent`, `d
 `ThreadSummary` carries `deliveryStatus`, `opened` and `clicked` for the conversation's newest sent message. They are only meaningful in Sent; other folders receive the same fields harmlessly. A sent message's `MessageDetail.delivery` is `{status, opened, clicked}`; received mail has `delivery: null`.
 
 The public `/c/…` link is only put into the HTML part of a tracked send. Its HMAC covers the mailbox, the message and the target URL, so a token for one link cannot redirect to another; only `http`/`https` targets are accepted. Invalid or missing tokens redirect to `/`. A signed-in member following their own link is not counted.
+
+## Analytics
+
+`GET /api/mailboxes/:id/analytics?days=30&tz=0` answers one window of local data for any mailbox member, including a read-only viewer; a token needs `mail:read`. `days` is `7`, `30` or `90` (default `30`) and `tz` is `Date#getTimezoneOffset()` in minutes, the same convention as search; anything else answers `400`. The window is `[local midnight days-1 days ago, now)`, so the last bucket is today's partial day. Every response day is present, zero-filled.
+
+Cohorts: **sent** is `SENT` labelled mail with `sent_at` in the window; **received** is mail with none of `SENT`, `DRAFT` or `OUTBOX` and `received_at` in the window. Spam, Screener and Trash are included in the received totals and broken out separately. Delivery figures come from `messages.delivery_status` for the sent cohort: `pending` means `null`, `queued`, `sent` or `soft_bounced`. Opens come from `message_opens`, clicks from `delivery_events` of type `clicked`. Rates are fractions in `[0,1]`, or `null` when the denominator is zero: delivery/bounce/complaint against sent, open/click against delivered when there are deliveries and sent otherwise.
+
+The response is `{window, overview, engagement, inbound, usage}`:
+
+- `window`: `{days, start, end, tzOffsetMinutes, dates}`. `start`/`end` are UTC milliseconds, `dates` is every local `YYYY-MM-DD` in the window, oldest first.
+- `overview`: sent/delivered/bounced/failed/rejected/complained/pending/opened/clicked/received counts, `rates` and a per-day `timeseries`. A sent-cohort series is counted on the message's `sent_at` day; received on its `received_at` day.
+- `engagement`: totals with open/click rates, the newest 100 sent messages (`id, threadId, subject, sentAt, recipientCount, status, opens, lastOpenedAt, clicks, lastClickedAt`) and clicked links grouped by URL, newest activity first, at most 50.
+- `inbound`: received and unread counts, folders (`inbox`, `spam`, `screener`, `trash`, `archive`, first match in that order), an SPF/DKIM/DMARC histogram (`pass`, `fail` for `fail`/`softfail`/`permerror`/`temperror`, `none` for `none`/missing, `other`), the top 20 senders (newest display name, count, last received time) and the top 10 recipients by `delivered_to`, falling back to the mailbox address.
+- `usage`: local storage (`messages`, `messageBytes`, `databaseBytes`, `databaseLimitBytes`, attachments count and bytes) plus the window's sent/received counts.
+
+Analytics is computed from this mailbox's own SQLite data only. Cloudflare's delivery confirmation and DMARC reports are not included.
 
 ## Importing mail
 

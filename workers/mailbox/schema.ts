@@ -517,4 +517,19 @@ export const MAILBOX_MIGRATIONS: readonly Migration[] = [
 			CREATE INDEX idx_imports_created ON imports(created_at DESC);
 		`,
 	},
+	{
+		version: 19,
+		name: "analytics indexes",
+		/*
+		 * Analytics scans one local-day window of sent or received mail. Without
+		 * these, every range read would be a full table scan; the sender and
+		 * ledger-type indexes back the grouped top lists. No data changes.
+		 */
+		sql: `
+			CREATE INDEX idx_messages_sent_at ON messages(sent_at);
+			CREATE INDEX idx_messages_received_at ON messages(received_at);
+			CREATE INDEX idx_messages_from ON messages(from_address);
+			CREATE INDEX idx_delivery_events_type ON delivery_events(type, occurred_at);
+		`,
+	},
 ];
