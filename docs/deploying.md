@@ -39,9 +39,9 @@ Releases are tagged `v<version>`, and the tag matches `package.json` and `shared
 
 `/api/health` reports the running `version`, and Advanced → **Update** (administrators only) shows it beside the latest [GitHub release](https://github.com/Prastavna/cfw-mailbox/releases). When a newer release exists, a dot appears beside Advanced in the sidebar; opening the page clears it for that release, whether or not you update.
 
-The check is the only request the app makes for itself. It runs when an administrator loads the app and the cached answer is older than six hours, sends nothing but `User-Agent: cfw-mailbox/<version>`, and stores the answer in the registry Durable Object so every page load does not ask again. Set `UPDATE_CHECK` to `off` in `wrangler.jsonc` to disable it and make no request at all; the panel then just shows the running version.
+The check is the only request the app makes for itself. It runs when an administrator loads the app and the cached answer is older than six hours, sends nothing but `User-Agent: cfw-mailbox/<version>`, and stores the answer in the registry Durable Object so every page load does not ask again. **Check again** skips the cache and asks GitHub now. Set `UPDATE_CHECK` to `off` in `wrangler.jsonc` to disable it and make no request at all; the panel then just shows the running version.
 
-A failed check is quiet: the page says the running version and offers to try again. It never blocks anything, and a failure is retried after ten minutes.
+A failed check is quiet: the page says the running version and offers to try again. It never blocks anything, and a failure is retried after ten minutes. A repository with no published release is not a failure — the panel says so and waits.
 
 ## Limits
 

@@ -32,13 +32,24 @@ export interface Release {
 	advisory: boolean;
 }
 
+export interface ReleaseCheck {
+	/** GitHub answered with something usable, including "no release yet". */
+	ok: boolean;
+	release: Release | null;
+	/** The request itself failed: network, timeout, or an unreadable answer. */
+	unreachable: boolean;
+}
+
 /** Tests replace `send`, so no test ever makes a real network request. */
 export const releaseTransport = {
 	send: (url: string, init: RequestInit): Promise<Response> => fetch(url, init),
 };
 
-/** The latest final release, or null when GitHub can't be reached or answers something unexpected. */
-export async function fetchLatestRelease(): Promise<Release | null> {
+/**
+ * The latest final release. A 404 means GitHub tracks this repository but no
+ * release has been published yet, which is not a failure.
+ */
+export async function fetchLatestRelease(): Promise<ReleaseCheck> {
 	try {
 		const res = await releaseTransport.send(RELEASE_URL, {
 			redirect: "error",
@@ -49,10 +60,13 @@ export async function fetchLatestRelease(): Promise<Release | null> {
 				"user-agent": `cfw-mailbox/${APP_VERSION}`,
 			},
 		});
-		if (!res.ok) return null;
-		return parseRelease((await res.text()).slice(0, MAX_RELEASE_BYTES));
+		if (res.status === 404) return { ok: true, release: null, unreachable: false };
+		if (!res.ok) return { ok: false, release: null, unreachable: true };
+		const release = parseRelease((await res.text()).slice(0, MAX_RELEASE_BYTES));
+		// A 200 with a body we can't read is a failed check, not a quiet "up to date".
+		return release ? { ok: true, release, unreachable: false } : { ok: false, release: null, unreachable: true };
 	} catch {
-		return null;
+		return { ok: false, release: null, unreachable: true };
 	}
 }
 

@@ -58,7 +58,7 @@ export interface UpdateInfo {
 	/** The newest release this person has already opened Advanced for. */
 	seen: string | null;
 	checkedAt: number;
-	/** False when the check didn't happen or couldn't reach GitHub. */
+	/** False when the check is off or GitHub couldn't be reached; "no release yet" counts as a good check. */
 	ok: boolean;
 	error?: string;
 	/** When this build was deployed, if the platform reports it. */

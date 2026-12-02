@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import type { UpdateInfo } from "../../shared/api";
 import { APP_VERSION, isNewer } from "../../shared/version";
-import { fetchLatestRelease, type Release } from "../lib/releases";
+import { fetchLatestRelease, type ReleaseCheck } from "../lib/releases";
 import { getRegistry, type RegistryDO } from "../registry/RegistryDO";
 import { type AppEnv, parseBody } from "./common";
 
@@ -22,7 +22,8 @@ const SEEN_FLAG = "update_seen";
 
 interface CachedCheck {
 	ok: boolean;
-	release: Release | null;
+	release: ReleaseCheck["release"];
+	unreachable: boolean;
 }
 
 type Check = CachedCheck & { checkedAt: number };
@@ -33,7 +34,8 @@ updateRoutes.get("/", async (c) => {
 	const identity = c.get("identity");
 	const registry = getRegistry(c.env);
 	const seen = await registry.getFlag(identity.email, SEEN_FLAG);
-	const check = await checkForRelease(c.env, registry);
+	// "Check again" asks GitHub now instead of reusing the six-hour answer.
+	const check = await checkForRelease(c.env, registry, c.req.query("fresh") === "1");
 	const release = check?.release ?? null;
 	const latest = release?.version ?? null;
 	const info: UpdateInfo = {
@@ -46,6 +48,7 @@ updateRoutes.get("/", async (c) => {
 		notes: release?.notes ?? null,
 		seen,
 		checkedAt: check?.checkedAt ?? 0,
+		// GitHub answering "no release yet" is a good check; only a failed request is not.
 		ok: check?.ok ?? false,
 		error: c.env.UPDATE_CHECK === "off" ? "Update check is off" : check && !check.ok ? "Couldn't reach GitHub" : undefined,
 		deployedAt: c.env.CF_VERSION_METADATA?.timestamp ?? null,
@@ -63,10 +66,10 @@ updateRoutes.post("/seen", async (c) => {
 });
 
 /** The cached check when it is still fresh, otherwise a new request to GitHub. Null when the check is off. */
-async function checkForRelease(env: Env, registry: DurableObjectStub<RegistryDO>): Promise<Check | null> {
+async function checkForRelease(env: Env, registry: DurableObjectStub<RegistryDO>, fresh: boolean): Promise<Check | null> {
 	if (env.UPDATE_CHECK === "off") return null;
 	const now = Date.now();
-	const cached = await registry.getUpdateCache();
+	const cached = fresh ? null : await registry.getUpdateCache();
 	if (cached) {
 		const value = readCache(cached.payload);
 		// A failed check is retried after a short pause, so a hiccup doesn't hide updates for hours.
@@ -74,16 +77,15 @@ async function checkForRelease(env: Env, registry: DurableObjectStub<RegistryDO>
 			return { ...value, checkedAt: cached.checkedAt };
 		}
 	}
-	const release = await fetchLatestRelease();
-	const value: CachedCheck = { ok: release !== null, release };
-	await registry.saveUpdateCache(JSON.stringify(value), now);
-	return { ...value, checkedAt: now };
+	const checked = await fetchLatestRelease();
+	await registry.saveUpdateCache(JSON.stringify(checked), now);
+	return { ...checked, checkedAt: now };
 }
 
 function readCache(payload: string): CachedCheck | null {
 	try {
 		const value = JSON.parse(payload) as Partial<CachedCheck>;
-		return { ok: value.ok === true, release: value.release ?? null };
+		return { ok: value.ok === true, release: value.release ?? null, unreachable: value.unreachable === true };
 	} catch {
 		return null;
 	}

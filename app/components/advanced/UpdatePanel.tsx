@@ -1,8 +1,10 @@
 /** Advanced → Update: which release this is, and whether GitHub has a newer one. */
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpCircle, RefreshCw, ShieldAlert } from "lucide-react";
+import type { UpdateInfo } from "../../../shared/api";
 import { APP_VERSION } from "../../../shared/version";
 import { Button } from "~/components/ui/button";
-import { useUpdateStatus } from "~/lib/api";
+import { apiFetch, queryKeys, useUpdateStatus } from "~/lib/api";
 import { formatRelativeShort } from "~/lib/format";
 import { cn } from "~/lib/utils";
 
@@ -12,16 +14,26 @@ import { cn } from "~/lib/utils";
  */
 export function UpdatePanel() {
 	const update = useUpdateStatus();
+	const queryClient = useQueryClient();
 	const info = update.data;
-	const behind = !!info?.available && !!info.latest;
+	const latest = info?.latest ?? null;
+	const behind = !!info?.available && !!latest;
 	const disabled = info?.error === "Update check is off";
+
+	// The normal answer is cached for hours, so "Check again" has to ask for a fresh one.
+	const check = useMutation({
+		mutationFn: () => apiFetch<UpdateInfo>("/admin/update?fresh=1"),
+		onSuccess: (fresh) => queryClient.setQueryData(queryKeys.update, fresh),
+	});
 
 	const headline = behind
 		? info.advisory
-			? `Security update ${info.latest} is available`
-			: `Version ${info.latest} is available`
+			? `Security update ${latest} is available`
+			: `Version ${latest} is available`
 		: info?.ok
-			? `You're on the latest release (${info.latest})`
+			? latest
+				? `You're on the latest release (${latest})`
+				: `You're on ${APP_VERSION}`
 			: `You're on ${APP_VERSION}`;
 
 	const details = behind
@@ -29,7 +41,9 @@ export function UpdatePanel() {
 		: disabled
 			? "Update checks are turned off for this deployment (UPDATE_CHECK=off)."
 			: info?.ok
-				? `Checked ${formatRelativeShort(info.checkedAt)}`
+				? latest
+					? `Checked ${formatRelativeShort(info.checkedAt)}`
+					: "No releases have been published yet."
 				: (info?.error ?? "Couldn't check for updates");
 
 	return (
@@ -49,17 +63,12 @@ export function UpdatePanel() {
 				<div className="rounded-2xl bg-mail-surface p-6 shadow-xs">
 					<p className="text-sm">You're on {APP_VERSION}.</p>
 					<p className="mt-1 text-sm text-muted-foreground">Couldn't check for updates: {update.error.message}</p>
-					<Button variant="outline" className="mt-4" onClick={() => void update.refetch()}>
-						<RefreshCw aria-hidden /> Try again
+					<Button variant="outline" className="mt-4" onClick={() => check.mutate()} disabled={check.isPending}>
+						<RefreshCw className={cn(check.isPending && "animate-spin")} aria-hidden /> Try again
 					</Button>
 				</div>
 			) : !info ? null : (
-				<div
-					className={cn(
-						"rounded-2xl bg-mail-surface p-6 shadow-xs",
-						info.advisory && "ring-1 ring-destructive/30",
-					)}
-				>
+				<div className={cn("rounded-2xl bg-mail-surface p-6 shadow-xs", info.advisory && "ring-1 ring-destructive/30")}>
 					<p className="flex items-center gap-2 text-sm font-medium">
 						{info.advisory ? (
 							<ShieldAlert className="size-5 shrink-0 text-destructive" aria-hidden />
@@ -82,8 +91,8 @@ export function UpdatePanel() {
 							</Button>
 						)}
 						{!disabled && (
-							<Button variant="outline" onClick={() => void update.refetch()} disabled={update.isFetching}>
-								<RefreshCw className={cn(update.isFetching && "animate-spin")} aria-hidden />
+							<Button variant="outline" onClick={() => check.mutate()} disabled={check.isPending}>
+								<RefreshCw className={cn(check.isPending && "animate-spin")} aria-hidden />
 								{behind ? "Check again" : "Check for updates"}
 							</Button>
 						)}

@@ -83,6 +83,19 @@ describe("update check", () => {
 		expect(calls).toHaveLength(1);
 	});
 
+	it("treats a repository with no releases as checked, not broken", async () => {
+		releaseTransport.send = async () => new Response(JSON.stringify({ message: "Not Found" }), { status: 404 });
+		const info = await update();
+		expect(info).toMatchObject({ ok: true, latest: null, available: false });
+		expect(info.error).toBeUndefined();
+	});
+
+	it("asks GitHub again when told to check fresh", async () => {
+		await update();
+		await call("/api/admin/update?fresh=1");
+		expect(calls).toHaveLength(2);
+	});
+
 	it("remembers which release a person has opened Advanced for", async () => {
 		expect((await update()).seen).toBe("");
 		const res = await post("/api/admin/update/seen", { version: "0.2.0" });
