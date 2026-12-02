@@ -1,4 +1,4 @@
-import { BookUser, ChevronDown, ClipboardCheck, EllipsisVertical, Pencil, Plus, SlidersHorizontal } from "lucide-react";
+import { BarChart3, BookUser, ChevronDown, ClipboardCheck, EllipsisVertical, Pencil, Plus, SlidersHorizontal } from "lucide-react";
 import { Suspense, useEffect, useState } from "react";
 import { NavLink, useNavigate, useParams } from "react-router";
 import { toast } from "sonner";
@@ -194,6 +194,7 @@ export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onC
 				)}
 
 			<div className={cn("mt-4 border-t pt-3", collapsed && "w-12")}>
+				{item(`/mail/${mailboxId}/analytics`, "Analytics", BarChart3, 0)}
 				{item(`/mail/${mailboxId}/contacts`, "Contacts", BookUser, 0)}
 				{pages.map((p) => item(`/mail/${mailboxId}/ext/${p.id}`, p.label, p.icon, 0))}
 			</div>

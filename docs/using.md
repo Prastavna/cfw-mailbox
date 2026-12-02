@@ -44,6 +44,17 @@ Open a sent message and the **Delivery** line under the recipients expands into 
 
 Bounces are read from the delivery reports servers send back. A permanent failure (`5.x.x`) shows as **Bounced**; a temporary one (`4.x.x`) shows as **Temporary bounce**. The report itself stays in the Inbox like ordinary mail.
 
+## Analytics
+
+**Analytics** (in the sidebar, beside Contacts) summarises the last **7, 30 or 90 days** for this mailbox. The range buttons in the header switch the window, and **Refresh** re-runs it; the last day is today, so it is always partial.
+
+- **Overview** — sent, delivered, bounced, opened, clicked and received counts; a daily chart you can switch between **Mail** (sent and received) and **Engagement** (opened and clicked); and delivery, bounce, open and click rates. Open and click rates are measured against delivered mail when there is any, and against sent mail otherwise.
+- **Engagement** — opens and clicks with both rates, plus one row per sent message (subject, sent date, delivery status, opens, clicks, last engaged) and a table of tracked links people followed.
+- **Inbound** — received mail per day, a folder breakdown (Inbox, Spam, Screener, Trash, Archive), SPF/DKIM/DMARC verdict counts, and the top senders and recipients. Top recipients show the address the envelope actually reached, so aliases and catch-all traffic are visible.
+- **Usage** — the mailbox's total messages, message bytes, attachments and database size, with a bar against the storage limit, plus how much was sent and received in the window.
+
+The figures are local to this mailbox: they come from its own message and delivery tables, so an open counts only when the tracking pixel here was fetched, and a bounce counts only when a delivery report came back. Cloudflare's own confirmation of a send and DMARC aggregate reports are **not** included, and a mailbox that has never used Open Tracking will show no opens. See [API](api.md#analytics) for the exact cohorts and response.
+
 ## API tokens and agent send approvals
 
 An admin creates **API tokens** under **Advanced → API tokens** (the Advanced item is at the bottom of the sidebar). Each token has a name, acts as one person's email, and carries only the scopes you tick: read mail, send, edit drafts, organise (labels, filters, blocked senders, settings), manage webhooks, or administer. You can also limit it to a few mailboxes. The secret (`ttk_…`) is shown once, in a dialog with a **Copy** button; the list afterwards shows only the name, scopes, mailboxes, when it was created, when it was last used and whether it expires. **Revoke** stops it immediately.

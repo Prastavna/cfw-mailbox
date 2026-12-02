@@ -269,6 +269,14 @@ export function createDemoServer(world: DemoWorld) {
 	on("GET", "/mailboxes/:id/settings", ({ params }) => mb(params[0]).settings);
 	on("PATCH", "/mailboxes/:id/settings", async ({ params, body }) => mb(params[0]).updateSettings(await body()));
 	on("GET", "/mailboxes/:id/usage", ({ params }) => mb(params[0]).usage());
+	// Local analytics for a range of days, bucketed in the caller's time offset.
+	on("GET", "/mailboxes/:id/analytics", ({ params, url }) => {
+		const days = Number(url.searchParams.get("days") ?? 30);
+		const tz = Number(url.searchParams.get("tz") ?? 0);
+		if (days !== 7 && days !== 30 && days !== 90) throw new HttpError(400, "days must be 7, 30 or 90");
+		if (!Number.isInteger(tz)) throw new HttpError(400, "tz must be a whole number of minutes");
+		return mb(params[0]).analytics({ days, tzOffsetMinutes: tz });
+	});
 
 	// Mailbox: agent send approvals
 	on("GET", "/mailboxes/:id/approvals", ({ params, url }) => {

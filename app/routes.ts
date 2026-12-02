@@ -6,6 +6,7 @@ export default [
 	route("mail/:mailboxId", "routes/mailbox.tsx", [
 		index("routes/mailbox-index.tsx"),
 		route("contacts", "routes/contacts.tsx"),
+		route("analytics", "routes/analytics.tsx"),
 		route("advanced", "routes/advanced.tsx"),
 		route("approvals", "routes/approvals.tsx"),
 		route("screener", "routes/screener.tsx"),

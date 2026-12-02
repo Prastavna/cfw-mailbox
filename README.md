@@ -31,6 +31,7 @@ Self-hosted, Gmail-style webmail that runs entirely on your own Cloudflare accou
 - Optional **MCP endpoint** at `/mcp`: let Claude Code, Cursor and other MCP clients read, search, draft and send mail
 - **Scoped API tokens** for scripts and agents, limited to the mailboxes and actions you choose; their sends wait for approval by default, in an **Approvals** folder beside Drafts
 - **Signed webhooks** and a live **event stream** (SSE) for integrations, with retries, delivery logs and one-time secrets
+- **Analytics** for the last 7, 30 or 90 days: sent, delivered, bounced, opened, clicked and received counts, per-message engagement, inbound auth and folder breakdowns, and local storage use
 
 ## Extensions
 

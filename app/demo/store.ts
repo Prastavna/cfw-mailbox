@@ -37,6 +37,19 @@ import {
 	type ThreadSummary,
 } from "../../shared/api";
 import { parseSearch, type SearchQuery, type SearchTerm } from "../../shared/search";
+import {
+	AUTH_METHODS,
+	analyticsWindow,
+	authBucket,
+	dayKey,
+	rate,
+	type AnalyticsAuthCounts,
+	type AnalyticsDays,
+	type AnalyticsResponse,
+	type AnalyticsTimeseriesPoint,
+	type AuthBucket,
+	type AuthMethod,
+} from "../../shared/analytics";
 import { deliverySummary, latestStatus, type DeliveryEvent, type DeliveryEventType, type DeliverySource, type DeliveryStatus, type MessageDelivery } from "../../shared/delivery";
 import { htmlToText, makeSnippet, normalizeSubject } from "../../workers/email/parse";
 import { dataUrlSize } from "./files";
@@ -110,6 +123,12 @@ const SYSTEM_LABELS = ["INBOX", "SENT", "DRAFT", "SPAM", "TRASH", "STARRED", "IM
 const LATEST_MESSAGE_ONLY = new Set(["STARRED", "UNREAD"]);
 const RESERVED_LABEL_NAMES = new Set(["inbox", "sent", "draft", "drafts", "spam", "trash", "starred", "important", "unread", "all mail", "all", "muted", "screener"]);
 const DAY_MS = 86_400_000;
+/** Invented links the demo says were followed, so Analytics has a Links table. */
+const SEED_CLICK_URLS = [
+	"https://example.com/project/notes",
+	"https://example.com/blog/edge-rollout",
+	"https://example.com/pricing",
+];
 
 const hiddenLabelsFor = (labelId: string): string[] =>
 	labelId === "TRASH" ? [] : labelId === "SCREENER" ? ["TRASH", "SPAM"] : labelId === "SPAM" ? ["TRASH", "SCREENER"] : ["TRASH", "SPAM", "SCREENER"];
@@ -248,10 +267,16 @@ export class DemoMailbox {
 			});
 		} else {
 			add("delivered", "provider", sentAt + 15_000);
-			if (variant % 4 === 0) add("opened", "pixel", sentAt + 5 * 60_000);
-			if (variant % 5 === 1) {
-				add("opened", "pixel", sentAt + 4 * 60_000);
-				add("clicked", "redirect", sentAt + 6 * 60_000, { url: "https://example.com/project/notes" });
+			// Most mail here is opened, and some of it gets a link followed, so the
+			// demo's Analytics page has engagement to show in every window.
+			const hash = demoHash(messageId);
+			const followLink = variant % 2 === 0 || hash % 3 === 0;
+			if (followLink || variant % 2 === 1 || hash % 4 !== 0) add("opened", "pixel", sentAt + 4 * 60_000);
+			if (followLink) {
+				add("opened", "pixel", sentAt + 5 * 60_000);
+				add("clicked", "redirect", sentAt + 6 * 60_000, {
+					url: SEED_CLICK_URLS[hash % SEED_CLICK_URLS.length]!,
+				});
 			}
 		}
 		this.deliveryEvents.set(messageId, events);
@@ -626,6 +651,189 @@ export class DemoMailbox {
 		let bytes = 0;
 		for (const m of this.messages.values()) bytes += (m.html?.length ?? 0) + (m.text?.length ?? 0) + m.attachments.reduce((n, a) => n + a.size, 0);
 		return { messages: this.messages.size, messageBytes: bytes, databaseBytes: Math.round(bytes * 0.6) + 98_304, databaseLimitBytes: 9 * 1024 ** 3 };
+	}
+
+	/**
+	 * The Analytics contract, computed from the demo messages the same way the
+	 * mailbox's SQL aggregates do. Opens and clicks come from the seeded delivery
+	 * ledger; auth verdicts are taken from the message, with a deterministic
+	 * splash of variety so every bucket has a chance to show.
+	 */
+	analytics(options: { days: AnalyticsDays; tzOffsetMinutes: number }): AnalyticsResponse {
+		const window = analyticsWindow(options.days, options.tzOffsetMinutes, Date.now());
+		const inWindow = (at: number) => at >= window.start && at < window.end;
+		const all = [...this.messages.values()];
+		const sentMessages = all.filter((m) => m.labels.has("SENT") && inWindow(m.sentAt));
+		const receivedMessages = all.filter(
+			(m) => !m.labels.has("SENT") && !m.labels.has("DRAFT") && !m.labels.has("OUTBOX") && inWindow(m.receivedAt),
+		);
+
+		const lastOf = (events: DeliveryEvent[], type: DeliveryEventType) => {
+			const matching = events.filter((event) => event.type === type);
+			return matching.length ? Math.max(...matching.map((event) => event.occurredAt)) : null;
+		};
+		const sent = sentMessages.length;
+		const received = receivedMessages.length;
+		let delivered = 0;
+		let bounced = 0;
+		let failed = 0;
+		let rejected = 0;
+		let complained = 0;
+		let pending = 0;
+		let opened = 0;
+		let clicked = 0;
+
+		const points = new Map<string, AnalyticsTimeseriesPoint>(
+			window.dates.map((date) => [date, { date, sent: 0, delivered: 0, bounced: 0, failed: 0, opened: 0, clicked: 0, received: 0 }]),
+		);
+		for (const message of sentMessages) {
+			const status = this.deliveryStatus(message);
+			if (status === "delivered") delivered++;
+			else if (status === "bounced") bounced++;
+			else if (status === "failed") failed++;
+			else if (status === "rejected") rejected++;
+			else if (status === "complained") complained++;
+			else pending++;
+			const events = this.eventsOf(message.id);
+			const wasOpened = events.some((event) => event.type === "opened");
+			const wasClicked = events.some((event) => event.type === "clicked");
+			if (wasOpened) opened++;
+			if (wasClicked) clicked++;
+
+			const point = points.get(dayKey(message.sentAt, options.tzOffsetMinutes))!;
+			point.sent++;
+			if (status === "delivered") point.delivered++;
+			if (status === "bounced") point.bounced++;
+			if (status === "failed") point.failed++;
+			if (wasOpened) point.opened++;
+			if (wasClicked) point.clicked++;
+		}
+		for (const message of receivedMessages) {
+			points.get(dayKey(message.receivedAt, options.tzOffsetMinutes))!.received++;
+		}
+
+		const folders = { inbox: 0, spam: 0, screener: 0, trash: 0, archive: 0 };
+		let unread = 0;
+		const auth = Object.fromEntries(
+			AUTH_METHODS.map((method) => [method, { pass: 0, fail: 0, none: 0, other: 0 }]),
+		) as Record<AuthMethod, AnalyticsAuthCounts>;
+		const senders = new Map<string, AnalyticsResponse["inbound"]["topSenders"][number]>();
+		const recipients = new Map<string, number>();
+		for (const message of receivedMessages) {
+			if (message.labels.has("INBOX")) folders.inbox++;
+			else if (message.labels.has("SPAM")) folders.spam++;
+			else if (message.labels.has("SCREENER")) folders.screener++;
+			else if (message.labels.has("TRASH")) folders.trash++;
+			else folders.archive++;
+			if (message.labels.has("UNREAD")) unread++;
+			for (const method of AUTH_METHODS) auth[method][this.demoVerdict(message, method)]++;
+
+			const address = normalizeAddress(message.from.address);
+			const sender = senders.get(address) ?? { address, name: message.from.name, count: 0, lastAt: 0 };
+			sender.count++;
+			if (message.receivedAt >= sender.lastAt) {
+				sender.lastAt = message.receivedAt;
+				sender.name = message.from.name || sender.name;
+			}
+			senders.set(address, sender);
+			const deliveredTo = message.deliveredTo ?? this.address;
+			recipients.set(deliveredTo, (recipients.get(deliveredTo) ?? 0) + 1);
+		}
+
+		const messages = [...sentMessages]
+			.sort((a, b) => b.sentAt - a.sentAt || (a.id < b.id ? 1 : -1))
+			.slice(0, 100)
+			.map((message) => {
+				const events = this.eventsOf(message.id);
+				return {
+					id: message.id,
+					threadId: message.threadId,
+					subject: message.subject,
+					sentAt: message.sentAt,
+					recipientCount: message.to.length + message.cc.length + message.bcc.length,
+					status: this.deliveryStatus(message),
+					opens: events.filter((event) => event.type === "opened").length,
+					lastOpenedAt: lastOf(events, "opened"),
+					clicks: events.filter((event) => event.type === "clicked").length,
+					lastClickedAt: lastOf(events, "clicked"),
+				};
+			});
+
+		const links = new Map<string, AnalyticsResponse["engagement"]["links"][number]>();
+		for (const message of sentMessages) {
+			for (const event of this.eventsOf(message.id)) {
+				if (event.type !== "clicked" || !event.url) continue;
+				const link = links.get(event.url) ?? { url: event.url, clicks: 0, lastClickedAt: 0 };
+				link.clicks++;
+				link.lastClickedAt = Math.max(link.lastClickedAt, event.occurredAt);
+				links.set(event.url, link);
+			}
+		}
+
+		const openRate = rate(opened, delivered || sent);
+		const clickRate = rate(clicked, delivered || sent);
+		const attachments = all.reduce(
+			(total, message) => {
+				for (const attachment of message.attachments) {
+					total.count++;
+					total.bytes += attachment.size;
+				}
+				return total;
+			},
+			{ count: 0, bytes: 0 },
+		);
+
+		return {
+			window,
+			overview: {
+				sent,
+				delivered,
+				bounced,
+				failed,
+				rejected,
+				complained,
+				pending,
+				opened,
+				clicked,
+				received,
+				rates: {
+					delivery: rate(delivered, sent),
+					bounce: rate(bounced, sent),
+					complaint: rate(complained, sent),
+					open: openRate,
+					click: clickRate,
+				},
+				timeseries: window.dates.map((date) => points.get(date)!),
+			},
+			engagement: {
+				totals: { sent, delivered, opened, clicked, openRate, clickRate },
+				messages,
+				links: [...links.values()].sort((a, b) => b.lastClickedAt - a.lastClickedAt || a.url.localeCompare(b.url)).slice(0, 50),
+			},
+			inbound: {
+				received,
+				unread,
+				folders,
+				auth,
+				topSenders: [...senders.values()]
+					.sort((a, b) => b.count - a.count || b.lastAt - a.lastAt || a.address.localeCompare(b.address))
+					.slice(0, 20),
+				topRecipients: [...recipients]
+					.map(([address, count]) => ({ address, count }))
+					.sort((a, b) => b.count - a.count || a.address.localeCompare(b.address))
+					.slice(0, 10),
+			},
+			usage: { ...this.usage(), attachments, sent, received },
+		};
+	}
+
+	/** The stored verdict, with demo-only variety so the histogram isn't one colour. */
+	private demoVerdict(message: StoredMessage, method: AuthMethod): AuthBucket {
+		if (message.labels.has("SPAM")) return method === "dkim" ? "none" : "fail";
+		const hash = demoHash(`${message.id}:${method}`);
+		if (hash % 37 === 0) return "none";
+		if (hash % 41 === 0) return "other";
+		return authBucket(message.authResults?.[method]);
 	}
 
 	// ---- Contacts -------------------------------------------------------------------------
@@ -1343,6 +1551,13 @@ export class DemoMailbox {
 		this.changed([threadId]);
 		return m;
 	}
+}
+
+/** A small stable hash for the demo's deterministic auth variety. */
+function demoHash(value: string): number {
+	let hash = 0;
+	for (const char of value) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+	return hash;
 }
 
 function filterDelta(a: FilterActions): { add: string[]; remove: string[] } {

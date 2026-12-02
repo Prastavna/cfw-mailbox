@@ -53,6 +53,7 @@ export const queryKeys = {
 	delivery: (mailboxId: string, messageId: string) => ["mailbox", mailboxId, "delivery", messageId] as const,
 	approvals: (mailboxId: string) => ["mailbox", mailboxId, "approvals"] as const,
 	approvalCount: (mailboxId: string) => ["mailbox", mailboxId, "approvals", "count"] as const,
+	analytics: (mailboxId: string, days: number) => ["mailbox", mailboxId, "analytics", days] as const,
 };
 
 export const PAGE_SIZE = 50;
