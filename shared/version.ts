@@ -5,7 +5,7 @@
  * version is a checked-in string rather than a bundler define so the Worker,
  * the tests and the static demo all read exactly the same value.
  */
-export const APP_VERSION = "0.1.0";
+export const APP_VERSION = "0.2.0";
 
 export interface ParsedVersion {
 	major: number;

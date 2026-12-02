@@ -9,6 +9,37 @@ put `<!-- cfw-mailbox:security -->` anywhere in the release body. The dot beside
 Advanced turns red and the panel calls it a security update. Use it sparingly:
 an advisory is the reason someone updates on a Sunday.
 
+## [0.2.0] - 2026-12-02
+
+Settings moves out of its dialog, the list exports what you select, and
+importance is visible wherever the conversation is.
+
+### Added
+
+- **Settings** is a page above **Advanced** in the sidebar instead of a dialog.
+  The tab and filter prefill live in the URL, so banners and "Create filter"
+  link straight to the right tab. Read-only delegates still get the device-only
+  view.
+- **Export selected conversations** from the list's **More actions** menu, as
+  one mbox or a ZIP with one `.eml` per message. A message's own menu downloads
+  its `.eml`. Sent mail is rebuilt like the full export, drafts stay out, and
+  the ZIP is streamed, so a large selection is never buffered whole.
+- Important conversations show an amber arrow in the list and an **Important**
+  chip in the conversation header, and clicking the arrow toggles the label.
+
+### Changed
+
+- The **More actions** menu is wider, so its items stay on one line.
+
+### Fixed
+
+- Clickable controls use a pointer cursor again; Tailwind v4's preflight had
+  left buttons with the default cursor.
+- `favicon.ico` comes from the app icon instead of the React Router starter
+  logo.
+- Marking a conversation important no longer shifts its sender, subject and
+  body, because the arrow keeps its place in the row.
+
 ## [0.1.0] - 2026-12-02
 
 The first tagged release. It adds a version to be behind, and a way to see it.
