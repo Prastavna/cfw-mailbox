@@ -93,6 +93,12 @@ Duplicates are safe: a message already in the mailbox (by Message-ID, whether im
 
 The **Imports** list shows each job's counts and errors, with **Pause**, **Resume** and **Cancel**. Pausing stops after the current message; cancelling also removes the uploaded file. A full mailbox stops the job with an error until you free space and import again.
 
+## Update
+
+**Advanced → Update** (administrators only) shows which release this build is, and whether GitHub has a newer one. When there is a newer one, a small dot appears beside **Advanced** in the sidebar — red when the release is marked as a security or mail-loss advisory. Opening the page clears the dot for that release, whether or not you update; the panel keeps saying you are behind until you do.
+
+The panel shows the running version, the latest release and its notes, with a link to the release. **Check again** asks GitHub immediately; otherwise the answer is reused for six hours. The check is the only request the app makes for itself, and it sends nothing but the version — an operator can switch it off with `UPDATE_CHECK=off` ([Deploying](deploying.md#update-check)).
+
 ## Organising
 
 - **Snooze** hides a conversation from the Inbox until a time you pick (presets or any date and time) and shows it under **Snoozed**. When the time comes, the mailbox's Durable Object alarm puts it back at the top of the Inbox, unread. A new message in the conversation, or moving it to the Inbox, Trash or Spam, ends the snooze early.

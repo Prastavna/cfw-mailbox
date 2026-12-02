@@ -33,7 +33,7 @@ Database changes are forward-only and apply themselves the first time each Durab
 - **`wrangler.jsonc` is part of the update.** A release that adds a Durable Object class changes the `migrations` list there; deploy the code and the config together. Taking one without the other fails at deploy time rather than later.
 - **Downgrading is not supported.** A migration that has run cannot be undone; restore from a backup instead ([Backups and export](#backups-and-export)).
 
-Releases are tagged `v<version>`, and the tag matches `package.json` and `shared/version.ts`. `CHANGELOG.md` says what changed; releases marked as advisories fix a security issue or a way mail could be lost, and say so at the top.
+Releases are tagged `v<version>`, and the tag matches `package.json` and `shared/version.ts`. `CHANGELOG.md` says what changed. A release whose body contains `<!-- cfw-mailbox:security -->` is an **advisory** — a security fix, or a way mail could be lost — and gets a red dot and a warning in the panel, so use it sparingly.
 
 ## Update check
 
