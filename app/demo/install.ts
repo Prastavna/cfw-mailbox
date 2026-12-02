@@ -1,6 +1,7 @@
 import type { MailboxEvent } from "../../shared/api";
 import { API_BASE, setFileUrlResolver } from "~/lib/api";
 import { toVCards } from "../../shared/vcard";
+import { createZip, uniqueNames } from "../../workers/email/zip";
 import { createDemoServer } from "./server";
 import type { DemoMailbox, StoredMessage } from "./store";
 import { DemoWorld } from "./world";
@@ -77,25 +78,57 @@ class DemoSocket {
 // ---- Files the browser opens directly -----------------------------------------------
 
 const rawUrls = new Map<string, string>();
-let exportUrl: string | null = null;
+const emlUrls = new Map<string, string>();
+const exportUrls = new Map<string, string>();
+const encoder = new TextEncoder();
 
 let vcardUrl: string | null = null;
 
+/** Messages a demo export would include: no drafts or scheduled mail, and only the chosen threads. */
+function exportMessages(box: DemoMailbox, threads: string | null): StoredMessage[] {
+	const chosen = threads ? new Set(threads.split(",").filter(Boolean)) : null;
+	return [...box.messages.values()]
+		.filter((m) => !m.labels.has("DRAFT") && !m.labels.has("OUTBOX"))
+		.filter((m) => !chosen || chosen.has(m.threadId))
+		.sort((a, b) => a.receivedAt - b.receivedAt);
+}
+
+function exportName(m: StoredMessage): string {
+	const subject = m.subject.replace(/[\u0000-\u001f/\\:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80) || "message";
+	return `${new Date(m.receivedAt).toISOString().slice(0, 10)} ${subject}.eml`;
+}
+
+function blobUrl(cache: Map<string, string>, key: string, blob: Blob, type: string): string {
+	let url = cache.get(key);
+	if (!url) {
+		url = URL.createObjectURL(new Blob([blob], { type }));
+		cache.set(key, url);
+	}
+	return url;
+}
+
 function fileUrl(world: DemoWorld, path: string): string {
-	const [route] = path.split("?");
+	const [route, query = ""] = path.split("?");
+	const params = new URLSearchParams(query);
 	const parts = route!.split("/").filter(Boolean); // mailboxes, :id, …
 	const box = world.mailboxes.get(parts[1] ?? "")?.store;
 	if (!box) return "about:blank";
 
 	if (parts[2] === "export.mbox") {
-		if (exportUrl) URL.revokeObjectURL(exportUrl);
-		const messages = [...box.messages.values()].filter((m) => !m.labels.has("DRAFT") && !m.labels.has("OUTBOX"));
-		const mbox = messages
-			.sort((a, b) => a.receivedAt - b.receivedAt)
+		const threads = params.get("threads");
+		const mbox = exportMessages(box, threads)
 			.map((m) => `From ${m.from.address} ${new Date(m.receivedAt).toUTCString()}\n${rawMessage(m).replace(/^From /gm, ">From ")}\n`)
 			.join("\n");
-		exportUrl = URL.createObjectURL(new Blob([mbox], { type: "application/mbox" }));
-		return exportUrl;
+		return blobUrl(exportUrls, `mbox:${threads ?? ""}`, new Blob([mbox]), "application/mbox");
+	}
+
+	if (parts[2] === "export.zip") {
+		const threads = params.get("threads");
+		if (!threads) return "about:blank";
+		const messages = exportMessages(box, threads);
+		const names = uniqueNames(messages.map(exportName));
+		const entries = messages.map((m, i) => ({ name: names[i]!, data: encoder.encode(rawMessage(m)), date: new Date(m.receivedAt) }));
+		return blobUrl(exportUrls, `zip:${threads}`, new Blob([new Uint8Array(createZip(entries))]), "application/zip");
 	}
 
 	if (parts[2] === "address-book.vcf") {
@@ -114,6 +147,7 @@ function fileUrl(world: DemoWorld, path: string): string {
 		}
 		return url;
 	}
+	if (parts[4] === "eml") return blobUrl(emlUrls, message.id, new Blob([rawMessage(message)]), "message/rfc822");
 	return message.attachments.find((a) => a.id === parts[5])?.dataUrl ?? "about:blank";
 }
 

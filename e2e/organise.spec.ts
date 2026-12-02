@@ -56,6 +56,22 @@ test("keyboard shortcuts", async ({ page, request, mailbox }) => {
 	await page.getByRole("button", { name: "Discard draft" }).click();
 });
 
+test("marks a conversation as important in the list and its header", async ({ page, request, mailbox }) => {
+	await deliver(request, mailbox, { subject: "Board deck", text: "Numbers" });
+	await openMailbox(page, mailbox);
+	await expect(row(page, "Board deck").getByRole("img", { name: "Important" })).toBeHidden();
+
+	await row(page, "Board deck").getByRole("checkbox").click();
+	await page.getByRole("button", { name: "More actions" }).click();
+	await page.getByRole("menuitem", { name: "Mark as important" }).click();
+	await expect(toast(page, "Conversation marked as important.")).toBeVisible();
+	await expect(row(page, "Board deck").getByRole("img", { name: "Important" })).toBeVisible();
+
+	await row(page, "Board deck").getByRole("link").first().click();
+	await expect(page.getByRole("heading", { name: "Board deck" })).toBeVisible();
+	await expect(page.locator("article header").getByText("Important", { exact: true })).toBeVisible();
+});
+
 test("vacation responder, its banner, and End now", async ({ page, mailbox }) => {
 	await openMailbox(page, mailbox);
 	await page.getByRole("link", { name: "Settings" }).click();

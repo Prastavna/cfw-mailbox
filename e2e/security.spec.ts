@@ -1,4 +1,4 @@
-import { deliver, expect, test } from "./fixtures";
+import { deliver, expect, openMailbox, row, test } from "./fixtures";
 
 test("pages carry a nonce-based CSP and the usual security headers", async ({ page, mailbox }) => {
 	const response = await page.goto(`/mail/${mailbox.id}/inbox`);
@@ -44,4 +44,21 @@ test("exports the mailbox as mbox", async ({ page, request, mailbox }) => {
 	expect(text).toMatch(/^From alice@sender\.test /);
 	expect(text).toContain("Subject: Keep me");
 	expect(text).toContain("\n>From the archive");
+});
+
+test("exports selected conversations as mbox or a zip of eml", async ({ page, request, mailbox }) => {
+	await deliver(request, mailbox, { subject: "Keep me", text: "keep this" });
+	await deliver(request, mailbox, { subject: "Skip me", text: "skip this" });
+	await openMailbox(page, mailbox);
+
+	await row(page, "Keep me").getByRole("checkbox", { name: /Select conversation/ }).check();
+	await page.getByRole("button", { name: "More actions" }).click();
+	const mbox = page.waitForEvent("download");
+	await page.getByRole("menuitem", { name: "Export as .mbox" }).click();
+	expect((await mbox).suggestedFilename()).toMatch(/-selected-.*\.mbox$/);
+
+	await page.getByRole("button", { name: "More actions" }).click();
+	const zip = page.waitForEvent("download");
+	await page.getByRole("menuitem", { name: "Export as .zip of .eml" }).click();
+	expect((await zip).suggestedFilename()).toMatch(/-selected-.*\.zip$/);
 });

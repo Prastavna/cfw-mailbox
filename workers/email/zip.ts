@@ -23,10 +23,15 @@ const CRC_TABLE = (() => {
 	return table;
 })();
 
+/** Continues a CRC-32 over more bytes; start one with 0xffffffff and finalise with `crc32`. */
+export function crc32Update(crc: number, data: Uint8Array): number {
+	let c = crc;
+	for (let i = 0; i < data.length; i++) c = CRC_TABLE[(c ^ data[i]!) & 0xff]! ^ (c >>> 8);
+	return c >>> 0;
+}
+
 export function crc32(data: Uint8Array): number {
-	let crc = 0xffffffff;
-	for (let i = 0; i < data.length; i++) crc = CRC_TABLE[(crc ^ data[i]!) & 0xff]! ^ (crc >>> 8);
-	return (crc ^ 0xffffffff) >>> 0;
+	return (crc32Update(0xffffffff, data) ^ 0xffffffff) >>> 0;
 }
 
 /** MS-DOS date and time, as ZIP stores them (local time, 2-second resolution). */

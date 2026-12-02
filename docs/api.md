@@ -30,6 +30,7 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | GET | `/api/mailboxes/:id/messages/:messageId/attachments/:attachmentId[?inline=1\|preview=1]` | mailbox member (`preview` serves safe types inline) |
 | GET | `/api/mailboxes/:id/messages/:messageId/attachments.zip` | mailbox member (every attachment as a ZIP) |
 | GET | `/api/mailboxes/:id/messages/:messageId/raw` | mailbox member ("Show original") |
+| GET | `/api/mailboxes/:id/messages/:messageId/eml` | mailbox member (that message as a `.eml` download; sent mail is rebuilt) |
 | GET | `/api/mailboxes/:id/messages/:messageId/delivery` | mailbox member (the message's delivery status and event timeline) |
 | GET (WebSocket) | `/api/mailboxes/:id/events` | mailbox member: pushes `threads.changed` |
 | POST | `/api/mailboxes/:id/threads/modify` `{threadIds, addLabelIds, removeLabelIds}` | mailbox member |
@@ -48,7 +49,8 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | POST | `/api/mailboxes/:id/approvals/:approvalId/reject` `{note?}` | mailbox member who is a person (discards the draft) |
 | GET/POST | `/api/mailboxes/:id/blocked-senders` `{value}` | mailbox member (address or domain; value returned in the list) |
 | DELETE | `/api/mailboxes/:id/blocked-senders/:blockedId` | mailbox member |
-| GET | `/api/mailboxes/:id/export.mbox` | mailbox member (download everything) |
+| GET | `/api/mailboxes/:id/export.mbox[?threads=id,id]` | mailbox member (download everything, or only the chosen conversations; at most 500 IDs) |
+| GET | `/api/mailboxes/:id/export.zip?threads=id,id` | mailbox member (the chosen conversations as a ZIP of `.eml` files) |
 | GET | `/api/mailboxes/:id/imports` | mailbox member (import jobs, newest first, with progress) |
 | GET | `/api/mailboxes/:id/imports/:importId` | mailbox member (one job's status and counts) |
 | POST | `/api/mailboxes/:id/imports` `{kind: "mbox"\|"eml"\|"zip", filename, size}` | mailbox member (starts a job and an R2 multipart upload; answers `{importId, uploadId, partSize}`) |

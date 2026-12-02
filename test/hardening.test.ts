@@ -1,7 +1,8 @@
 import { env, exports } from "cloudflare:workers";
 import { createExecutionContext, runDurableObjectAlarm } from "cloudflare:test";
+import { unzipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { DraftDetail, MailboxUsage, ThreadPage } from "../shared/api";
+import type { DraftDetail, MailboxUsage, ThreadDetail, ThreadPage } from "../shared/api";
 import { api } from "../workers/api";
 import { handleInbound } from "../workers/email/inbound";
 import { fromLine, mboxrdEscaper } from "../workers/email/mbox";
@@ -152,6 +153,47 @@ describe("mbox export", () => {
 		const res = await call(`/api/mailboxes/${mb.id}/export.mbox`);
 		expect(res.status).toBe(200);
 		expect(await res.text()).toBe("");
+	});
+
+	it("exports only the chosen conversations as mbox, a zip of .eml, or one .eml", async () => {
+		const mb = await makeMailbox();
+		const path = `/api/mailboxes/${mb.id}`;
+		for (const [subject, id] of [
+			["Keep", "sel-1@x.test"],
+			["Drop", "sel-2@x.test"],
+		] as const) {
+			await handleInbound(inbound(eml({ to: mb.address, subject, messageId: id, text: `${subject} body` }), mb.address).message, env);
+		}
+		const threads = (await (await call(`${path}/threads?label=INBOX`)).json<ThreadPage>()).threads;
+		const keep = threads.find((t) => t.subject === "Keep")!;
+
+		const mbox = await (await call(`${path}/export.mbox?threads=${keep.id}`)).text();
+		expect(mbox).toContain("Subject: Keep");
+		expect(mbox).not.toContain("Subject: Drop");
+
+		const zipRes = await call(`${path}/export.zip?threads=${keep.id}`);
+		expect(zipRes.headers.get("content-type")).toBe("application/zip");
+		expect(zipRes.headers.get("content-disposition")).toMatch(/^attachment; filename="me@d.*-selected-.*\.zip"/);
+		const zip = new Uint8Array(await zipRes.arrayBuffer());
+		const files = unzipSync(zip);
+		const names = Object.keys(files);
+		expect(names).toHaveLength(1);
+		expect(names[0]).toMatch(/Keep\.eml$/);
+		expect(decode(files[names[0]!]!)).toContain("Subject: Keep");
+
+		const message = (await (await call(`${path}/threads/${keep.id}`)).json<ThreadDetail>()).messages[0]!;
+		const emlRes = await call(`${path}/messages/${message.id}/eml`);
+		expect(emlRes.status).toBe(200);
+		expect(emlRes.headers.get("content-type")).toBe("message/rfc822");
+		expect(emlRes.headers.get("content-disposition")).toMatch(/^attachment; filename=".*Keep\.eml"/);
+		expect(await emlRes.text()).toContain("Subject: Keep");
+	});
+
+	it("refuses a selection with no conversations", async () => {
+		const mb = await makeMailbox();
+		const path = `/api/mailboxes/${mb.id}`;
+		expect((await call(`${path}/export.mbox?threads=`)).status).toBe(400);
+		expect((await call(`${path}/export.zip`)).status).toBe(400);
 	});
 });
 

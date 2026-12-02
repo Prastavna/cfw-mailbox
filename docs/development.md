@@ -27,7 +27,7 @@ workers/
   email/outbound.ts  Builds Email Service payloads; explains send errors
   mcp/               MCP server served at /mcp
   push/              Web Push: VAPID and payload encryption (webpush.ts), new-mail notifications
-  email/export.ts    mbox export (mbox.ts: mboxrd escaping; mime.ts: rebuilds sent mail)
+  email/export.ts    mbox and .eml.zip export (mbox.ts: mboxrd escaping; mime.ts: rebuilds sent mail)
   lib/security-headers.ts  Headers added to every response
   lib/crypto.ts      Encrypts users' secrets (AI keys) with ENCRYPTION_KEY
 extensions/          Optional features, one folder each

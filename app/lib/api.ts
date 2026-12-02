@@ -134,6 +134,22 @@ export const attachmentsZipUrl = (mailboxId: string, messageId: string) =>
 
 export const rawMessageUrl = (mailboxId: string, messageId: string) => apiFileUrl(`/mailboxes/${mailboxId}/messages/${messageId}/raw`);
 
+/** One message as a .eml download (sent mail is rebuilt from what's stored). */
+export const messageEmlUrl = (mailboxId: string, messageId: string) => apiFileUrl(`/mailboxes/${mailboxId}/messages/${messageId}/eml`);
+
+/** How many conversations an export URL may carry; the server enforces the same cap. */
+export const EXPORT_THREAD_LIMIT = 500;
+
+const selectedThreads = (threadIds: string[]) => threadIds.map(encodeURIComponent).join(",");
+
+/** The chosen conversations as one mbox file. */
+export const selectedMboxUrl = (mailboxId: string, threadIds: string[]) =>
+	apiFileUrl(`/mailboxes/${mailboxId}/export.mbox?threads=${selectedThreads(threadIds)}`);
+
+/** The chosen conversations as a ZIP of .eml files. */
+export const selectedZipUrl = (mailboxId: string, threadIds: string[]) =>
+	apiFileUrl(`/mailboxes/${mailboxId}/export.zip?threads=${selectedThreads(threadIds)}`);
+
 export type LiveStatus = "connecting" | "live" | "offline";
 
 /**

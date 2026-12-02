@@ -1,7 +1,9 @@
 import {
 	ArrowLeft,
 	ChevronDown,
+	ChevronRight,
 	ChevronUp,
+	Download,
 	EllipsisVertical,
 	Eye,
 	FileCode,
@@ -35,7 +37,7 @@ import { Skeleton } from "~/components/ui/skeleton";
 import { Actions, type MailActions } from "~/lib/actions";
 import { type InfiniteData, useQueryClient } from "@tanstack/react-query";
 import type { ThreadPage } from "../../../shared/api";
-import { queryKeys, rawMessageUrl, useThread } from "~/lib/api";
+import { messageEmlUrl, queryKeys, rawMessageUrl, useThread } from "~/lib/api";
 import { listCursor, useShortcuts } from "~/lib/shortcuts";
 import { replyRecipients } from "~/lib/compose";
 import { printThread } from "~/lib/print";
@@ -207,6 +209,7 @@ export function ThreadView({ mailboxId, mailboxAddress, threadId, backHref, curr
 				)}
 				{data && !readOnly && (
 					<ActionBar
+						mailboxId={mailboxId}
 						targets={[data.thread]}
 						currentLabelId={currentLabelId}
 						labels={labels}
@@ -235,6 +238,15 @@ export function ThreadView({ mailboxId, mailboxAddress, threadId, backHref, curr
 					<article className="pb-16">
 						<header className="flex flex-wrap items-center gap-2 py-5 pr-6 pl-4 sm:pl-[72px]">
 							<h1 className="text-[22px] leading-tight">{data.thread.subject || "(no subject)"}</h1>
+							{currentLabelId !== "IMPORTANT" && data.thread.labelIds.includes("IMPORTANT") && (
+								<Badge
+									variant="secondary"
+									className="rounded bg-amber-500/15 px-1.5 text-xs font-normal text-amber-700 dark:text-amber-400"
+									title="Marked as important"
+								>
+									<ChevronRight strokeWidth={3} aria-hidden /> Important
+								</Badge>
+							)}
 							{visibleLabelChips(data.thread.labelIds, labels, currentLabelId).map((c) => (
 								<Badge key={c.id} variant="secondary" className="rounded px-1.5 text-xs font-normal">
 									{c.name}
@@ -445,6 +457,11 @@ function MessageCard({ mailboxId, me, message, readOnly, expanded, isLast, narro
 										</a>
 									</DropdownMenuItem>
 								)}
+								<DropdownMenuItem asChild>
+									<a href={messageEmlUrl(mailboxId, message.id)} download>
+										<Download className="size-4" /> Download .eml
+									</a>
+								</DropdownMenuItem>
 								{!readOnly && !fromMe && message.from.address && (
 									<DropdownMenuItem onSelect={() => setContactOpen(true)}>
 										{contact ? <UserPen className="size-4" /> : <UserPlus className="size-4" />}

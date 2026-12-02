@@ -45,7 +45,7 @@ import {
 } from "../../shared/analytics";
 import { authenticateRequest, canUseMailbox, hashTokenSecret, hasScope, isAdminPerson, isAgent, newTokenSecret, TOKEN_PREFIX } from "../auth/principal";
 import { adminEmails } from "../auth/access";
-import { exportMbox } from "../email/export";
+import { exportEmlZip, exportFilename, exportMbox, exportMessageBytes } from "../email/export";
 import { createZip, uniqueNames, type ZipEntry } from "../email/zip";
 import { mailboxAiRoutes } from "../../extensions/ai/routes";
 import { extensionRoutes } from "../../extensions/routes";
@@ -312,6 +312,22 @@ function contentDisposition(type: "inline" | "attachment", filename: string): st
 	const ascii = filename.replace(/[^\x20-\x7e]|["\\]/g, "_");
 	const encoded = encodeURIComponent(filename).replace(/['()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
 	return `${type}; filename="${ascii}"; filename*=UTF-8''${encoded}`;
+}
+
+/** How many conversations one export may name in the URL. */
+const MAX_EXPORT_THREADS = 500;
+
+/**
+ * The `threads` query of an export: absent means the whole mailbox, present but empty is a
+ * client mistake. IDs are de-duplicated and capped so the URL stays manageable.
+ */
+function exportThreadIds(c: Context<AppEnv>): string[] | undefined {
+	const raw = c.req.query("threads");
+	if (raw === undefined) return undefined;
+	const ids = [...new Set(raw.split(",").map((id) => id.trim()).filter(Boolean))];
+	if (!ids.length) throw new HttpError(400, "Choose at least one conversation to export");
+	if (ids.length > MAX_EXPORT_THREADS) throw new HttpError(400, `Export at most ${MAX_EXPORT_THREADS} conversations at once`);
+	return ids;
 }
 
 /** For sends, uploads and exports, on top of the general budget. */
@@ -705,6 +721,22 @@ mailbox.get("/messages/:messageId/raw", async (c) => {
 	});
 });
 
+// One message as a .eml download. Sent mail has no raw copy, so it's rebuilt like the mbox export.
+mailbox.get("/messages/:messageId/eml", async (c) => {
+	await heavy(c);
+	const item = await mailboxStub(c).exportMessage(c.req.param("messageId"));
+	if (!item) throw new HttpError(404, "Message not found");
+	return new Response(await exportMessageBytes(c.env.BUCKET, item), {
+		headers: {
+			"Content-Type": "message/rfc822",
+			"Content-Disposition": contentDisposition("attachment", exportFilename(item)),
+			"X-Content-Type-Options": "nosniff",
+			"Content-Security-Policy": "sandbox; default-src 'none'",
+			"Cache-Control": "no-store",
+		},
+	});
+});
+
 // The delivery ledger for one message: its status and every event, oldest first.
 mailbox.get("/messages/:messageId/delivery", async (c) => {
 	const delivery = await mailboxStub(c).getDelivery(c.req.param("messageId"));
@@ -893,14 +925,37 @@ mailbox.post("/imports/:importId/resume", async (c) => c.json<ImportJob>(unwrap(
 
 mailbox.post("/imports/:importId/cancel", async (c) => c.json<ImportJob>(unwrap(await mailboxStub(c).cancelImport(c.req.param("importId")))));
 
-// Everything in the mailbox as one mbox file (Thunderbird, Apple Mail, Gmail import tools…).
+// Everything in the mailbox, or the chosen conversations, as one mbox file
+// (Thunderbird, Apple Mail, Gmail import tools…).
 mailbox.get("/export.mbox", async (c) => {
 	await heavy(c);
 	const entry = await getRegistry(c.env).getMailbox(c.req.param("mailboxId")!);
-	const name = `${(entry?.address ?? "mailbox").replace(/[^a-z0-9@._-]/gi, "_")}-${new Date().toISOString().slice(0, 10)}.mbox`;
-	return new Response(exportMbox(c.env.BUCKET, mailboxStub(c)), {
+	const threadIds = exportThreadIds(c);
+	const stub = mailboxStub(c);
+	const source = threadIds ? { exportPage: (cursor: number, limit?: number) => stub.exportPage(cursor, limit, threadIds) } : stub;
+	const base = (entry?.address ?? "mailbox").replace(/[^a-z0-9@._-]/gi, "_");
+	const name = `${base}${threadIds ? "-selected" : ""}-${new Date().toISOString().slice(0, 10)}.mbox`;
+	return new Response(exportMbox(c.env.BUCKET, source), {
 		headers: {
 			"Content-Type": "application/mbox",
+			"Content-Disposition": contentDisposition("attachment", name),
+			"Cache-Control": "no-store",
+		},
+	});
+});
+
+// The chosen conversations as a ZIP of .eml files (one file per message).
+mailbox.get("/export.zip", async (c) => {
+	await heavy(c);
+	const threadIds = exportThreadIds(c);
+	if (!threadIds) throw new HttpError(400, "Choose at least one conversation to export");
+	const entry = await getRegistry(c.env).getMailbox(c.req.param("mailboxId")!);
+	const stub = mailboxStub(c);
+	const base = (entry?.address ?? "mailbox").replace(/[^a-z0-9@._-]/gi, "_");
+	const name = `${base}-selected-${new Date().toISOString().slice(0, 10)}.zip`;
+	return new Response(exportEmlZip(c.env.BUCKET, { exportPage: (cursor, limit) => stub.exportPage(cursor, limit, threadIds) }), {
+		headers: {
+			"Content-Type": "application/zip",
 			"Content-Disposition": contentDisposition("attachment", name),
 			"Cache-Control": "no-store",
 		},

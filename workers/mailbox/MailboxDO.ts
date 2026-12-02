@@ -226,6 +226,20 @@ type MessageRow = {
 	delivered_to: string | null;
 };
 
+type ExportRow = MessageRow & {
+	rowid: number;
+	raw_key: string | null;
+	in_reply_to: string | null;
+	references: string;
+	label_names: string | null;
+};
+
+/** The columns an export row needs, shared by the paged export and the one-message download. */
+const EXPORT_SELECT = `SELECT m.rowid, m.*,
+		(SELECT group_concat(l.name, char(31)) FROM message_labels ml JOIN labels l ON l.id = ml.label_id
+		  WHERE ml.message_id = m.id) AS label_names
+	 FROM messages m`;
+
 type AttachmentRow = {
 	id: string;
 	message_id: string;
@@ -1861,55 +1875,64 @@ export class MailboxDO extends DurableObject<Env> {
 	// ---- Settings ------------------------------------------------------------
 
 	/**
-	 * Messages for the mbox export, oldest first, `limit` at a time after `cursor` (a rowid).
-	 * Unsent drafts are left out.
+	 * Messages for the mbox or .eml.zip export, oldest first, `limit` at a time after `cursor`
+	 * (a rowid). `threadIds` narrows it to the chosen conversations. Unsent drafts are left out.
 	 */
-	exportPage(cursor: number, limit = 100): { items: ExportItem[]; nextCursor: number | null } {
+	exportPage(cursor: number, limit = 100, threadIds?: string[]): { items: ExportItem[]; nextCursor: number | null } {
+		const chosen = threadIds?.length ? threadIds : null;
 		const rows = this.sql
-			.exec<MessageRow & { rowid: number; raw_key: string | null; in_reply_to: string | null; references: string; label_names: string | null }>(
-				`SELECT m.rowid, m.*,
-					(SELECT group_concat(l.name, char(31)) FROM message_labels ml JOIN labels l ON l.id = ml.label_id
-					  WHERE ml.message_id = m.id) AS label_names
-				 FROM messages m
+			.exec<ExportRow>(
+				`${EXPORT_SELECT}
 				 WHERE m.rowid > ?
 				   AND NOT EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label_id IN ('DRAFT', 'OUTBOX'))
+				   ${chosen ? "AND m.thread_id IN (SELECT value FROM json_each(?))" : ""}
 				 ORDER BY m.rowid LIMIT ?`,
-				cursor,
-				limit + 1,
+				...(chosen ? [cursor, JSON.stringify(chosen), limit + 1] : [cursor, limit + 1]),
 			)
 			.toArray();
 		const page = rows.slice(0, limit);
-		const ids = page.filter((r) => !r.raw_key).map((r) => r.id);
+		return {
+			items: this.exportItems(page),
+			nextCursor: rows.length > limit ? page.at(-1)!.rowid : null,
+		};
+	}
+
+	/** One message for a download, rebuilt like an export. Null when it no longer exists. */
+	exportMessage(id: string): ExportItem | null {
+		const row = this.sql.exec<ExportRow>(`${EXPORT_SELECT} WHERE m.id = ?`, id).toArray()[0];
+		return row ? this.exportItems([row])[0]! : null;
+	}
+
+	/** Turns export rows into their raw key or the pieces a rebuilt MIME needs. */
+	private exportItems(rows: ExportRow[]): ExportItem[] {
+		const ids = rows.filter((r) => !r.raw_key).map((r) => r.id);
 		const attachments = ids.length
 			? this.sql.exec<AttachmentRow>("SELECT * FROM attachments WHERE message_id IN (SELECT value FROM json_each(?)) ORDER BY rowid", JSON.stringify(ids)).toArray()
 			: [];
-		return {
-			items: page.map((m) => ({
-				id: m.id,
-				rawKey: m.raw_key,
-				labels: m.label_names ? m.label_names.split("\u001f").sort() : [],
-				receivedAt: m.received_at,
-				source: {
-					from: { name: m.from_name ?? "", address: m.from_address },
-					to: JSON.parse(m.to),
-					cc: JSON.parse(m.cc),
-					bcc: JSON.parse(m.bcc),
-					replyTo: JSON.parse(m.reply_to),
-					subject: m.subject,
-					date: m.sent_at,
-					messageId: m.message_id,
-					inReplyTo: m.in_reply_to,
-					references: JSON.parse(m.references || "[]"),
-					text: m.text_body,
-					html: m.html_body,
-					htmlKey: m.html_key,
-					attachments: attachments
-						.filter((a) => a.message_id === m.id)
-						.map((a) => ({ filename: a.filename, mimeType: a.mime_type, disposition: a.disposition, contentId: a.content_id, r2Key: a.r2_key })),
-				},
-			})),
-			nextCursor: rows.length > limit ? page.at(-1)!.rowid : null,
-		};
+		return rows.map((m) => ({
+			id: m.id,
+			rawKey: m.raw_key,
+			labels: m.label_names ? m.label_names.split("\u001f").sort() : [],
+			receivedAt: m.received_at,
+			source: {
+				from: { name: m.from_name ?? "", address: m.from_address },
+				to: JSON.parse(m.to),
+				cc: JSON.parse(m.cc),
+				bcc: JSON.parse(m.bcc),
+				replyTo: JSON.parse(m.reply_to),
+				subject: m.subject,
+				date: m.sent_at,
+				messageId: m.message_id,
+				inReplyTo: m.in_reply_to,
+				references: JSON.parse(m.references || "[]"),
+				text: m.text_body,
+				html: m.html_body,
+				htmlKey: m.html_key,
+				attachments: attachments
+					.filter((a) => a.message_id === m.id)
+					.map((a) => ({ filename: a.filename, mimeType: a.mime_type, disposition: a.disposition, contentId: a.content_id, r2Key: a.r2_key })),
+			},
+		}));
 	}
 
 	usage(): MailboxUsage {

@@ -1,7 +1,9 @@
 import {
 	AlertOctagon,
 	Archive,
+	Download,
 	EllipsisVertical,
+	FileArchive,
 	FolderInput,
 	Inbox,
 	Mail,
@@ -14,6 +16,7 @@ import {
 	Trash2,
 } from "lucide-react";
 import { useState } from "react";
+import { toast } from "sonner";
 import type { Label } from "../../../shared/api";
 import { Button } from "~/components/ui/button";
 import {
@@ -27,6 +30,7 @@ import {
 } from "~/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
 import { Actions, type LabelDelta, type MailActions } from "~/lib/actions";
+import { EXPORT_THREAD_LIMIT, selectedMboxUrl, selectedZipUrl } from "~/lib/api";
 import { ConfirmDialog, LabelDialog } from "./LabelDialog";
 import { SnoozeMenu } from "./SnoozeMenu";
 
@@ -37,6 +41,7 @@ export interface ActionTarget {
 }
 
 interface ActionBarProps {
+	mailboxId: string;
 	targets: ActionTarget[];
 	/** The list being viewed (INBOX, TRASH, a user label ID, ALL, …). */
 	currentLabelId: string;
@@ -67,7 +72,7 @@ type Effect = "removed" | "changed" | "markedUnread";
 const plural = (n: number, one: string) => (n === 1 ? `Conversation ${one}.` : `${n} conversations ${one}.`);
 
 /** Archive / spam / delete / read / move / label buttons for the selected threads or the open thread. */
-export function ActionBar({ targets, currentLabelId, labels, actions, onDone, snoozeOpen, onSnoozeOpenChange }: ActionBarProps) {
+export function ActionBar({ mailboxId, targets, currentLabelId, labels, actions, onDone, snoozeOpen, onSnoozeOpenChange }: ActionBarProps) {
 	const [creatingLabel, setCreatingLabel] = useState(false);
 	const [confirmDelete, setConfirmDelete] = useState(false);
 	const ids = targets.map((t) => t.id);
@@ -102,6 +107,13 @@ export function ActionBar({ targets, currentLabelId, labels, actions, onDone, sn
 		actions.modify(ids, checked ? { add: [label.id] } : { remove: [label.id] }, {
 			message: checked ? plural(n, `added to "${label.name}"`) : plural(n, `removed from "${label.name}"`),
 		});
+
+	/** A too-large selection would make an unusable URL; stop it before the browser leaves. */
+	const exportOverLimit = (e: React.MouseEvent) => {
+		if (ids.length <= EXPORT_THREAD_LIMIT) return;
+		e.preventDefault();
+		toast.error(`Export up to ${EXPORT_THREAD_LIMIT} conversations at a time.`);
+	};
 
 	const labelState = (id: string): boolean | "indeterminate" => {
 		const count = targets.filter((t) => t.labelIds.includes(id)).length;
@@ -243,7 +255,7 @@ export function ActionBar({ targets, currentLabelId, labels, actions, onDone, sn
 						<EllipsisVertical className="size-4" />
 					</Button>
 				</DropdownMenuTrigger>
-				<DropdownMenuContent align="start">
+				<DropdownMenuContent align="start" className="w-56 whitespace-nowrap">
 					{allImportant ? (
 						<DropdownMenuItem onSelect={() => run(Actions.notImportant, plural(n, "marked as not important"), "changed")}>
 							Mark as not important
@@ -276,6 +288,17 @@ export function ActionBar({ targets, currentLabelId, labels, actions, onDone, sn
 							)}
 						</>
 					)}
+					<DropdownMenuSeparator />
+					<DropdownMenuItem asChild>
+						<a href={selectedMboxUrl(mailboxId, ids)} download onClick={exportOverLimit}>
+							<Download className="size-4" /> Export as .mbox
+						</a>
+					</DropdownMenuItem>
+					<DropdownMenuItem asChild>
+						<a href={selectedZipUrl(mailboxId, ids)} download onClick={exportOverLimit}>
+							<FileArchive className="size-4" /> Export as .zip of .eml
+						</a>
+					</DropdownMenuItem>
 				</DropdownMenuContent>
 			</DropdownMenu>
 

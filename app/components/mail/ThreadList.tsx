@@ -1,5 +1,5 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Archive, ChevronDown, Inbox, Mail, MailOpen, Paperclip, RefreshCw, Star, Trash2 } from "lucide-react";
+import { Archive, ChevronDown, ChevronRight, Inbox, Mail, MailOpen, Paperclip, RefreshCw, Star, Trash2 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
@@ -268,6 +268,7 @@ export function ThreadList({ mailboxId, mailboxAddress, folderSegment, labelId, 
 
 				{!readOnly && selectedThreads.length > 0 ? (
 					<ActionBar
+						mailboxId={mailboxId}
 						targets={selectedThreads}
 						currentLabelId={labelId}
 						labels={labels}
@@ -401,6 +402,7 @@ function RowIconButton({ label, onClick, children }: { label: string; onClick: (
 
 function ThreadRow({ thread, href, me, chips, selected, onSelect, labelId, readOnly, actions, compact, onOpenDraft, cursor, snoozeOpen, onSnoozeOpenChange, onOpen }: RowProps) {
 	const starred = thread.labelIds.includes("STARRED");
+	const important = thread.labelIds.includes("IMPORTANT");
 	const hasDraft = thread.labelIds.includes("DRAFT");
 	const sending = thread.labelIds.includes("OUTBOX");
 	const scheduled = thread.scheduledFor;
@@ -489,6 +491,11 @@ function ThreadRow({ thread, href, me, chips, selected, onSelect, labelId, readO
 						/>
 					)}
 					<span className="hidden md:block">{star}</span>
+					{important && (
+						<span className="flex size-4 shrink-0 items-center justify-center text-amber-600 dark:text-amber-400" role="img" aria-label="Important" title="Important">
+							<ChevronRight className="size-4" strokeWidth={3} aria-hidden />
+						</span>
+					)}
 				</div>
 
 				<Link
@@ -500,7 +507,7 @@ function ThreadRow({ thread, href, me, chips, selected, onSelect, labelId, readO
 						onOpenDraft();
 					}}
 					className="flex h-full min-w-0 flex-1 items-center gap-3 pr-4 pl-2 outline-none focus-visible:bg-mail-active/50"
-					aria-label={`${thread.unread ? "Unread, " : ""}${draftOnly ? (scheduled !== null ? "Scheduled" : "Draft") : sender}${hasDraft && !draftOnly ? ", Draft" : ""}, ${subject}, ${date}`}
+					aria-label={`${thread.unread ? "Unread, " : ""}${important ? "Important, " : ""}${draftOnly ? (scheduled !== null ? "Scheduled" : "Draft") : sender}${hasDraft && !draftOnly ? ", Draft" : ""}, ${subject}, ${date}`}
 				>
 					{/* Desktop: one line, Gmail style. */}
 					<span className={cn("hidden shrink-0 truncate md:block", compact ? "w-[104px]" : "w-[180px]")}>{senderCell}</span>
