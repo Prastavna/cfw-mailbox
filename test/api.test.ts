@@ -1,6 +1,7 @@
 import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import type { Me, Mailbox } from "../shared/api";
+import { APP_VERSION } from "../shared/version";
 import { authenticate } from "../workers/auth/access";
 import { getMailbox } from "../workers/mailbox/MailboxDO";
 import { getRegistry } from "../workers/registry/RegistryDO";
@@ -19,6 +20,7 @@ describe("health and auth", () => {
 	it("serves /api/health without auth", async () => {
 		const res = await call("/api/health");
 		expect(res.status).toBe(200);
+		expect(await res.json()).toMatchObject({ ok: true, version: APP_VERSION });
 	});
 
 	it("identifies the dev user as admin", async () => {

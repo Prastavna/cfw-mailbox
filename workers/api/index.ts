@@ -36,6 +36,7 @@ import {
 	UNDO_SEND_CHOICES,
 } from "../../shared/api";
 import { addressInDomains, domainOf, isValidAddress, isValidDomain, normalizeAddress } from "../../shared/address";
+import { APP_VERSION } from "../../shared/version";
 import {
 	ANALYTICS_DAYS,
 	DEFAULT_ANALYTICS_DAYS,
@@ -333,7 +334,8 @@ api.onError((err, c) => {
 });
 api.notFound((c) => c.json({ error: "Not found" }, 404));
 
-api.get("/health", (c) => c.json({ ok: true }));
+// Answers without signing in, so an operator can read the running version with curl.
+api.get("/health", (c) => c.json({ ok: true, version: APP_VERSION }));
 
 // The UI is served from this same origin, so a browser request from anywhere
 // else that changes state (or opens a WebSocket) is cross-site and refused.
