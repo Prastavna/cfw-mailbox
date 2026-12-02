@@ -4,7 +4,7 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 
 | Method | Path | Who |
 |---|---|---|
-| GET | `/api/health` | anyone |
+| GET | `/api/health` | anyone; `{ok, version}` |
 | GET | `/api/me` | signed in (for a token: its email, mailboxes, each mailbox's `aliases`, and `isAdmin` from its scopes) |
 | GET/POST | `/api/tokens` `{name, email, scopes, mailboxIds?, expiresInDays?}` | admin (or a token with the `admin` scope); the secret is in the `POST` response only |
 | DELETE | `/api/tokens/:id` | admin (or `admin` scope); revokes the token |
@@ -21,6 +21,8 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | DELETE | `/api/admin/aliases/:address` | admin |
 | GET/POST/DELETE | `/api/admin/mailboxes[/:id]` | admin |
 | GET/PUT/DELETE | `/api/admin/mailboxes/:id/members[/:email]` | admin |
+| GET | `/api/admin/update` | admin: the running version, the latest GitHub release, and the newest release this person has opened Advanced for; the GitHub answer is cached for six hours |
+| POST | `/api/admin/update/seen` `{version}` | admin: clears the Advanced dot for that release |
 | GET | `/api/mailboxes/:id/labels` | mailbox member (with total/unread counts) |
 | GET | `/api/mailboxes/:id/threads?label=INBOX&cursor=&limit=` | mailbox member |
 | GET | `/api/mailboxes/:id/threads?q=from:alice budget&tz=-60` | mailbox member (search; `tz` is the browser's timezone offset) |

@@ -29,6 +29,7 @@ Self-hosted, Gmail-style webmail that runs entirely on your own Cloudflare accou
 - Installable app with new-mail notifications, offline reading and swipe actions on phones
 - Light, dark or follow-the-OS theme, picked from the top bar and remembered per browser
 - Admin page at `/admin` for domains, mailboxes and members
+- **Update check** on the Advanced page: which release you run, and a dot when a newer one exists (one cached GitHub request; `UPDATE_CHECK=off` disables it)
 - Six optional extensions, each turned on per user from the 9-dot menu (see below)
 - Optional **MCP endpoint** at `/mcp`: let Claude Code, Cursor and other MCP clients read, search, draft and send mail
 - **Scoped API tokens** for scripts and agents, limited to the mailboxes and actions you choose; their sends wait for approval by default, in an **Approvals** folder beside Drafts

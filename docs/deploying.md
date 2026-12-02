@@ -18,6 +18,30 @@
 
 `.dev.vars.example` lists the secrets. Workers Builds and the Deploy button keep redeploying from your repository's default branch.
 
+## Updating
+
+A fork does not follow upstream on its own: the Deploy button and Workers Builds redeploy **your** default branch, so an install that never syncs stays on the release it started with. Sync the fork (GitHub's **Sync fork** button, or `gh repo sync <you>/cfw-mailbox --source Prastavna/cfw-mailbox`), then:
+
+```bash
+git pull
+pnpm install
+pnpm run deploy
+```
+
+Database changes are forward-only and apply themselves the first time each Durable Object is used, so a normal update needs no migration command. Two things to know:
+
+- **`wrangler.jsonc` is part of the update.** A release that adds a Durable Object class changes the `migrations` list there; deploy the code and the config together. Taking one without the other fails at deploy time rather than later.
+- **Downgrading is not supported.** A migration that has run cannot be undone; restore from a backup instead ([Backups and export](#backups-and-export)).
+
+Releases are tagged `v<version>`, and the tag matches `package.json` and `shared/version.ts`. `CHANGELOG.md` says what changed; releases marked as advisories fix a security issue or a way mail could be lost, and say so at the top.
+
+## Update check
+
+`/api/health` reports the running `version`, and Advanced → **Update** (administrators only) shows it beside the latest [GitHub release](https://github.com/Prastavna/cfw-mailbox/releases). When a newer release exists, a dot appears beside Advanced in the sidebar; opening the page clears it for that release, whether or not you update.
+
+The check is the only request the app makes for itself. It runs when an administrator loads the app and the cached answer is older than six hours, sends nothing but `User-Agent: cfw-mailbox/<version>`, and stores the answer in the registry Durable Object so every page load does not ask again. Set `UPDATE_CHECK` to `off` in `wrangler.jsonc` to disable it and make no request at all; the panel then just shows the running version.
+
+A failed check is quiet: the page says the running version and offers to try again. It never blocks anything, and a failure is retried after ten minutes.
 
 ## Limits
 

@@ -27,6 +27,13 @@ from invented mail in `app/demo/seed.ts`, talks to no server and carries no real
 domain. Keep it that way: never point the demo at the real API, real mail or a
 production hostname.
 
+One outbound host is deliberate: `workers/lib/releases.ts` asks
+`api.github.com` for the latest release so administrators can see that an
+update exists. It sends nothing but the version in its User-Agent, is cached
+for six hours in the registry Durable Object, and is disabled with
+`UPDATE_CHECK=off`. That is the whole allowance: don't add another host the
+Worker talks to on its own without asking first.
+
 `pnpm run check:isolation` enforces these rules (CI runs it on every push and
 pull request). It fails on extra git remotes, refs fetched from another
 repository, routes or `workers_dev`/`preview_urls` in `wrangler.jsonc`, other
