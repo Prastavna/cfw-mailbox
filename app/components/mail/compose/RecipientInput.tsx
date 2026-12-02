@@ -80,7 +80,7 @@ export const RecipientInput = forwardRef<RecipientInputHandle, RecipientInputPro
 	const remove = (index: number) => onChange(value.filter((_, i) => i !== index));
 
 	return (
-		<div className="relative flex min-h-10 items-start border-b px-4" onClick={() => inputRef.current?.focus()}>
+		<div className="relative flex min-h-10 cursor-text items-start border-b px-4" onClick={() => inputRef.current?.focus()}>
 			<label htmlFor={id} className="w-14 shrink-0 py-2.5 text-sm text-muted-foreground">
 				{label}
 			</label>
