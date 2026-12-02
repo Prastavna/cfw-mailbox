@@ -2,6 +2,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
 
 jobs:
@@ -16,6 +17,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm run check:isolation
+      - run: pnpm run check:version
       - run: pnpm run typecheck
       - run: pnpm test
       - run: pnpm run build

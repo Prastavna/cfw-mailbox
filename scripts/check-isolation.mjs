@@ -68,10 +68,19 @@ for (const host of FOREIGN_HOSTS) {
 }
 
 // 4. Links only to this repository (plus its upstream inspiration and the skills CLI).
-const links = git("grep", "-IohE", "github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", "--", ".", ...EXCLUDED)
+// The leading character keeps `api.github.com/...` from looking like a link to a
+// repository called "repos/Prastavna"; only the bare host is a repository link.
+const links = git(
+	"grep",
+	"-IohE",
+	"(^|[^A-Za-z0-9_.-])github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+",
+	"--",
+	".",
+	...EXCLUDED,
+)
 	.split("\n")
 	.filter(Boolean)
-	.map((link) => link.replace("github.com/", "").replace(/\.git$/, ""));
+	.map((link) => link.replace(/^[^A-Za-z0-9]+/, "").replace("github.com/", "").replace(/\.git$/, ""));
 for (const link of new Set(links)) {
 	if (!ALLOWED_REPOS.has(link)) fail(`link to another repository: github.com/${link}`);
 }
