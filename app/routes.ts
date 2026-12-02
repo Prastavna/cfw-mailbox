@@ -8,6 +8,7 @@ export default [
 		route("contacts", "routes/contacts.tsx"),
 		route("analytics", "routes/analytics.tsx"),
 		route("advanced", "routes/advanced.tsx"),
+		route("settings", "routes/settings.tsx"),
 		route("approvals", "routes/approvals.tsx"),
 		route("screener", "routes/screener.tsx"),
 		route("ext/:extensionId", "routes/extension-page.tsx"),

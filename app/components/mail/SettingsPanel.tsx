@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, ShieldAlert, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router";
 import { toast } from "sonner";
 import {
 	type BlockedSender,
@@ -14,7 +15,6 @@ import {
 } from "../../../shared/api";
 import { Button } from "~/components/ui/button";
 import { Checkbox } from "~/components/ui/checkbox";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "~/components/ui/dialog";
 import { Input } from "~/components/ui/input";
 import { Label as FieldLabel } from "~/components/ui/label";
 import { Switch } from "~/components/ui/switch";
@@ -28,16 +28,10 @@ export type SettingsTab = "general" | "vacation" | "filters" | "device";
 /** The static demo has no service worker or push. */
 const showDevice = !import.meta.env.VITE_DEMO;
 
-interface SettingsDialogProps {
+interface SettingsPanelProps {
 	mailboxId: string;
 	address: string;
 	labels: Label[] | undefined;
-	open: boolean;
-	onOpenChange: (open: boolean) => void;
-	/** Tab to show when the dialog opens. */
-	tab?: SettingsTab;
-	/** Prefills the new-filter form (from "Create filter" in search). */
-	filterQuery?: string;
 	/** A read-only delegate sees only their own device settings. */
 	readOnly?: boolean;
 }
@@ -57,11 +51,21 @@ const dayEnd = (day: string) => (day ? new Date(`${day}T23:59:59.999`).getTime()
 
 const filtersKey = (mailboxId: string) => [...queryKeys.mailbox(mailboxId), "filters"] as const;
 
-/** Per-mailbox settings: writing, the vacation responder and filters. */
-export function SettingsDialog({ mailboxId, address, labels, open, onOpenChange, tab = "general", filterQuery, readOnly = false }: SettingsDialogProps) {
+/** Per-mailbox settings as a page: writing, the vacation responder and filters. */
+export function SettingsPanel({ mailboxId, address, labels, readOnly = false }: SettingsPanelProps) {
 	const { data } = useSettings(mailboxId);
 	const queryClient = useQueryClient();
-	const [current, setCurrent] = useState<SettingsTab>(tab);
+	const [params, setParams] = useSearchParams();
+	const tabs: SettingsTab[] = readOnly
+		? showDevice
+			? ["device"]
+			: []
+		: showDevice
+			? ["general", "vacation", "filters", "device"]
+			: ["general", "vacation", "filters"];
+	const requested = params.get("tab") as SettingsTab | null;
+	const current: SettingsTab = requested && tabs.includes(requested) ? requested : (tabs[0] ?? "general");
+	const filterQuery = params.get("q") ?? undefined;
 	const [signature, setSignature] = useState("");
 	const [undoSendSeconds, setUndoSendSeconds] = useState(5);
 	const [spamFilter, setSpamFilter] = useState(true);
@@ -73,12 +77,17 @@ export function SettingsDialog({ mailboxId, address, labels, open, onOpenChange,
 	const [lastDay, setLastDay] = useState("");
 	const [saving, setSaving] = useState(false);
 
-	useEffect(() => {
-		if (open) setCurrent(readOnly ? "device" : tab);
-	}, [open, tab, readOnly]);
+	// The tab is in the URL, so banners and "Create filter" can link straight to one.
+	const selectTab = (value: string) => {
+		const next = new URLSearchParams(params);
+		if (value === "general") next.delete("tab");
+		else next.set("tab", value);
+		if (value !== "filters") next.delete("q");
+		setParams(next, { replace: true });
+	};
 
 	useEffect(() => {
-		if (!open || !data) return;
+		if (!data) return;
 		setSignature(data.signature);
 		setUndoSendSeconds(data.undoSendSeconds);
 		setSpamFilter(data.spamFilter ?? true);
@@ -88,7 +97,7 @@ export function SettingsDialog({ mailboxId, address, labels, open, onOpenChange,
 		setVacation(data.vacation);
 		setFirstDay(toDay(data.vacation.startAt));
 		setLastDay(toDay(data.vacation.endAt));
-	}, [open, data]);
+	}, [data]);
 
 	const vacationError =
 		vacation?.enabled && !vacation.message.trim()
@@ -116,7 +125,6 @@ export function SettingsDialog({ mailboxId, address, labels, open, onOpenChange,
 			});
 			queryClient.setQueryData(settingsKey(mailboxId), saved);
 			toast("Settings saved.");
-			onOpenChange(false);
 		} catch (err) {
 			toast.error(`Couldn't save settings: ${(err as Error).message}`);
 		} finally {
@@ -127,149 +135,148 @@ export function SettingsDialog({ mailboxId, address, labels, open, onOpenChange,
 	const setVac = <K extends keyof VacationSettings>(key: K, value: VacationSettings[K]) => setVacation((v) => (v ? { ...v, [key]: value } : v));
 
 	return (
-		<Dialog open={open} onOpenChange={onOpenChange}>
-			<DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl">
-				<DialogHeader>
-					<DialogTitle>Settings</DialogTitle>
-					<DialogDescription>
-						{current === "device"
-							? `For ${address}, in this browser only.`
-							: readOnly
-								? `For ${address}. This mailbox is read-only for you.`
-								: `For ${address}. Everyone with access to this mailbox shares them.`}
-					</DialogDescription>
-				</DialogHeader>
-				<Tabs value={current} onValueChange={(v) => setCurrent(v as SettingsTab)}>
-					<TabsList>
-						{!readOnly && <TabsTrigger value="general">General</TabsTrigger>}
-						{!readOnly && <TabsTrigger value="vacation">Vacation</TabsTrigger>}
-						{!readOnly && <TabsTrigger value="filters">Filters</TabsTrigger>}
-						{showDevice && <TabsTrigger value="device">This device</TabsTrigger>}
-					</TabsList>
+		<Tabs value={current} onValueChange={selectTab} className="flex min-h-0 flex-1 flex-col">
+			<div className="border-b px-4 pt-3">
+				<TabsList className="h-auto justify-start gap-1 bg-transparent p-0">
+					{!readOnly && <TabsTrigger value="general" className="gap-1.5 rounded-t-md rounded-b-none px-3 py-2">General</TabsTrigger>}
+					{!readOnly && <TabsTrigger value="vacation" className="gap-1.5 rounded-t-md rounded-b-none px-3 py-2">Vacation</TabsTrigger>}
+					{!readOnly && <TabsTrigger value="filters" className="gap-1.5 rounded-t-md rounded-b-none px-3 py-2">Filters</TabsTrigger>}
+					{showDevice && <TabsTrigger value="device" className="gap-1.5 rounded-t-md rounded-b-none px-3 py-2">This device</TabsTrigger>}
+				</TabsList>
+			</div>
 
-					{current !== "filters" && current !== "device" && (
-						<form id="settings-form" onSubmit={submit} className="contents">
-							<TabsContent value="general" className="grid gap-5 pt-3">
-								<div className="grid gap-2">
-									<FieldLabel htmlFor="signature">Signature</FieldLabel>
-									<textarea
-										id="signature"
-										rows={5}
-										maxLength={10_000}
-										value={signature}
-										onChange={(e) => setSignature(e.target.value)}
-										placeholder={"Jane Doe\nExample Inc."}
-										className={textareaClass}
-									/>
-									<p className="text-xs text-muted-foreground">Added below new messages and replies, after a "-- " line.</p>
-								</div>
-								<div className="grid gap-2">
-									<FieldLabel htmlFor="undo-send">Undo send</FieldLabel>
-									<div className="flex items-center gap-2 text-sm">
-										<span>Send cancellation period:</span>
-										<select
-											id="undo-send"
-											value={undoSendSeconds}
-											onChange={(e) => setUndoSendSeconds(Number(e.target.value))}
-											className="h-8 rounded-md border bg-transparent px-2 text-sm"
-										>
-											{UNDO_SEND_CHOICES.map((s) => (
-												<option key={s} value={s}>
-													{s === 0 ? "Off" : `${s} seconds`}
-												</option>
-											))}
-										</select>
-									</div>
-								</div>
-								<div className="grid gap-2">
-									<FieldLabel htmlFor="agent-send">API token sends</FieldLabel>
+			<div className="min-h-0 flex-1 overflow-y-auto p-4">
+				<p className="mb-4 text-sm text-muted-foreground">
+					{current === "device"
+						? `For ${address}, in this browser only.`
+						: readOnly
+							? `For ${address}. This mailbox is read-only for you.`
+							: `For ${address}. Everyone with access to this mailbox shares them.`}
+				</p>
+
+				{current !== "filters" && current !== "device" && (
+					<form id="settings-form" onSubmit={submit} className="contents">
+						<TabsContent value="general" className="grid gap-5 pt-3">
+							<div className="grid gap-2">
+								<FieldLabel htmlFor="signature">Signature</FieldLabel>
+								<textarea
+									id="signature"
+									rows={5}
+									maxLength={10_000}
+									value={signature}
+									onChange={(e) => setSignature(e.target.value)}
+									placeholder={"Jane Doe\nExample Inc."}
+									className={textareaClass}
+								/>
+								<p className="text-xs text-muted-foreground">Added below new messages and replies, after a "-- " line.</p>
+							</div>
+							<div className="grid gap-2">
+								<FieldLabel htmlFor="undo-send">Undo send</FieldLabel>
+								<div className="flex items-center gap-2 text-sm">
+									<span>Send cancellation period:</span>
 									<select
-										id="agent-send"
-										value={agentSend}
-										onChange={(e) => setAgentSend(e.target.value as MailboxSettings["agentSend"])}
-										className="h-8 max-w-sm rounded-md border bg-transparent px-2 text-sm"
+										id="undo-send"
+										value={undoSendSeconds}
+										onChange={(e) => setUndoSendSeconds(Number(e.target.value))}
+										className="h-8 rounded-md border bg-transparent px-2 text-sm"
 									>
-										<option value="approve">Wait for my approval (unless the recipient is allowed)</option>
-										<option value="draft_only">Only save drafts</option>
-										<option value="auto">Send automatically</option>
+										{UNDO_SEND_CHOICES.map((s) => (
+											<option key={s} value={s}>
+												{s === 0 ? "Off" : `${s} seconds`}
+											</option>
+										))}
 									</select>
-									<p className="text-xs text-muted-foreground">
-										Applies to API tokens and MCP clients. People using the app always send straight away.
-									</p>
-									{agentSend === "approve" && (
-										<AllowedRecipientsEditor value={allowedRecipients} onChange={setAllowedRecipients} />
-									)}
 								</div>
-								<label className="flex items-center justify-between gap-4 text-sm">
-									<span>
-										<span className="font-medium">Screen first-time senders</span>
-										<span className="block text-xs text-muted-foreground">
-											Mail from someone you have never written to waits in the Screener until you allow or block them.
-										</span>
-									</span>
-									<Switch checked={screener} onCheckedChange={setScreener} aria-label="Screen first-time senders" />
-								</label>
-								<SpamSection mailboxId={mailboxId} enabled={spamFilter} onEnabledChange={setSpamFilter} />
-								<StorageSection mailboxId={mailboxId} />
-							</TabsContent>
-
-							<TabsContent value="vacation" className="grid gap-4 pt-3">
-								{vacation && (
-									<>
-										<label className="flex items-center justify-between gap-4 text-sm">
-											<span>
-												<span className="font-medium">Vacation responder</span>
-												<span className="block text-xs text-muted-foreground">
-													Replies automatically to people who write to you, at most once every 4 days each.
-												</span>
-											</span>
-											<Switch checked={vacation.enabled} onCheckedChange={(c) => setVac("enabled", c)} aria-label="Vacation responder" />
-										</label>
-										<div className="grid gap-3 sm:grid-cols-2">
-											<div className="grid gap-1.5">
-												<FieldLabel htmlFor="vacation-first">First day</FieldLabel>
-												<Input id="vacation-first" type="date" value={firstDay} onChange={(e) => setFirstDay(e.target.value)} />
-											</div>
-											<div className="grid gap-1.5">
-												<FieldLabel htmlFor="vacation-last">Last day (optional)</FieldLabel>
-												<Input id="vacation-last" type="date" value={lastDay} min={firstDay || undefined} onChange={(e) => setLastDay(e.target.value)} />
-											</div>
-										</div>
-										<div className="grid gap-1.5">
-											<FieldLabel htmlFor="vacation-subject">Subject</FieldLabel>
-											<Input
-												id="vacation-subject"
-												maxLength={500}
-												value={vacation.subject}
-												placeholder="Re: their subject"
-												onChange={(e) => setVac("subject", e.target.value)}
-											/>
-										</div>
-										<div className="grid gap-1.5">
-											<FieldLabel htmlFor="vacation-message">Message</FieldLabel>
-											<textarea
-												id="vacation-message"
-												rows={6}
-												maxLength={10_000}
-												value={vacation.message}
-												onChange={(e) => setVac("message", e.target.value)}
-												placeholder="I'm away until Monday and will reply when I'm back."
-												className={textareaClass}
-											/>
-										</div>
-										<label className="flex items-center gap-2 text-sm">
-											<Checkbox checked={vacation.contactsOnly} onCheckedChange={(c) => setVac("contactsOnly", c === true)} />
-											Only send a response to my contacts and people I've written to
-										</label>
-										{vacationError && (
-											<p role="alert" className="text-sm text-destructive">
-												{vacationError}
-											</p>
-										)}
-									</>
+							</div>
+							<div className="grid gap-2">
+								<FieldLabel htmlFor="agent-send">API token sends</FieldLabel>
+								<select
+									id="agent-send"
+									value={agentSend}
+									onChange={(e) => setAgentSend(e.target.value as MailboxSettings["agentSend"])}
+									className="h-8 max-w-sm rounded-md border bg-transparent px-2 text-sm"
+								>
+									<option value="approve">Wait for my approval (unless the recipient is allowed)</option>
+									<option value="draft_only">Only save drafts</option>
+									<option value="auto">Send automatically</option>
+								</select>
+								<p className="text-xs text-muted-foreground">
+									Applies to API tokens and MCP clients. People using the app always send straight away.
+								</p>
+								{agentSend === "approve" && (
+									<AllowedRecipientsEditor value={allowedRecipients} onChange={setAllowedRecipients} />
 								)}
-							</TabsContent>
-						</form>
+							</div>
+							<label className="flex items-center justify-between gap-4 text-sm">
+								<span>
+									<span className="font-medium">Screen first-time senders</span>
+									<span className="block text-xs text-muted-foreground">
+										Mail from someone you have never written to waits in the Screener until you allow or block them.
+									</span>
+								</span>
+								<Switch checked={screener} onCheckedChange={setScreener} aria-label="Screen first-time senders" />
+							</label>
+							<SpamSection mailboxId={mailboxId} enabled={spamFilter} onEnabledChange={setSpamFilter} />
+							<StorageSection mailboxId={mailboxId} />
+						</TabsContent>
+
+						<TabsContent value="vacation" className="grid gap-4 pt-3">
+							{vacation && (
+								<>
+									<label className="flex items-center justify-between gap-4 text-sm">
+										<span>
+											<span className="font-medium">Vacation responder</span>
+											<span className="block text-xs text-muted-foreground">
+												Replies automatically to people who write to you, at most once every 4 days each.
+											</span>
+										</span>
+										<Switch checked={vacation.enabled} onCheckedChange={(c) => setVac("enabled", c)} aria-label="Vacation responder" />
+									</label>
+									<div className="grid gap-3 sm:grid-cols-2">
+										<div className="grid gap-1.5">
+											<FieldLabel htmlFor="vacation-first">First day</FieldLabel>
+											<Input id="vacation-first" type="date" value={firstDay} onChange={(e) => setFirstDay(e.target.value)} />
+										</div>
+										<div className="grid gap-1.5">
+											<FieldLabel htmlFor="vacation-last">Last day (optional)</FieldLabel>
+											<Input id="vacation-last" type="date" value={lastDay} min={firstDay || undefined} onChange={(e) => setLastDay(e.target.value)} />
+										</div>
+									</div>
+									<div className="grid gap-1.5">
+										<FieldLabel htmlFor="vacation-subject">Subject</FieldLabel>
+										<Input
+											id="vacation-subject"
+											maxLength={500}
+											value={vacation.subject}
+											placeholder="Re: their subject"
+											onChange={(e) => setVac("subject", e.target.value)}
+										/>
+									</div>
+									<div className="grid gap-1.5">
+										<FieldLabel htmlFor="vacation-message">Message</FieldLabel>
+										<textarea
+											id="vacation-message"
+											rows={6}
+											maxLength={10_000}
+											value={vacation.message}
+											onChange={(e) => setVac("message", e.target.value)}
+											placeholder="I'm away until Monday and will reply when I'm back."
+											className={textareaClass}
+										/>
+									</div>
+									<label className="flex items-center gap-2 text-sm">
+										<Checkbox checked={vacation.contactsOnly} onCheckedChange={(c) => setVac("contactsOnly", c === true)} />
+										Only send a response to my contacts and people I've written to
+									</label>
+									{vacationError && (
+										<p role="alert" className="text-sm text-destructive">
+											{vacationError}
+										</p>
+									)}
+								</>
+							)}
+						</TabsContent>
+					</form>
 					)}
 
 					<TabsContent value="filters" className="pt-3">
@@ -280,26 +287,15 @@ export function SettingsDialog({ mailboxId, address, labels, open, onOpenChange,
 							<DevicePanel mailboxId={mailboxId} address={address} />
 						</TabsContent>
 					)}
-				</Tabs>
-
-				{current !== "filters" && current !== "device" ? (
-					<DialogFooter>
-						<Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
-							Cancel
-						</Button>
-						<Button type="submit" form="settings-form" disabled={saving || !data || !!vacationError}>
-							Save changes
-						</Button>
-					</DialogFooter>
-				) : (
-					<DialogFooter>
-						<Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
-							Close
-						</Button>
-					</DialogFooter>
-				)}
-			</DialogContent>
-		</Dialog>
+					{current !== "filters" && current !== "device" && (
+						<div className="mt-6 flex justify-end border-t pt-4">
+							<Button type="submit" form="settings-form" disabled={saving || !data || !!vacationError}>
+								Save changes
+							</Button>
+						</div>
+					)}
+				</div>
+			</Tabs>
 	);
 }
 

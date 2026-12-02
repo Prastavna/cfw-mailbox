@@ -5,7 +5,7 @@ import { AskInbox } from "~/components/extensions/ai/AskInbox";
 import { ExtensionHost } from "~/components/extensions/ExtensionHost";
 import { ComposeDock } from "~/components/mail/compose/ComposeWindow";
 import { Header } from "~/components/mail/Header";
-import { SettingsDialog, type SettingsTab } from "~/components/mail/SettingsDialog";
+import type { SettingsTab } from "~/components/mail/SettingsPanel";
 import { ShortcutsHelp } from "~/components/mail/ShortcutsHelp";
 import { OfflineBanner } from "~/components/mail/OfflineBanner";
 import { VacationBanner } from "~/components/mail/VacationBanner";
@@ -68,13 +68,19 @@ function MailboxFrame({ me, mailbox }: { me: Me; mailbox: MailboxAccess }) {
 	const [collapsed, setCollapsed] = useState(false);
 	const [mobileOpen, setMobileOpen] = useState(false);
 	const location = useLocation();
-	const [settings, setSettings] = useState<{ open: boolean; tab: SettingsTab; filterQuery?: string }>({ open: false, tab: "general" });
-	const openSettings = (tab: SettingsTab = "general", filterQuery?: string) => setSettings({ open: true, tab, filterQuery });
+	const navigate = useNavigate();
+	// Settings is a page; a tab and a filter prefill travel in the query string.
+	const openSettings = (tab: SettingsTab = "general", query?: string) => {
+		const params = new URLSearchParams();
+		if (tab !== "general") params.set("tab", tab);
+		if (query) params.set("q", query);
+		const search = params.toString();
+		navigate(`/mail/${mailbox.id}/settings${search ? `?${search}` : ""}`);
+	};
 	const [helpOpen, setHelpOpen] = useState(false);
 	const [openExtension, setOpenExtension] = useState<ExtensionId | null>(null);
 	const [askOpen, setAskOpen] = useState(false);
 	const aiReady = useExtensionReady("ai");
-	const navigate = useNavigate();
 	const go = (slug: string) => () => navigate(`/mail/${mailbox.id}/${slug}`);
 	useShortcuts({
 		c: () => !readOnly && composer.compose(),
@@ -118,7 +124,7 @@ function MailboxFrame({ me, mailbox }: { me: Me; mailbox: MailboxAccess }) {
 					live={live}
 					labels={labels}
 					onToggleSidebar={toggleSidebar}
-					onOpenSettings={openSettings}
+					onCreateFilter={(q) => openSettings("filters", q)}
 					onOpenExtension={(id) => setOpenExtension(id)}
 					onAsk={aiReady ? () => setAskOpen(true) : undefined}
 				/>
@@ -171,16 +177,6 @@ function MailboxFrame({ me, mailbox }: { me: Me; mailbox: MailboxAccess }) {
 				<ShortcutsHelp open={helpOpen} onOpenChange={setHelpOpen} />
 				<ExtensionHost active={openExtension} onOpenChange={setOpenExtension} />
 				{aiReady && <AskInbox mailboxId={mailbox.id} open={askOpen} onOpenChange={setAskOpen} />}
-				<SettingsDialog
-					mailboxId={mailbox.id}
-					address={mailbox.address}
-					labels={labels}
-					open={settings.open}
-					tab={settings.tab}
-					filterQuery={settings.filterQuery}
-					readOnly={readOnly}
-					onOpenChange={(open) => setSettings((s) => ({ ...s, open }))}
-				/>
 			</div>
 		</TooltipProvider>
 	);

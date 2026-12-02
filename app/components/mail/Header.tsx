@@ -1,4 +1,4 @@
-import { Mail, Menu, Settings, Sparkles } from "lucide-react";
+import { Mail, Menu, Sparkles } from "lucide-react";
 import { Link } from "react-router";
 import type { Label, MailboxAccess, Me } from "../../../shared/api";
 import type { ExtensionId } from "../../../shared/extensions";
@@ -9,7 +9,6 @@ import type { LiveStatus } from "~/lib/api";
 import { cn } from "~/lib/utils";
 import { AccountSwitcher } from "./AccountSwitcher";
 import { SearchBar } from "./SearchBar";
-import type { SettingsTab } from "./SettingsDialog";
 import { ThemeMenu } from "./ThemeMenu";
 
 interface HeaderProps {
@@ -18,13 +17,14 @@ interface HeaderProps {
 	live: LiveStatus;
 	labels: Label[] | undefined;
 	onToggleSidebar: () => void;
-	onOpenSettings: (tab?: SettingsTab, filterQuery?: string) => void;
+	/** Opens Settings → Filters with this query prefilled. */
+	onCreateFilter: (query: string) => void;
 	onOpenExtension: (id: ExtensionId) => void;
 	/** Shown when the AI Assistant is on: opens "Ask your inbox". */
 	onAsk?: () => void;
 }
 
-export function Header({ me, mailbox, live, labels, onToggleSidebar, onOpenSettings, onOpenExtension, onAsk }: HeaderProps) {
+export function Header({ me, mailbox, live, labels, onToggleSidebar, onCreateFilter, onOpenExtension, onAsk }: HeaderProps) {
 	return (
 		<header className="flex h-16 shrink-0 items-center gap-2 px-2 sm:px-4">
 			<Button variant="ghost" size="icon-lg" className="rounded-full" onClick={onToggleSidebar} aria-label="Main menu">
@@ -36,7 +36,7 @@ export function Header({ me, mailbox, live, labels, onToggleSidebar, onOpenSetti
 			</Link>
 
 			<div className="flex min-w-0 flex-1 justify-center lg:justify-start">
-				<SearchBar mailboxId={mailbox.id} labels={labels} onCreateFilter={(q) => onOpenSettings("filters", q)} />
+				<SearchBar mailboxId={mailbox.id} labels={labels} onCreateFilter={onCreateFilter} />
 			</div>
 
 			<Tooltip>
@@ -55,14 +55,6 @@ export function Header({ me, mailbox, live, labels, onToggleSidebar, onOpenSetti
 				</TooltipContent>
 			</Tooltip>
 			<ThemeMenu />
-			<Tooltip>
-				<TooltipTrigger asChild>
-					<Button variant="ghost" size="icon-lg" className="rounded-full" onClick={() => onOpenSettings()} aria-label="Settings">
-						<Settings className="size-5" />
-					</Button>
-				</TooltipTrigger>
-				<TooltipContent>Settings</TooltipContent>
-			</Tooltip>
 			{onAsk && (
 				<Tooltip>
 					<TooltipTrigger asChild>

@@ -30,8 +30,8 @@ test("read-only viewers see the banner and no editing controls", async ({ page, 
 	await expect(page.getByRole("button", { name: /Archive|Mark as spam|Move to Trash/ })).toHaveCount(0);
 
 	// Settings only offers per-device preferences.
-	await page.getByRole("button", { name: "Settings" }).click();
-	const settings = page.getByRole("dialog", { name: "Settings" });
+	await page.getByRole("link", { name: "Settings" }).click();
+	const settings = page.getByRole("main");
 	await expect(settings.getByRole("tab", { name: "This device" })).toBeVisible();
 	await expect(settings.getByRole("tab", { name: "General" })).toHaveCount(0);
 	await expect(settings.getByRole("tab", { name: "Vacation" })).toHaveCount(0);

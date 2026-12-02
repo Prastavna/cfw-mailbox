@@ -58,8 +58,8 @@ test("keyboard shortcuts", async ({ page, request, mailbox }) => {
 
 test("vacation responder, its banner, and End now", async ({ page, mailbox }) => {
 	await openMailbox(page, mailbox);
-	await page.getByRole("button", { name: "Settings" }).click();
-	const settings = page.getByRole("dialog", { name: "Settings" });
+	await page.getByRole("link", { name: "Settings" }).click();
+	const settings = page.getByRole("main");
 	await settings.getByRole("tab", { name: "Vacation" }).click();
 	await settings.getByRole("switch", { name: "Vacation responder" }).click();
 	await expect(settings.getByRole("button", { name: "Save changes" })).toBeDisabled();

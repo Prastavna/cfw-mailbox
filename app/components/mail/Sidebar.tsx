@@ -1,4 +1,4 @@
-import { BarChart3, BookUser, ChevronDown, ClipboardCheck, EllipsisVertical, Pencil, Plus, SlidersHorizontal } from "lucide-react";
+import { BarChart3, BookUser, ChevronDown, ClipboardCheck, EllipsisVertical, Pencil, Plus, Settings, SlidersHorizontal } from "lucide-react";
 import { Suspense, useEffect, useState } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router";
 import { toast } from "sonner";
@@ -273,6 +273,7 @@ export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onC
 					</Suspense>
 				))}
 				{/* Below every extension panel, including the mini calendar. */}
+				{item(`/mail/${mailboxId}/settings`, "Settings", Settings, 0)}
 				{item(`/mail/${mailboxId}/advanced`, "Advanced", SlidersHorizontal, 0, { dot: updateDot })}
 			</div>
 

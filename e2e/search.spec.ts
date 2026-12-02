@@ -31,14 +31,13 @@ test("search with operators, the options panel, and a filter made from it", asyn
 	await options.getByLabel("Has the words").fill("");
 	await options.getByLabel("From").fill("bob@other.test");
 	await options.getByRole("button", { name: "Create filter" }).click();
-	const settings = page.getByRole("dialog", { name: "Settings" });
+	const settings = page.getByRole("main");
 	await expect(settings.getByRole("tab", { name: "Filters", selected: true })).toBeVisible();
 	await expect(settings.getByLabel("Matches")).toHaveValue("from:bob@other.test");
 	await settings.getByLabel("Star it").check();
 	await settings.getByLabel("Also apply filter to matching conversations").check();
 	await settings.getByRole("button", { name: "Create filter" }).click();
 	await expect(toast(page, "Filter created and applied to 1 conversation.")).toBeVisible();
-	await page.keyboard.press("Escape");
 
 	// The filter also runs on new mail.
 	await deliver(request, mailbox, { from: "Bob <bob@other.test>", subject: "Second lunch", text: "again?" });

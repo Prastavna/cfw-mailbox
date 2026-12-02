@@ -17,12 +17,12 @@ test("offline mail: read saved conversations without a connection", async ({ pag
 	await openMailbox(page, mailbox);
 	await page.waitForFunction(() => !!navigator.serviceWorker.controller);
 
-	await page.getByRole("button", { name: "Settings" }).click();
-	const settings = page.getByRole("dialog", { name: "Settings" });
+	await page.getByRole("link", { name: "Settings" }).click();
+	const settings = page.getByRole("main");
 	await settings.getByRole("tab", { name: "This device" }).click();
 	await settings.getByRole("switch", { name: "Offline mail" }).click();
 	await expect(toast(page, /Offline mail is on\. 2 conversations saved/)).toBeVisible();
-	await page.keyboard.press("Escape");
+	await page.goto(`/mail/${mailbox.id}/inbox`);
 	// Open one conversation while online, so the dev server's unbundled thread screen is saved too
 	// (a production build's screens are saved up front). The other one is only saved by the sync.
 	await row(page, "Hotel booking").getByRole("link").click();
@@ -42,7 +42,7 @@ test("offline mail: read saved conversations without a connection", async ({ pag
 
 	// Turning it off deletes what was saved.
 	await page.goto(`/mail/${mailbox.id}/inbox`);
-	await page.getByRole("button", { name: "Settings" }).click();
+	await page.getByRole("link", { name: "Settings" }).click();
 	await settings.getByRole("tab", { name: "This device" }).click();
 	await settings.getByRole("switch", { name: "Offline mail" }).click();
 	await expect(toast(page, /Offline mail is off/)).toBeVisible();

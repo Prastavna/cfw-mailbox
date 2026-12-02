@@ -26,8 +26,9 @@ test("phone layout: list, conversation, folders, compose and settings", async ({
 	await expectNoSideScroll(page);
 	await page.getByRole("link", { name: "Back to list" }).click();
 
-	await page.getByRole("button", { name: "Settings" }).click();
-	await page.getByRole("dialog", { name: "Settings" }).getByRole("tab", { name: "Filters" }).click();
+	await page.getByRole("button", { name: "Main menu" }).click();
+	await page.getByRole("dialog").getByRole("link", { name: "Settings" }).click();
+	await page.getByRole("tab", { name: "Filters" }).click();
 	await expectNoSideScroll(page);
 	await page.keyboard.press("Escape");
 

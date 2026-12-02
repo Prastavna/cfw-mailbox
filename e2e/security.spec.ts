@@ -34,7 +34,7 @@ test("cross-site writes and unknown mailboxes are refused", async ({ request, ma
 test("exports the mailbox as mbox", async ({ page, request, mailbox }) => {
 	await deliver(request, mailbox, { subject: "Keep me", text: "From the archive\nline two" });
 	await page.goto(`/mail/${mailbox.id}/inbox`);
-	await page.getByRole("button", { name: "Settings" }).click();
+	await page.getByRole("link", { name: "Settings" }).click();
 	await expect(page.getByText(/1 message,/)).toBeVisible();
 	const download = page.waitForEvent("download");
 	await page.getByRole("link", { name: "Download all mail (.mbox)" }).click();
