@@ -2,7 +2,7 @@ import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CreateApiTokenResponse, UpdateInfo } from "../shared/api";
 import { APP_VERSION } from "../shared/version";
-import { parseRelease, releaseTransport } from "../workers/lib/releases";
+import { parseAtom, releaseTransport } from "../workers/lib/releases";
 import { getRegistry } from "../workers/registry/RegistryDO";
 import { makeMailbox } from "./helpers";
 
@@ -23,21 +23,36 @@ const NEXT = (() => {
 	return `${major}.${Number(minor) + 1}.0`;
 })();
 
-function release(overrides: Record<string, unknown> = {}) {
-	return {
-		tag_name: `v${NEXT}`,
-		html_url: `https://github.com/Prastavna/cfw-mailbox/releases/tag/v${NEXT}`,
-		published_at: "2026-11-30T10:00:00Z",
-		body: "A new thing.",
-		...overrides,
-	};
+const REPOSITORY = "1441653896";
+
+function escapeXml(text: string): string {
+	return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function feed({
+	tag = `v${NEXT}`,
+	updated = "2026-11-30T10:00:00Z",
+	body = "A new thing.",
+	href = `https://github.com/Prastavna/cfw-mailbox/releases/tag/${tag}`,
+}: { tag?: string; updated?: string; body?: string; href?: string } = {}) {
+	return `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/">
+	<title>Release notes from cfw-mailbox</title>
+	<entry>
+		<id>tag:github.com,2008:Repository/${REPOSITORY}/${tag}</id>
+		<updated>${updated}</updated>
+		<link rel="alternate" type="text/html" href="${escapeXml(href)}"/>
+		<title>${escapeXml(tag)}</title>
+		<content type="html">${escapeXml(`<p>${body}</p>`)}</content>
+	</entry>
+</feed>`;
 }
 
 beforeEach(async () => {
 	calls = [];
 	releaseTransport.send = async (url) => {
 		calls.push(url);
-		return new Response(JSON.stringify(release()), { status: 200, headers: { "content-type": "application/json" } });
+		return new Response(feed(), { status: 200, headers: { "content-type": "application/atom+xml" } });
 	};
 	// Forget the previous check so each test starts cold.
 	await getRegistry(env).saveUpdateCache("", 0);
@@ -59,13 +74,13 @@ describe("update check", () => {
 
 	it("says a release is an advisory when it is marked", async () => {
 		releaseTransport.send = async () =>
-			new Response(JSON.stringify(release({ body: "Fixes a header parse.\n\n<!-- cfw-mailbox:security -->" })));
+			new Response(feed({ body: "Fixes a header parse.\n\n<!-- cfw-mailbox:security -->" }));
 		const info = await update();
 		expect(info).toMatchObject({ available: true, advisory: true });
 	});
 
 	it("stays quiet when the running build is the latest", async () => {
-		releaseTransport.send = async () => new Response(JSON.stringify(release({ tag_name: `v${APP_VERSION}` })));
+		releaseTransport.send = async () => new Response(feed({ tag: `v${APP_VERSION}` }));
 		expect(await update()).toMatchObject({ latest: APP_VERSION, available: false, ok: true });
 	});
 
@@ -79,7 +94,7 @@ describe("update check", () => {
 	});
 
 	it("rejects a tag that is not a version", async () => {
-		releaseTransport.send = async () => new Response(JSON.stringify(release({ tag_name: "nightly" })));
+		releaseTransport.send = async () => new Response(feed({ tag: "nightly" }));
 		expect(await update()).toMatchObject({ latest: null, available: false, ok: false });
 	});
 
@@ -89,7 +104,14 @@ describe("update check", () => {
 		expect(calls).toHaveLength(1);
 	});
 
-	it("treats a repository with no releases as checked, not broken", async () => {
+	it("treats an empty feed as checked, not broken", async () => {
+		releaseTransport.send = async () => new Response(`<feed xmlns="http://www.w3.org/2005/Atom"></feed>`);
+		const info = await update();
+		expect(info).toMatchObject({ ok: true, latest: null, available: false });
+		expect(info.error).toBeUndefined();
+	});
+
+	it("treats a missing feed as checked, not broken", async () => {
 		releaseTransport.send = async () => new Response(JSON.stringify({ message: "Not Found" }), { status: 404 });
 		const info = await update();
 		expect(info).toMatchObject({ ok: true, latest: null, available: false });
@@ -125,9 +147,9 @@ describe("update check", () => {
 	});
 });
 
-describe("parseRelease", () => {
+describe("parseAtom", () => {
 	it("normalizes a release", () => {
-		expect(parseRelease(JSON.stringify(release()))).toEqual({
+		expect(parseAtom(feed())).toEqual({
 			version: NEXT,
 			url: `https://github.com/Prastavna/cfw-mailbox/releases/tag/v${NEXT}`,
 			publishedAt: Date.parse("2026-11-30T10:00:00Z"),
@@ -136,14 +158,17 @@ describe("parseRelease", () => {
 		});
 	});
 
+	it("reads the notes as plain text", () => {
+		expect(parseAtom(feed({ body: "Fix <b>bold</b> & lists" }))?.notes).toBe("Fix bold & lists");
+	});
+
 	it("drops a link that does not point at this repository's releases", () => {
-		const parsed = parseRelease(JSON.stringify(release({ html_url: "https://example.test/phish" })));
-		expect(parsed?.url).toBeNull();
+		expect(parseAtom(feed({ href: "https://example.test/phish" }))?.url).toBeNull();
 	});
 
 	it("returns null for anything that is not a release", () => {
-		expect(parseRelease("not json")).toBeNull();
-		expect(parseRelease("[]")).toBeNull();
-		expect(parseRelease(JSON.stringify({ tag_name: "v1.0" }))).toBeNull();
+		expect(parseAtom("not xml")).toBeNull();
+		expect(parseAtom(`<feed xmlns="http://www.w3.org/2005/Atom"></feed>`)).toBeNull();
+		expect(parseAtom(feed({ tag: "v1.0" }))).toBeNull();
 	});
 });

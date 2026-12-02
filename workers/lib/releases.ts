@@ -3,14 +3,19 @@ import { APP_VERSION, parseVersion } from "../../shared/version";
 /**
  * Reading the latest published release.
  *
+ * This reads the repository's release Atom feed rather than the REST API: the
+ * API's unauthenticated budget is 60 requests an hour per IP, and Cloudflare's
+ * shared Worker egress addresses use it up. The feed carries the same tag,
+ * date, notes and advisory marker without that budget.
+ *
  * This is the only outbound request the app makes for itself, and it is only
  * made when an administrator opens the app with a cold cache. Nothing about
  * the deployment is sent except the running version in the User-Agent.
  */
 
-export const RELEASE_URL = "https://api.github.com/repos/Prastavna/cfw-mailbox/releases/latest";
+export const RELEASE_URL = "https://github.com/Prastavna/cfw-mailbox/releases.atom";
 
-/** Only links under this prefix are ever shown, whatever the API answers. */
+/** Only links under this prefix are ever shown, whatever the feed answers. */
 const RELEASE_PAGE_PREFIX = "https://github.com/Prastavna/cfw-mailbox/releases/";
 
 /**
@@ -19,7 +24,7 @@ const RELEASE_PAGE_PREFIX = "https://github.com/Prastavna/cfw-mailbox/releases/"
  */
 const ADVISORY_MARKER = "<!-- cfw-mailbox:security -->";
 
-/** A release body is a few KiB; anything larger is not something to parse. */
+/** A release's notes are a few KiB; anything larger is not something to parse. */
 const MAX_RELEASE_BYTES = 64 * 1024;
 const NOTES_MAX = 400;
 
@@ -46,66 +51,105 @@ export const releaseTransport = {
 };
 
 /**
- * The latest final release. A 404 means GitHub tracks this repository but no
- * release has been published yet, which is not a failure.
+ * The newest final release. An empty feed means the repository tracks this
+ * repository but has published no release yet, which is not a failure.
  */
 export async function fetchLatestRelease(): Promise<ReleaseCheck> {
 	try {
 		const res = await releaseTransport.send(RELEASE_URL, {
-			redirect: "error",
+			// github.com is the only host this should talk to; never follow a redirect.
+			redirect: "manual",
 			signal: AbortSignal.timeout(5000),
 			headers: {
-				accept: "application/vnd.github+json",
+				accept: "application/atom+xml",
 				// GitHub requires a User-Agent; the version is the only thing this sends.
 				"user-agent": `cfw-mailbox/${APP_VERSION}`,
 			},
 		});
 		if (res.status === 404) return { ok: true, release: null, unreachable: false };
 		if (!res.ok) return { ok: false, release: null, unreachable: true };
-		const release = parseRelease((await res.text()).slice(0, MAX_RELEASE_BYTES));
-		// A 200 with a body we can't read is a failed check, not a quiet "up to date".
+		const text = (await res.text()).slice(0, MAX_RELEASE_BYTES);
+		// A feed with no entries means no release has been published, not a failure.
+		if (!/<entry\b/.test(text)) {
+			return /<feed\b/.test(text)
+				? { ok: true, release: null, unreachable: false }
+				: { ok: false, release: null, unreachable: true };
+		}
+		const release = parseAtom(text);
+		// A 200 with an entry we can't read is a failed check, not a quiet "up to date".
 		return release ? { ok: true, release, unreachable: false } : { ok: false, release: null, unreachable: true };
 	} catch {
 		return { ok: false, release: null, unreachable: true };
 	}
 }
 
-/** Validates one release payload. Exported so a test can pin the shape we accept. */
-export function parseRelease(text: string): Release | null {
-	let data: unknown;
-	try {
-		data = JSON.parse(text);
-	} catch {
-		return null;
-	}
-	if (!data || typeof data !== "object" || Array.isArray(data)) return null;
-	const release = data as Record<string, unknown>;
-	const tag = typeof release.tag_name === "string" ? release.tag_name.trim() : "";
-	const parsed = parseVersion(tag);
+/** Validates the first entry in the release feed. Exported so a test can pin the shape we accept. */
+export function parseAtom(text: string): Release | null {
+	const entry = /<entry\b[^>]*>([\s\S]*?)<\/entry>/.exec(text)?.[1];
+	if (!entry) return null;
+	const id = tagText(entry, "id");
+	const tagged = id.slice(id.lastIndexOf("/") + 1);
+	const parsed = parseVersion(tagged);
 	if (!parsed) return null;
-	const body = typeof release.body === "string" ? release.body : "";
-	const published = typeof release.published_at === "string" ? Date.parse(release.published_at) : Number.NaN;
+	const link = (entry.match(/<link\b[^>]*>/g) ?? [])
+		.map((tag) => /<link\b([^>]*)>/.exec(tag)?.[1] ?? "")
+		.find((attrs) => /\brel="alternate"/.test(attrs));
+	const href = link ? attribute(link, "href") : null;
+	const updated = tagText(entry, "updated");
+	const published = Date.parse(updated);
+	const html = decodeXml(/<content\b[^>]*>([\s\S]*?)<\/content>/.exec(entry)?.[1] ?? "");
+	const url = href === null ? null : decodeXml(href);
 	return {
-		version: tag.replace(/^v/, ""),
-		url: typeof release.html_url === "string" && release.html_url.startsWith(RELEASE_PAGE_PREFIX) ? release.html_url : null,
+		version: tagged.replace(/^v/, ""),
+		url: url?.startsWith(RELEASE_PAGE_PREFIX) ? url : null,
 		publishedAt: Number.isFinite(published) ? published : null,
-		notes: summarize(body),
-		advisory: body.includes(ADVISORY_MARKER),
+		notes: summarize(html),
+		advisory: html.includes(ADVISORY_MARKER),
 	};
 }
 
+/** The text of the first `<name>` element in an Atom entry. */
+function tagText(entry: string, name: string): string {
+	const text = new RegExp(`<${name}\\b[^>]*>([\\s\\S]*?)</${name}>`).exec(entry)?.[1] ?? "";
+	return decodeXml(text).trim();
+}
+
+/** One attribute's value from an already-extracted tag. */
+function attribute(attrs: string, name: string): string | null {
+	return new RegExp(`\\b${name}="([^"]*)"`).exec(attrs)?.[1] ?? null;
+}
+
+const XML_ENTITIES: Record<string, string> = {
+	amp: "&",
+	lt: "<",
+	gt: ">",
+	quot: '"',
+	apos: "'",
+	nbsp: " ",
+};
+
+/** Decodes the XML entities GitHub uses in a feed, including numeric ones. */
+function decodeXml(text: string): string {
+	return text.replace(/&(#x?[0-9a-fA-F]+|[a-z]+);/g, (whole, entity: string) => {
+		if (entity.startsWith("#")) {
+			const hex = entity[1] === "x" || entity[1] === "X";
+			const code = Number.parseInt(entity.slice(hex ? 2 : 1), hex ? 16 : 10);
+			return Number.isFinite(code) ? String.fromCodePoint(code) : whole;
+		}
+		return XML_ENTITIES[entity.toLowerCase()] ?? whole;
+	});
+}
+
 /** The start of the notes as one plain-text line, which is all the panel needs. */
-function summarize(body: string): string | null {
-	const text = body
+function summarize(html: string): string | null {
+	const text = html
 		.replace(/<!--[\s\S]*?-->/g, " ")
-		.replace(/```[\s\S]*?```/g, " ")
-		.replace(/!\[[^\]]*\]\([^)]*\)/g, "")
-		.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-		.replace(/^#{1,6}\s+/gm, "")
-		.replace(/^\s*[-*+]\s+/gm, "")
-		.replace(/[`*_>]/g, "")
-		.replace(/\s+/g, " ")
-		.trim();
-	if (!text) return null;
-	return text.length > NOTES_MAX ? `${text.slice(0, NOTES_MAX - 1).trimEnd()}…` : text;
+		.replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, " ")
+		.replace(/<br\s*\/?>/gi, " ")
+		.replace(/<\/?(p|div|li|ul|ol|h[1-6]|blockquote|pre|tr|td|th|table)\b[^>]*>/gi, " ")
+		.replace(/<[^>]+>/g, "")
+		.replace(/&#160;/gi, " ");
+	const cleaned = decodeXml(text).replace(/\s+/g, " ").trim();
+	if (!cleaned) return null;
+	return cleaned.length > NOTES_MAX ? `${cleaned.slice(0, NOTES_MAX - 1).trimEnd()}…` : cleaned;
 }
