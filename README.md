@@ -26,6 +26,7 @@ Self-hosted, Gmail-style webmail that runs entirely on your own Cloudflare accou
 - Trash and Spam empty themselves after 30 days; download any mailbox as mbox
 - **Import** old mail from an mbox (Google Takeout), a single `.eml` or a zip of `.eml` files, with upload progress, pause/resume and duplicate-safe re-runs
 - Installable app with new-mail notifications, offline reading and swipe actions on phones
+- Light, dark or follow-the-OS theme, picked from the top bar and remembered per browser
 - Admin page at `/admin` for domains, mailboxes and members
 - Six optional extensions, each turned on per user from the 9-dot menu (see below)
 - Optional **MCP endpoint** at `/mcp`: let Claude Code, Cursor and other MCP clients read, search, draft and send mail

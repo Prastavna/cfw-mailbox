@@ -2,10 +2,9 @@ import { Toaster as Sonner, type ToasterProps } from "sonner"
 import { CircleCheckIcon, InfoIcon, TriangleAlertIcon, OctagonXIcon, Loader2Icon } from "lucide-react"
 
 const Toaster = ({ ...props }: ToasterProps) => {
-  // The app follows the OS colour scheme (see root.tsx), so the toaster does too.
+  // The app's theme is a user choice (see app/lib/theme.ts); root.tsx passes it in.
   return (
     <Sonner
-      theme="system"
       className="toaster group"
       icons={{
         success: (

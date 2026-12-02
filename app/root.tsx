@@ -6,6 +6,7 @@ import type { Route } from "./+types/root";
 import { Toaster } from "./components/ui/sonner";
 import { useNonce } from "./lib/nonce";
 import { registerServiceWorker, useServiceWorkerNavigation } from "./lib/pwa";
+import { themeInitScript, useTheme } from "./lib/theme";
 import "./app.css";
 
 /** The static demo can't be installed: it lives below a path and has no server. */
@@ -25,17 +26,18 @@ export const links: Route.LinksFunction = () => [
 
 export function Layout({ children }: { children: React.ReactNode }) {
 	const nonce = useNonce();
+	// The pre-paint theme script sets data-theme/class on <html>, so hydration sees extra attributes.
 	return (
-		<html lang="en">
+		<html lang="en" suppressHydrationWarning>
 			<head>
 				<meta charSet="utf-8" />
 				{/* viewport-fit=cover: the installed app draws under notches; app.css pads for them. */}
 				<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-				<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f8fc" />
-				<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#111214" />
 				<meta name="mobile-web-app-capable" content="yes" />
 				<meta name="apple-mobile-web-app-title" content="Mail" />
 				<meta name="apple-mobile-web-app-status-bar-style" content="default" />
+				{/* Applies the stored theme (and its browser chrome colour) before first paint. */}
+				<script nonce={nonce} dangerouslySetInnerHTML={{ __html: themeInitScript() }} />
 				<Meta />
 				<Links nonce={nonce} />
 			</head>
@@ -52,13 +54,14 @@ export default function App() {
 	const navigate = useNavigate();
 	useServiceWorkerNavigation(navigate);
 	useEffect(() => registerServiceWorker(), []);
+	const { resolved } = useTheme();
 	const [queryClient] = useState(
 		() => new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, refetchOnWindowFocus: true } } }),
 	);
 	return (
 		<QueryClientProvider client={queryClient}>
 			<Outlet />
-			<Toaster position="bottom-left" />
+			<Toaster position="bottom-left" theme={resolved} />
 		</QueryClientProvider>
 	);
 }

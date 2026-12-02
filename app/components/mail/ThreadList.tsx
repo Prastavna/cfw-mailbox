@@ -451,6 +451,7 @@ function ThreadRow({ thread, href, me, chips, selected, onSelect, labelId, readO
 					"group relative flex h-full touch-pan-y items-center border-b text-sm",
 					swipe.dragging ? "transition-shadow" : "transition-[box-shadow,transform] duration-150",
 					"hover:z-10 hover:shadow-[inset_1px_0_0_#dadce0,inset_-1px_0_0_#dadce0,0_1px_2px_0_rgba(60,64,67,.3),0_1px_3px_1px_rgba(60,64,67,.15)]",
+					"dark:hover:shadow-[inset_1px_0_0_rgba(255,255,255,.09),inset_-1px_0_0_rgba(255,255,255,.09),0_1px_3px_0_rgba(0,0,0,.55)]",
 					selected ? "bg-mail-active/60" : thread.unread ? "bg-mail-surface" : "bg-mail-row-read",
 					thread.unread ? "font-semibold" : "text-foreground/80",
 				)}

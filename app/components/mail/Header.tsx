@@ -10,6 +10,7 @@ import { cn } from "~/lib/utils";
 import { AccountSwitcher } from "./AccountSwitcher";
 import { SearchBar } from "./SearchBar";
 import type { SettingsTab } from "./SettingsDialog";
+import { ThemeMenu } from "./ThemeMenu";
 
 interface HeaderProps {
 	me: Me;
@@ -53,6 +54,7 @@ export function Header({ me, mailbox, live, labels, onToggleSidebar, onOpenSetti
 					{live === "live" ? "New mail appears automatically" : live === "connecting" ? "Connecting…" : "Offline, retrying"}
 				</TooltipContent>
 			</Tooltip>
+			<ThemeMenu />
 			<Tooltip>
 				<TooltipTrigger asChild>
 					<Button variant="ghost" size="icon-lg" className="rounded-full" onClick={() => onOpenSettings()} aria-label="Settings">
