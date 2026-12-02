@@ -162,6 +162,29 @@ export const webhookDeliveries = sqliteTable(
 	],
 );
 
+/**
+ * Small per-person switches that aren't extension settings. `key` is a short
+ * name the server owns; the value is opaque text.
+ */
+export const userFlags = sqliteTable(
+	"user_flags",
+	{
+		userEmail: text("user_email").notNull(),
+		key: text("key").notNull(),
+		value: text("value").notNull(),
+		updatedAt: integer("updated_at").notNull(),
+	},
+	(t) => [primaryKey({ columns: [t.userEmail, t.key] })],
+);
+
+/** The last release the deployment saw, so a page load doesn't ask GitHub every time. */
+export const updateCache = sqliteTable("update_cache", {
+	id: integer("id").primaryKey(),
+	/** JSON: the last check result. */
+	payload: text("payload").notNull(),
+	checkedAt: integer("checked_at").notNull(),
+});
+
 export const REGISTRY_MIGRATIONS: readonly Migration[] = [
 	{
 		version: 1,
@@ -321,6 +344,27 @@ export const REGISTRY_MIGRATIONS: readonly Migration[] = [
 
 			-- Where mail to an unknown address on this domain goes; NULL rejects it.
 			ALTER TABLE domains ADD COLUMN catch_all_mailbox_id TEXT REFERENCES mailboxes(id);
+		`,
+	},
+	{
+		version: 8,
+		name: "update check",
+		sql: `
+			-- Per-person switches, e.g. which release they have already opened Advanced for.
+			CREATE TABLE user_flags (
+				user_email TEXT NOT NULL,
+				key TEXT NOT NULL,
+				value TEXT NOT NULL,
+				updated_at INTEGER NOT NULL,
+				PRIMARY KEY (user_email, key)
+			) WITHOUT ROWID;
+
+			-- The last GitHub release check, shared by everyone on this deployment.
+			CREATE TABLE update_cache (
+				id INTEGER PRIMARY KEY,
+				payload TEXT NOT NULL,
+				checked_at INTEGER NOT NULL
+			);
 		`,
 	},
 ];

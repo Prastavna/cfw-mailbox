@@ -43,6 +43,28 @@ export interface Me {
 	mailboxes: MailboxAccess[];
 }
 
+/** What Advanced → Update shows. A failed check still reports the running version. */
+export interface UpdateInfo {
+	current: string;
+	latest: string | null;
+	releaseUrl: string | null;
+	publishedAt: number | null;
+	/** `latest` is a later release than `current`. */
+	available: boolean;
+	/** The release is marked as a security or mail-loss advisory. */
+	advisory: boolean;
+	/** A plain-text summary of the release notes, for the panel. */
+	notes: string | null;
+	/** The newest release this person has already opened Advanced for. */
+	seen: string | null;
+	checkedAt: number;
+	/** False when the check didn't happen or couldn't reach GitHub. */
+	ok: boolean;
+	error?: string;
+	/** When this build was deployed, if the platform reports it. */
+	deployedAt: string | null;
+}
+
 export interface Domain {
 	domain: string;
 	createdAt: number;

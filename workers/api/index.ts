@@ -56,6 +56,7 @@ import { eventRoutes } from "./events";
 import { webhookRoutes } from "./webhooks";
 import { parseVCards, toVCards } from "../../shared/vcard";
 import { pushRoutes } from "./push";
+import { updateRoutes } from "./update";
 import { MAX_QUERY_LENGTH } from "../../shared/search";
 import { isSafeImportFilename, messageKeys } from "../mailbox/keys";
 import { getMailbox, SOCKET_MAILBOX_HEADER, SOCKET_USER_HEADER } from "../mailbox/MailboxDO";
@@ -504,6 +505,9 @@ admin.delete("/mailboxes/:id/members/:email", async (c) => {
 	await getMailbox(c.env, id).revokeSockets(email);
 	return c.body(null, 204);
 });
+
+// Which release this is, and whether GitHub has a newer one.
+admin.route("/update", updateRoutes);
 
 api.route("/admin", admin);
 

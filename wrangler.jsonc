@@ -9,13 +9,19 @@
 	"main": "./workers/app.ts",
 	"observability": { "enabled": true },
 	"upload_source_maps": true,
+	// Lets Advanced → Update say when this build was deployed.
+	"version_metadata": { "binding": "CF_VERSION_METADATA" },
 	// The production domain is Cloudflare deployment state, not repository state.
 	"workers_dev": false,
 	"preview_urls": false,
 
 	"vars": {
 		// "access" (production) or "dev" (local only). `pnpm dev` switches to "dev" automatically.
-		"AUTH_MODE": "access"
+		"AUTH_MODE": "access",
+		// Admins can see which release this is and whether a newer one exists. The check asks
+		// GitHub for the latest release, the only outbound request the app makes for itself.
+		// Set to "off" to disable it and make no request at all.
+		"UPDATE_CHECK": "on"
 	},
 	// Set as secrets (`wrangler secret put`, or the prompts of the Deploy button; see .dev.vars.example):
 	//   ACCESS_TEAM_DOMAIN  your Access team domain, e.g. https://myteam.cloudflareaccess.com

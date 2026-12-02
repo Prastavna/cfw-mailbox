@@ -34,7 +34,9 @@ import {
 	pushSubscriptions,
 	REGISTRY_MIGRATIONS,
 	serverKeys,
+	updateCache,
 	userExtensions,
+	userFlags,
 	webhookDeliveries,
 	webhookEndpoints,
 } from "./schema";
@@ -340,8 +342,49 @@ export class RegistryDO extends DurableObject<Env> {
 			.run();
 	}
 
-	// ---- API tokens -------------------------------------------------------
+	// ---- Per-person flags and the release cache --------------------------
 
+	/** A small saved value for a person, or null. Used by the update dot. */
+	async getFlag(rawEmail: string, key: string): Promise<string | null> {
+		const row = this.db
+			.select({ value: userFlags.value })
+			.from(userFlags)
+			.where(and(eq(userFlags.userEmail, normalizeAddress(rawEmail)), eq(userFlags.key, key)))
+			.get();
+		return row?.value ?? null;
+	}
+
+	async setFlag(rawEmail: string, key: string, value: string): Promise<void> {
+		const row = { userEmail: normalizeAddress(rawEmail), key, value, updatedAt: Date.now() };
+		this.db
+			.insert(userFlags)
+			.values(row)
+			.onConflictDoUpdate({
+				target: [userFlags.userEmail, userFlags.key],
+				set: { value: row.value, updatedAt: row.updatedAt },
+			})
+			.run();
+	}
+
+	/** The last GitHub check, whatever its age; the caller decides whether it is still fresh. */
+	async getUpdateCache(): Promise<{ payload: string; checkedAt: number } | null> {
+		const row = this.db
+			.select({ payload: updateCache.payload, checkedAt: updateCache.checkedAt })
+			.from(updateCache)
+			.where(eq(updateCache.id, 1))
+			.get();
+		return row ?? null;
+	}
+
+	async saveUpdateCache(payload: string, checkedAt: number): Promise<void> {
+		this.db
+			.insert(updateCache)
+			.values({ id: 1, payload, checkedAt })
+			.onConflictDoUpdate({ target: updateCache.id, set: { payload, checkedAt } })
+			.run();
+	}
+
+	// ---- API tokens -------------------------------------------------------
 	async listApiTokens(): Promise<ApiToken[]> {
 		return this.db.select().from(apiTokens).orderBy(desc(apiTokens.createdAt)).all().map(toApiToken);
 	}
