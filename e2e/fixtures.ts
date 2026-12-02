@@ -115,6 +115,12 @@ export const row = (page: Page, subject: string | RegExp) => page.getByRole("lis
 export const toast = (page: Page, text: string | RegExp) => page.locator("[data-sonner-toast]").filter({ hasText: text });
 export const sidebar = (page: Page) => page.getByRole("navigation", { name: "Folders" });
 
+/** Reveals the secondary folders that live under the sidebar's "More" toggle. */
+export async function openMoreFolders(page: Page) {
+	const more = sidebar(page).getByRole("button", { name: "More folders" });
+	if ((await more.getAttribute("aria-expanded")) !== "true") await more.click();
+}
+
 /** Opens a folder of the test mailbox once the app is ready. */
 export async function openMailbox(page: Page, mailbox: TestMailbox, folder = "inbox") {
 	await page.goto(`/mail/${mailbox.id}/${folder}`);

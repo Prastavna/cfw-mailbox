@@ -4,6 +4,10 @@
 
 Every action is a label change, as in Gmail. Archive removes `INBOX`; Delete adds `TRASH`; Report spam adds `SPAM`; read and unread toggle `UNREAD`. Star and unread apply to the newest message only; everything else applies to every message in the thread. The server answers with exactly which labels changed on which messages, so **Undo** sends that change back reversed and restores the previous state precisely. `SENT`, `DRAFT` and `OUTBOX` are managed by the server and can't be changed by hand.
 
+## Reading
+
+Click a conversation to open it, as in Gmail. The split-view button at the right of the list toolbar can keep the conversation list on screen instead: **Vertical split** puts it beside the open conversation and **Horizontal split** puts it above. Drag the divider between the panes to resize them; it stops at a sensible minimum and maximum, remembers its place, and a double-click returns it to the default. The split choice is remembered in this browser; below 1024 pixels wide the app shows one screen at a time. Secondary folders (**Important**, **Scheduled**, **All Mail**, **Spam**, **Screener** and **Trash**) wait under **More** in the sidebar, which unfolds on its own when you open one of them.
+
 ## Search
 
 Each mailbox keeps an SQLite FTS5 index (subject, sender, recipients, body text, attachment names) that triggers keep in step with every insert, edit and delete. Words match as prefixes, ignoring case and accents; `"quoted text"` matches an exact phrase. Results are conversations with at least one matching message, newest first. Spam and Trash are left out unless you ask for them.

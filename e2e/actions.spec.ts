@@ -1,4 +1,4 @@
-import { deliver, expect, openMailbox, row, sidebar, test, toast } from "./fixtures";
+import { deliver, expect, openMailbox, openMoreFolders, row, sidebar, test, toast } from "./fixtures";
 
 test("archive with undo, star, labels, Trash and delete forever", async ({ page, request, mailbox }) => {
 	for (const subject of ["Alpha report", "Bravo notes", "Charlie invoice"]) await deliver(request, mailbox, { subject, text: subject });
@@ -38,6 +38,7 @@ test("archive with undo, star, labels, Trash and delete forever", async ({ page,
 	await row(page, "Charlie invoice").getByRole("checkbox").click();
 	await page.getByRole("button", { name: "Delete" }).first().click();
 	await expect(row(page, "Charlie invoice")).toBeHidden();
+	await openMoreFolders(page);
 	await sidebar(page).getByRole("link", { name: "Trash" }).click();
 	await row(page, "Charlie invoice").getByRole("checkbox").click();
 	await page.getByRole("button", { name: "Delete forever" }).first().click();
@@ -51,6 +52,7 @@ test("report spam and move back", async ({ page, request, mailbox }) => {
 	await row(page, "Cheap watches").getByRole("checkbox").click();
 	await page.getByRole("button", { name: "Report spam" }).click();
 	await expect(row(page, "Cheap watches")).toBeHidden();
+	await openMoreFolders(page);
 	await sidebar(page).getByRole("link", { name: /^Spam/ }).click();
 	await row(page, "Cheap watches").getByRole("checkbox").click();
 	await page.getByRole("button", { name: "Not spam" }).click();

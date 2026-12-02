@@ -1,4 +1,4 @@
-import { deliver, expect, openMailbox, row, sidebar, test, toast } from "./fixtures";
+import { deliver, expect, openMailbox, openMoreFolders, row, sidebar, test, toast } from "./fixtures";
 
 test("mute a conversation with the keyboard, and unmute it later", async ({ page, request, mailbox }) => {
 	await deliver(request, mailbox, { from: "Alice Sender <alice@sender.test>", subject: "Chat", messageId: "mute-1@sender.test", text: "Lunch?" });
@@ -10,6 +10,7 @@ test("mute a conversation with the keyboard, and unmute it later", async ({ page
 	await expect(toast(page, "Conversation muted.")).toBeVisible();
 
 	// Muting archives it: the conversation lives in All Mail, labelled Muted.
+	await openMoreFolders(page);
 	await sidebar(page).getByRole("link", { name: "All Mail" }).click();
 	await expect(row(page, "Chat")).toContainText("Muted");
 
@@ -28,6 +29,7 @@ test("mute a conversation with the keyboard, and unmute it later", async ({ page
 	await expect(page.getByText("Your inbox is empty.")).toBeVisible();
 
 	// Unmuting lets the next reply back into the Inbox.
+	await openMoreFolders(page);
 	await sidebar(page).getByRole("link", { name: "All Mail" }).click();
 	await row(page, "Chat").getByRole("link").click();
 	await expect(page.getByRole("heading", { name: "Chat" })).toBeVisible();

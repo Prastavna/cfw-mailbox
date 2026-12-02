@@ -11,7 +11,6 @@ export default [
 		route("approvals", "routes/approvals.tsx"),
 		route("screener", "routes/screener.tsx"),
 		route("ext/:extensionId", "routes/extension-page.tsx"),
-		route(":folder", "routes/folder.tsx"),
-		route(":folder/:threadId", "routes/thread.tsx"),
+		route(":folder", "routes/folder.tsx", [route(":threadId", "routes/thread.tsx")]),
 	]),
 ] satisfies RouteConfig;

@@ -25,6 +25,7 @@ import { formatSnoozeTime } from "~/lib/snooze";
 import { ActionBar } from "./ActionBar";
 import { DeliveryChip } from "./DeliveryChip";
 import { SnoozeMenu } from "./SnoozeMenu";
+import { SplitViewMenu } from "./SplitViewMenu";
 
 interface ThreadListProps {
 	mailboxId: string;
@@ -39,6 +40,12 @@ interface ThreadListProps {
 	query?: string;
 	/** A read-only delegate: no selection, actions, swipes or composer. */
 	readOnly?: boolean;
+	/** Off while a conversation is open beside the list, so its shortcuts win. */
+	shortcutsEnabled?: boolean;
+	/** The conversation shown in the reading pane, kept under the keyboard cursor. */
+	activeThreadId?: string;
+	/** A side-by-side pane is narrower than the full page: trim the row to fit. */
+	compact?: boolean;
 }
 
 const ROW_HEIGHT = 40;
@@ -46,7 +53,7 @@ const ROW_HEIGHT_MOBILE = 76;
 
 type SelectPreset = "all" | "none" | "read" | "unread" | "starred" | "unstarred";
 
-export function ThreadList({ mailboxId, mailboxAddress, folderSegment, labelId, folderName, labels, actions, composer, query: search, readOnly = false }: ThreadListProps) {
+export function ThreadList({ mailboxId, mailboxAddress, folderSegment, labelId, folderName, labels, actions, composer, query: search, readOnly = false, shortcutsEnabled = true, activeThreadId, compact = false }: ThreadListProps) {
 	const query = useThreads(mailboxId, labelId, search);
 	const hrefSuffix = search !== undefined ? `?q=${encodeURIComponent(search)}` : "";
 	const queryClient = useQueryClient();
@@ -121,6 +128,15 @@ export function ThreadList({ mailboxId, mailboxAddress, folderSegment, labelId, 
 			virtualizer.scrollToIndex(i, { align: "auto" });
 		}
 	}, [threads, virtualizer]);
+	// In split view, j/k in the reading pane moves the list selection with it.
+	useEffect(() => {
+		if (!activeThreadId) return;
+		const i = threads.findIndex((t) => t.id === activeThreadId);
+		if (i < 0) return;
+		setCursor(i);
+		setCursorShown(true);
+		virtualizer.scrollToIndex(i, { align: "auto" });
+	}, [activeThreadId, threads, virtualizer]);
 	const at = Math.min(cursor, threads.length - 1);
 	const cursorThread = at >= 0 ? threads[at] : undefined;
 	const hrefFor = (t: ThreadSummary) => `/mail/${mailboxId}/${folderSegment}/${t.id}${hrefSuffix}`;
@@ -158,42 +174,44 @@ export function ThreadList({ mailboxId, mailboxAddress, folderSegment, labelId, 
 	};
 	const inTrashOrSpam = labelId === "TRASH" || labelId === "SPAM";
 	useShortcuts(
-		{
-			j: () => move(1),
-			k: () => move(-1),
-			o: open,
-			Enter: open,
-			x: () => {
-				if (readOnly || !cursorThread) return;
-				setCursorShown(true);
-				toggle(cursorThread.id, !selected.has(cursorThread.id));
-			},
-			s: () => {
-				if (readOnly) return;
-				const targets = keyTargets();
-				if (targets.length) act(targets.every((t) => t.labelIds.includes("STARRED")) ? Actions.unstar : Actions.star, "");
-			},
-			e: () => !readOnly && !inTrashOrSpam && act(Actions.archive, "archived"),
-			"#": () => !readOnly && labelId !== "TRASH" && act(Actions.trash, "moved to Trash"),
-			"!": () => !readOnly && labelId !== "SPAM" && act(Actions.spam, "marked as spam"),
-			I: () => !readOnly && act(Actions.markRead, ""),
-			U: () => !readOnly && act(Actions.markUnread, ""),
-			m: () => {
-				if (readOnly) return;
-				const targets = keyTargets();
-				if (!targets.length) return;
-				if (targets.every((t) => t.labelIds.includes("MUTED"))) act(Actions.unmute, "unmuted");
-				else act(Actions.mute, "muted");
-			},
-			b: () => {
-				if (readOnly || inTrashOrSpam) return;
-				if (selected.size) setBarSnoozeOpen(true);
-				else if (cursorThread && cursorShown) {
-					setCursorShown(true);
-					setSnoozeRow(cursorThread.id);
+		shortcutsEnabled
+			? {
+					j: () => move(1),
+					k: () => move(-1),
+					o: open,
+					Enter: open,
+					x: () => {
+						if (readOnly || !cursorThread) return;
+						setCursorShown(true);
+						toggle(cursorThread.id, !selected.has(cursorThread.id));
+					},
+					s: () => {
+						if (readOnly) return;
+						const targets = keyTargets();
+						if (targets.length) act(targets.every((t) => t.labelIds.includes("STARRED")) ? Actions.unstar : Actions.star, "");
+					},
+					e: () => !readOnly && !inTrashOrSpam && act(Actions.archive, "archived"),
+					"#": () => !readOnly && labelId !== "TRASH" && act(Actions.trash, "moved to Trash"),
+					"!": () => !readOnly && labelId !== "SPAM" && act(Actions.spam, "marked as spam"),
+					I: () => !readOnly && act(Actions.markRead, ""),
+					U: () => !readOnly && act(Actions.markUnread, ""),
+					m: () => {
+						if (readOnly) return;
+						const targets = keyTargets();
+						if (!targets.length) return;
+						if (targets.every((t) => t.labelIds.includes("MUTED"))) act(Actions.unmute, "unmuted");
+						else act(Actions.mute, "muted");
+					},
+					b: () => {
+						if (readOnly || inTrashOrSpam) return;
+						if (selected.size) setBarSnoozeOpen(true);
+						else if (cursorThread && cursorShown) {
+							setCursorShown(true);
+							setSnoozeRow(cursorThread.id);
+						}
+					},
 				}
-			},
-		},
+			: {},
 		1,
 	);
 
@@ -281,6 +299,7 @@ export function ThreadList({ mailboxId, mailboxAddress, folderSegment, labelId, 
 						? `${selectedThreads.length} selected`
 						: threads.length > 0 && `1–${threads.length}${query.hasNextPage ? " of many" : ""}`}
 				</span>
+				<SplitViewMenu />
 			</div>
 
 			{query.isPending ? (
@@ -323,6 +342,7 @@ export function ThreadList({ mailboxId, mailboxAddress, folderSegment, labelId, 
 										labelId={labelId}
 										readOnly={readOnly}
 										actions={actions}
+										compact={compact}
 										onOpenDraft={!readOnly && isDraftOnly(thread) ? () => void openDraft(thread) : undefined}
 									/>
 								</div>
@@ -346,6 +366,8 @@ interface RowProps {
 	labelId: string;
 	readOnly: boolean;
 	actions: MailActions;
+	/** The list is a narrow side pane. */
+	compact: boolean;
 	/** Set for draft-only conversations: clicking opens the composer instead of the thread. */
 	onOpenDraft?: () => void;
 	/** The keyboard cursor is on this row. */
@@ -377,7 +399,7 @@ function RowIconButton({ label, onClick, children }: { label: string; onClick: (
 	);
 }
 
-function ThreadRow({ thread, href, me, chips, selected, onSelect, labelId, readOnly, actions, onOpenDraft, cursor, snoozeOpen, onSnoozeOpenChange, onOpen }: RowProps) {
+function ThreadRow({ thread, href, me, chips, selected, onSelect, labelId, readOnly, actions, compact, onOpenDraft, cursor, snoozeOpen, onSnoozeOpenChange, onOpen }: RowProps) {
 	const starred = thread.labelIds.includes("STARRED");
 	const hasDraft = thread.labelIds.includes("DRAFT");
 	const sending = thread.labelIds.includes("OUTBOX");
@@ -481,27 +503,29 @@ function ThreadRow({ thread, href, me, chips, selected, onSelect, labelId, readO
 					aria-label={`${thread.unread ? "Unread, " : ""}${draftOnly ? (scheduled !== null ? "Scheduled" : "Draft") : sender}${hasDraft && !draftOnly ? ", Draft" : ""}, ${subject}, ${date}`}
 				>
 					{/* Desktop: one line, Gmail style. */}
-					<span className="hidden w-[180px] shrink-0 truncate md:block">{senderCell}</span>
+					<span className={cn("hidden shrink-0 truncate md:block", compact ? "w-[104px]" : "w-[180px]")}>{senderCell}</span>
 					<span className="hidden min-w-0 flex-1 items-center gap-1.5 md:flex">
-						{chips.map((c) => (
-							<Badge
-								key={c.id}
-								variant="secondary"
-								className="h-5 shrink-0 rounded px-1.5 text-[11px] font-normal"
-								style={c.color ? { backgroundColor: c.color, color: "#fff" } : undefined}
-							>
-								{c.name}
-							</Badge>
-						))}
+						{!compact &&
+							chips.map((c) => (
+								<Badge
+									key={c.id}
+									variant="secondary"
+									className="h-5 shrink-0 rounded px-1.5 text-[11px] font-normal"
+									style={c.color ? { backgroundColor: c.color, color: "#fff" } : undefined}
+								>
+									{c.name}
+								</Badge>
+							))}
 						<span className="truncate">
 							{subject}
 							<span className="font-normal text-muted-foreground"> - {thread.snippet}</span>
 						</span>
 					</span>
-					{thread.hasAttachments && <Paperclip className="hidden size-4 shrink-0 text-muted-foreground md:block" aria-label="Has attachments" />}
+					{thread.hasAttachments && !compact && <Paperclip className="hidden size-4 shrink-0 text-muted-foreground md:block" aria-label="Has attachments" />}
 					<span
 						className={cn(
-							"hidden min-w-16 shrink-0 text-right text-xs whitespace-nowrap tabular-nums md:block md:group-hover:invisible",
+							"hidden shrink-0 text-right text-xs whitespace-nowrap tabular-nums md:block md:group-hover:invisible",
+							compact ? "min-w-14" : "min-w-16",
 							!thread.unread && "font-normal",
 							snoozed && "text-amber-700 dark:text-amber-400",
 							snoozeOpen && "invisible",
@@ -510,7 +534,7 @@ function ThreadRow({ thread, href, me, chips, selected, onSelect, labelId, readO
 					>
 						{date}
 					</span>
-					{labelId === "SENT" && (
+					{labelId === "SENT" && !compact && (
 						<DeliveryChip
 							status={thread.deliveryStatus}
 							opened={thread.opened}

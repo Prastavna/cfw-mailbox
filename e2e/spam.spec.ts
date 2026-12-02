@@ -1,4 +1,4 @@
-import { deliver, expect, openMailbox, row, sidebar, test, toast } from "./fixtures";
+import { deliver, expect, openMailbox, openMoreFolders, row, sidebar, test, toast } from "./fixtures";
 
 const FAILED = ["Authentication-Results: mx.test; spf=fail; dkim=none; dmarc=fail"];
 const PASSED = ["Authentication-Results: mx.test; spf=pass; dkim=pass; dmarc=pass"];
@@ -11,6 +11,7 @@ test("unverified mail goes to Spam with a warning, and the sender can be blocked
 	await expect(row(page, "Genuine")).toBeVisible();
 	await expect(row(page, "Phish")).toBeHidden();
 
+	await openMoreFolders(page);
 	await sidebar(page).getByRole("link", { name: /^Spam/ }).click();
 	await row(page, "Phish").getByRole("link").click();
 	await expect(page.getByText("This message looks suspicious")).toBeVisible();
@@ -30,6 +31,7 @@ test("unverified mail goes to Spam with a warning, and the sender can be blocked
 	await settings.getByRole("button", { name: "Close" }).click();
 
 	await deliver(request, mailbox, { from: "Promo <promo@bulk.test>", subject: "Bulk offer", messageId: "spam-3@sender.test" });
+	await openMoreFolders(page);
 	await sidebar(page).getByRole("link", { name: /^Spam/ }).click();
 	await expect(row(page, "Bulk offer")).toBeVisible();
 

@@ -56,6 +56,8 @@ import { ActionBar } from "./ActionBar";
 import { AttachmentList } from "./AttachmentList";
 import { DeliveryPanel } from "./DeliveryPanel";
 import { EmailBody } from "./EmailBody";
+import { SplitViewMenu } from "./SplitViewMenu";
+import { useSplitView } from "~/lib/split-view";
 import { threadActions } from "~/components/extensions/registry";
 import { useReadyExtensions } from "~/lib/extensions";
 import { ContactDialog } from "~/components/contacts/ContactDialog";
@@ -96,6 +98,7 @@ export function ThreadView({ mailboxId, mailboxAddress, threadId, backHref, curr
 	const initialised = useRef<string | null>(null);
 	const queryClient = useQueryClient();
 	const [snoozeOpen, setSnoozeOpen] = useState(false);
+	const split = useSplitView();
 	const ready = useReadyExtensions();
 	const extensionActions = threadActions(ready);
 	const [openAction, setOpenAction] = useState<string | null>(null);
@@ -213,6 +216,12 @@ export function ThreadView({ mailboxId, mailboxAddress, threadId, backHref, curr
 						onSnoozeOpenChange={setSnoozeOpen}
 					/>
 				)}
+				{/* In split view the list's toolbar carries this control. */}
+				{split === "none" && (
+					<div className="ml-auto">
+						<SplitViewMenu />
+					</div>
+				)}
 			</div>
 
 			<div className="min-h-0 flex-1 overflow-y-auto">
@@ -280,6 +289,7 @@ export function ThreadView({ mailboxId, mailboxAddress, threadId, backHref, curr
 									message={m}
 									readOnly={readOnly}
 									expanded={expanded.has(m.id)}
+									narrow={split === "vertical"}
 									onToggle={() => toggle(m.id)}
 									onToggleStar={() =>
 										actions.modifyMessage(m.id, m.labelIds.includes("STARRED") ? Actions.unstar : Actions.star)
@@ -330,6 +340,8 @@ interface MessageCardProps {
 	readOnly: boolean;
 	expanded: boolean;
 	isLast: boolean;
+	/** A side-by-side pane: the full date does not fit beside the sender. */
+	narrow: boolean;
 	onToggle: () => void;
 	onToggleStar: () => void;
 	onReply: (all: boolean) => void;
@@ -337,7 +349,7 @@ interface MessageCardProps {
 	onBlockSender: (address: string) => void;
 }
 
-function MessageCard({ mailboxId, me, message, readOnly, expanded, isLast, onToggle, onToggleStar, onReply, onForward, onBlockSender }: MessageCardProps) {
+function MessageCard({ mailboxId, me, message, readOnly, expanded, isLast, narrow, onToggle, onToggleStar, onReply, onForward, onBlockSender }: MessageCardProps) {
 	const [showDetails, setShowDetails] = useState(false);
 	const [contactOpen, setContactOpen] = useState(false);
 	const contact = useContactFor(mailboxId, message.from.address);
@@ -378,11 +390,11 @@ function MessageCard({ mailboxId, me, message, readOnly, expanded, isLast, onTog
 				{avatar}
 				<div className="min-w-0 flex-1">
 					<div className="flex items-start gap-2">
-						<button type="button" onClick={onToggle} className="min-w-0 flex-1 text-left" aria-expanded>
+						<button type="button" onClick={onToggle} className="min-w-0 flex-1 truncate text-left" aria-expanded>
 							<span className="font-semibold">{fullName(message.from)}</span>
 							{message.from.name && <span className="text-muted-foreground ml-1 text-xs">&lt;{message.from.address}&gt;</span>}
 						</button>
-						<span className="text-muted-foreground hidden shrink-0 text-xs sm:inline" title={formatFullDate(message.sentAt)}>
+						<span className={cn("text-muted-foreground hidden shrink-0 text-xs", !narrow && "sm:inline")} title={formatFullDate(message.sentAt)}>
 							{formatMessageDate(message.sentAt)}
 						</span>
 						{readOnly ? (

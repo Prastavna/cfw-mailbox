@@ -1,4 +1,4 @@
-import { expect, openMailbox, row, sidebar, test, toast } from "./fixtures";
+import { expect, openMailbox, openMoreFolders, row, sidebar, test, toast } from "./fixtures";
 
 const pad = (n: number) => String(n).padStart(2, "0");
 const dateIn = (days: number) => {
@@ -31,6 +31,7 @@ test("schedule a message, find it in Scheduled, and edit it back into a draft", 
 	await expect(page.getByRole("dialog", { name: "Later please" })).toBeHidden();
 
 	// It waits in Scheduled, marked as such.
+	await openMoreFolders(page);
 	await sidebar(page).getByRole("link", { name: "Scheduled" }).click();
 	await expect(row(page, "Later please")).toBeVisible();
 	await expect(row(page, "Later please")).toContainText("Scheduled");

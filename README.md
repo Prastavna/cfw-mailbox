@@ -18,6 +18,7 @@ Self-hosted, Gmail-style webmail that runs entirely on your own Cloudflare accou
 ## Features
 
 - Threaded mail with archive, delete, spam, read/unread, stars and labels, all undoable
+- Read with the conversation list beside or below the open conversation (vertical or horizontal split view, with a draggable divider), and keep the sidebar short with secondary folders under **More**
 - Gmail-style compose: rich text, attachments, auto-saved drafts, signature, undo send and schedule send
 - Search with Gmail's operators, snooze, filters, vacation responder, keyboard shortcuts
 - Spam handling that works on its own: mail that fails authentication (and mail from senders you block) goes to Spam, with a warning banner; no blacklists or body scanning needed
