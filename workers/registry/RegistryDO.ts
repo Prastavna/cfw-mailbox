@@ -28,6 +28,7 @@ import { webhookTransport } from "../webhooks/transport";
 import {
 	aliases,
 	apiTokens,
+	deletedMailboxes,
 	domains,
 	mailboxes,
 	mailboxMembers,
@@ -184,13 +185,54 @@ export class RegistryDO extends DurableObject<Env> {
 	}
 
 	async deleteMailbox(id: string): Promise<Result<null>> {
+		const now = Date.now();
 		const deleted = this.ctx.storage.transactionSync(() => {
 			// Foreign keys may not be enforced, so the dependants go explicitly.
 			this.db.delete(aliases).where(eq(aliases.mailboxId, id)).run();
 			this.db.update(domains).set({ catchAllMailboxId: null }).where(eq(domains.catchAllMailboxId, id)).run();
-			return this.db.delete(mailboxes).where(eq(mailboxes.id, id)).returning().get();
+			const row = this.db.delete(mailboxes).where(eq(mailboxes.id, id)).returning().get();
+			// The mail and its R2 objects are erased by the alarm. The tombstone
+			// survives a failed attempt so a transient error doesn't strand data.
+			if (row) {
+				this.db
+					.insert(deletedMailboxes)
+					.values({ id, deletedAt: now, attempts: 0, nextAttemptAt: now })
+					.onConflictDoUpdate({ target: deletedMailboxes.id, set: { deletedAt: now, nextAttemptAt: now } })
+					.run();
+			}
+			return row;
 		});
-		return deleted ? ok(null) : { ok: false, code: "not_found", message: "Mailbox not found" };
+		if (!deleted) return { ok: false, code: "not_found", message: "Mailbox not found" };
+		await this.scheduleAlarm();
+		return ok(null);
+	}
+
+	/** Purges due tombstones; a failed run is retried with a capped backoff. */
+	async purgeDeletedMailboxes(): Promise<void> {
+		const now = Date.now();
+		const due = this.db
+			.select({ id: deletedMailboxes.id, attempts: deletedMailboxes.attempts })
+			.from(deletedMailboxes)
+			.where(lte(deletedMailboxes.nextAttemptAt, now))
+			.orderBy(asc(deletedMailboxes.nextAttemptAt))
+			.limit(5)
+			.all();
+		if (!due.length) return;
+		for (const { id, attempts } of due) {
+			try {
+				await this.env.MAILBOX.get(this.env.MAILBOX.idFromName(id)).purgeAll();
+				this.db.delete(deletedMailboxes).where(eq(deletedMailboxes.id, id)).run();
+			} catch (err) {
+				const message = String(err);
+				console.warn("Mailbox purge failed", id, message);
+				const delay = Math.min(60 * 60_000, 60_000 * 2 ** Math.min(attempts, 6));
+				this.db
+					.update(deletedMailboxes)
+					.set({ attempts: attempts + 1, lastError: message.slice(0, 500), nextAttemptAt: Date.now() + delay })
+					.where(eq(deletedMailboxes.id, id))
+					.run();
+			}
+		}
 	}
 
 	// ---- Aliases and catch-all ---------------------------------------------
@@ -605,7 +647,7 @@ export class RegistryDO extends DurableObject<Env> {
 				.set({ status: "failed", nextAttemptAt: null, error: "The endpoint is disabled", updatedAt: Date.now() })
 				.where(and(eq(webhookDeliveries.endpointId, id), eq(webhookDeliveries.status, "pending")))
 				.run();
-			await this.scheduleWebhookAlarm();
+			await this.scheduleAlarm();
 		}
 		return toWebhookEndpoint(row, this.lastDelivery(id));
 	}
@@ -616,7 +658,7 @@ export class RegistryDO extends DurableObject<Env> {
 			const row = this.db.delete(webhookEndpoints).where(eq(webhookEndpoints.id, id)).returning().get();
 			return !!row;
 		});
-		if (deleted) await this.scheduleWebhookAlarm();
+		if (deleted) await this.scheduleAlarm();
 		return deleted;
 	}
 
@@ -680,7 +722,7 @@ export class RegistryDO extends DurableObject<Env> {
 				);
 			}
 		});
-		if (created) await this.scheduleWebhookAlarm();
+		if (created) await this.scheduleAlarm();
 		return created;
 	}
 
@@ -898,7 +940,7 @@ export class RegistryDO extends DurableObject<Env> {
 				.run();
 			this.db.update(webhookEndpoints).set(resetFailureState()).where(eq(webhookEndpoints.id, endpointId)).run();
 		});
-		void this.scheduleWebhookAlarm();
+		void this.scheduleAlarm();
 		return {
 			deliveryId,
 			ok: true,
@@ -965,7 +1007,7 @@ export class RegistryDO extends DurableObject<Env> {
 					.run();
 			}
 		});
-		void this.scheduleWebhookAlarm();
+		void this.scheduleAlarm();
 		return {
 			deliveryId,
 			ok: false,
@@ -1002,30 +1044,32 @@ export class RegistryDO extends DurableObject<Env> {
 		};
 	}
 
-	/** Runs due deliveries. The alarm stays armed for the next one. */
+	/** Runs due purges and deliveries. The alarm stays armed for the next one. */
 	async alarm(): Promise<void> {
-		if (await this.webhookDeliveryPaused()) return;
-		const now = Date.now();
-		const due = this.db
-			.select({ id: webhookDeliveries.id })
-			.from(webhookDeliveries)
-			.where(
-				and(
-					eq(webhookDeliveries.status, "pending"),
-					or(isNull(webhookDeliveries.nextAttemptAt), lte(webhookDeliveries.nextAttemptAt, now)),
-				),
-			)
-			.orderBy(asc(webhookDeliveries.nextAttemptAt))
-			.limit(20)
-			.all();
-		for (const { id } of due) {
-			try {
-				await this.attemptDelivery(id, Date.now());
-			} catch (err) {
-				console.warn("Webhook delivery failed", String(err));
+		await this.purgeDeletedMailboxes();
+		if (!(await this.webhookDeliveryPaused())) {
+			const now = Date.now();
+			const due = this.db
+				.select({ id: webhookDeliveries.id })
+				.from(webhookDeliveries)
+				.where(
+					and(
+						eq(webhookDeliveries.status, "pending"),
+						or(isNull(webhookDeliveries.nextAttemptAt), lte(webhookDeliveries.nextAttemptAt, now)),
+					),
+				)
+				.orderBy(asc(webhookDeliveries.nextAttemptAt))
+				.limit(20)
+				.all();
+			for (const { id } of due) {
+				try {
+					await this.attemptDelivery(id, Date.now());
+				} catch (err) {
+					console.warn("Webhook delivery failed", String(err));
+				}
 			}
 		}
-		await this.scheduleWebhookAlarm();
+		await this.scheduleAlarm();
 	}
 
 	private async webhookDeliveryPaused(): Promise<boolean> {
@@ -1038,22 +1082,28 @@ export class RegistryDO extends DurableObject<Env> {
 	 */
 	async pauseWebhookDeliveries(paused: boolean): Promise<void> {
 		await this.ctx.storage.put("webhook:paused", paused);
-		if (paused) await this.ctx.storage.deleteAlarm();
-		else await this.scheduleWebhookAlarm();
+		await this.scheduleAlarm();
 	}
 
-	private async scheduleWebhookAlarm(): Promise<void> {
-		if (await this.webhookDeliveryPaused()) return;
-		const next = this.db
-			.select({ at: sql<number | null>`MIN(${webhookDeliveries.nextAttemptAt})` })
-			.from(webhookDeliveries)
-			.where(eq(webhookDeliveries.status, "pending"))
-			.get()?.at;
-		if (next === null || next === undefined) {
+	private async scheduleAlarm(): Promise<void> {
+		const nextWebhook = (await this.webhookDeliveryPaused())
+			? null
+			: (this.db
+					.select({ at: sql<number | null>`MIN(${webhookDeliveries.nextAttemptAt})` })
+					.from(webhookDeliveries)
+					.where(eq(webhookDeliveries.status, "pending"))
+					.get()?.at ?? null);
+		const nextPurge =
+			this.db
+				.select({ at: sql<number | null>`MIN(${deletedMailboxes.nextAttemptAt})` })
+				.from(deletedMailboxes)
+				.get()?.at ?? null;
+		const next = [nextWebhook, nextPurge].filter((t): t is number => t !== null && t !== undefined);
+		if (!next.length) {
 			await this.ctx.storage.deleteAlarm();
 			return;
 		}
-		const at = Math.max(next, Date.now());
+		const at = Math.max(Math.min(...next), Date.now());
 		if ((await this.ctx.storage.getAlarm()) !== at) await this.ctx.storage.setAlarm(at);
 	}
 }

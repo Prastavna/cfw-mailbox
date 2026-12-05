@@ -499,11 +499,11 @@ admin.post("/mailboxes", async (c) => {
 });
 admin.delete("/mailboxes/:id", async (c) => {
 	const id = c.req.param("id");
-	// Stop time-based work before the directory row disappears: a deleted mailbox must not send.
+	// Stop time-based work and disconnect readers before the directory row disappears.
 	await getMailbox(c.env, id).cancelQueuedSends();
-	// Removes the mailbox from the directory. Stored mail is purged by a later cleanup job.
-	unwrap(await getRegistry(c.env).deleteMailbox(id));
 	await getMailbox(c.env, id).revokeSockets();
+	// Removing the row leaves a tombstone; the registry alarm then erases the mail.
+	unwrap(await getRegistry(c.env).deleteMailbox(id));
 	return c.body(null, 204);
 });
 

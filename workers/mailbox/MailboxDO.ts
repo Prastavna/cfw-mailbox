@@ -558,6 +558,8 @@ function cleanSubject(subject: string): string {
  */
 export class MailboxDO extends DurableObject<Env> {
 	private sql: SqlStorage;
+	/** A purge already in progress, shared by the alarm and a manual call. */
+	private purgeRun: Promise<void> | null = null;
 
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
@@ -3917,6 +3919,56 @@ export class MailboxDO extends DurableObject<Env> {
 				// Already closed.
 			}
 		}
+	}
+
+	/**
+	 * Erases everything a deleted mailbox owns: open sockets, R2 objects (raw
+	 * messages, large bodies, attachments and import files) and this Durable
+	 * Object's storage. Idempotent, so the registry alarm can retry after a
+	 * failure without losing track of what is left.
+	 */
+	async purgeAll(): Promise<void> {
+		// The registry alarm and a manual call can overlap; one purge is enough.
+		this.purgeRun ??= this.purgeOnce().finally(() => {
+			this.purgeRun = null;
+		});
+		return this.purgeRun;
+	}
+
+	private async purgeOnce(): Promise<void> {
+		await this.revokeSockets();
+		const mailboxId = this.ctx.id.name;
+		if (!mailboxId) throw new Error("This mailbox has no ID");
+
+		// Abort uploads still in flight so R2 doesn't keep their parts around. The
+		// table is gone once a previous run reached deleteAll, which is safe here.
+		const hasImports = this.sql
+			.exec<{ n: number }>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'imports'")
+			.one().n;
+		if (hasImports) {
+			const uploading = this.sql
+				.exec<{ id: string; r2_key: string }>("SELECT id, r2_key FROM imports WHERE status = 'uploading'")
+				.toArray();
+			for (const row of uploading) {
+				const uploadId = await this.ctx.storage.get<string>(IMPORT_UPLOAD_KEY + row.id);
+				if (!uploadId) continue;
+				await this.env.BUCKET.resumeMultipartUpload(row.r2_key, uploadId)
+					.abort()
+					.catch(() => {});
+			}
+		}
+
+		for (const prefix of [`mailboxes/${mailboxId}/`, `imports/${mailboxId}/`]) {
+			let cursor: string | undefined;
+			do {
+				const page = await this.env.BUCKET.list({ prefix, cursor, limit: 1000 });
+				if (page.objects.length) await this.env.BUCKET.delete(page.objects.map((object) => object.key));
+				cursor = page.truncated ? page.cursor : undefined;
+			} while (cursor);
+		}
+
+		// Last, so a failed R2 delete leaves the keys findable on the next attempt.
+		await this.ctx.storage.deleteAll();
 	}
 
 	async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {

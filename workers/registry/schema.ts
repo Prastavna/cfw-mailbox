@@ -185,6 +185,24 @@ export const updateCache = sqliteTable("update_cache", {
 	checkedAt: integer("checked_at").notNull(),
 });
 
+/**
+ * A mailbox that has left the directory but still has mail to erase. The
+ * registry alarm calls the mailbox's `purgeAll` until it succeeds, then drops
+ * the row. Keeping the tombstone means a failed purge is retried rather than
+ * silently leaving a deleted mailbox's mail and R2 objects behind.
+ */
+export const deletedMailboxes = sqliteTable(
+	"deleted_mailboxes",
+	{
+		id: text("id").primaryKey(),
+		deletedAt: integer("deleted_at").notNull(),
+		attempts: integer("attempts").notNull().default(0),
+		lastError: text("last_error"),
+		nextAttemptAt: integer("next_attempt_at").notNull(),
+	},
+	(t) => [index("idx_deleted_mailboxes_due").on(t.nextAttemptAt)],
+);
+
 export const REGISTRY_MIGRATIONS: readonly Migration[] = [
 	{
 		version: 1,
@@ -365,6 +383,22 @@ export const REGISTRY_MIGRATIONS: readonly Migration[] = [
 				payload TEXT NOT NULL,
 				checked_at INTEGER NOT NULL
 			);
+		`,
+	},
+	{
+		version: 9,
+		name: "deleted mailboxes",
+		sql: `
+			-- A mailbox removed from the directory whose mail is still being erased.
+			-- The registry alarm retries until the mailbox Durable Object is empty.
+			CREATE TABLE deleted_mailboxes (
+				id TEXT PRIMARY KEY,
+				deleted_at INTEGER NOT NULL,
+				attempts INTEGER NOT NULL DEFAULT 0,
+				last_error TEXT,
+				next_attempt_at INTEGER NOT NULL
+			);
+			CREATE INDEX idx_deleted_mailboxes_due ON deleted_mailboxes(next_attempt_at);
 		`,
 	},
 ];

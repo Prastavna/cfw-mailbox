@@ -326,10 +326,11 @@ describe("revoking access", () => {
 		expect((await call(`/api/admin/mailboxes/${mb.id}`, { method: "DELETE" })).status).toBe(204);
 		expect(await getRegistry(env).getMailbox(mb.id)).toBeNull();
 
-		const stub = getMailbox(env, mb.id);
-		await queueAgain(stub, draft.id);
-		expect(await runDurableObjectAlarm(stub)).toBe(true);
+		// Deletion cancels queued sends first, then the registry alarm erases the
+		// mailbox. Nothing may reach Email Service either way.
+		await getRegistry(env).purgeDeletedMailboxes();
 		expect(outbox).toHaveLength(0);
+		expect((await env.BUCKET.list({ prefix: `mailboxes/${mb.id}/` })).objects).toEqual([]);
 	});
 });
 
