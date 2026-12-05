@@ -415,6 +415,23 @@ const LATEST_MESSAGE_ONLY = new Set<string>([SystemLabel.STARRED, SystemLabel.UN
 
 /** Names user labels can't take, so they don't look like system folders. */
 const RESERVED_LABEL_NAMES = new Set(["inbox", "sent", "draft", "drafts", "spam", "trash", "starred", "important", "unread", "all mail", "all", "muted", "screener"]);
+/** Gmail-style nesting: Work/Clients/Acme. */
+const MAX_LABEL_DEPTH = 3;
+
+/** Trims the name and the slashes around each segment; rejects empty, reserved or very deep paths. */
+function normalizeLabelName(raw: string): Result<string> {
+	const segments = raw
+		.split("/")
+		.map((segment) => segment.trim())
+		.filter(Boolean);
+	if (!segments.length) return fail("invalid", "Label name is required");
+	if (segments.length > MAX_LABEL_DEPTH) return fail("invalid", `A label can be at most ${MAX_LABEL_DEPTH} levels deep`);
+	const reserved = segments.find((segment) => RESERVED_LABEL_NAMES.has(segment.toLowerCase()));
+	if (reserved) return fail("invalid", `"${reserved}" is reserved`);
+	const name = segments.join("/");
+	if (name.length > 100) return fail("invalid", "Label names can be at most 100 characters");
+	return ok(name);
+}
 
 const MAX_BATCH = 500;
 
@@ -1167,13 +1184,32 @@ export class MailboxDO extends DurableObject<Env> {
 
 	/** A user label by name, created on first use; reserved names are ignored. */
 	private ensureImportLabel(rawName: string): string | null {
-		const name = rawName.trim().slice(0, 100);
-		if (!name || RESERVED_LABEL_NAMES.has(name.toLowerCase())) return null;
+		const normalized = normalizeLabelName(rawName.slice(0, 100));
+		if (!normalized.ok) return null;
+		const name = normalized.value;
+		this.ensureLabelAncestors(name);
 		const existing = this.sql.exec<{ id: string }>("SELECT id FROM labels WHERE name = ? COLLATE NOCASE", name).toArray()[0];
 		if (existing) return existing.id;
 		const id = crypto.randomUUID();
 		this.sql.exec("INSERT INTO labels (id, name, type, color, created_at) VALUES (?, ?, 'user', NULL, ?)", id, name, Date.now());
 		return id;
+	}
+
+	/** Creates any missing parents of a nested label (Work for Work/Clients). Call inside a transaction. */
+	private ensureLabelAncestors(name: string): void {
+		const segments = name.split("/");
+		for (let depth = 1; depth < segments.length; depth++) {
+			const parent = segments.slice(0, depth).join("/");
+			const exists = this.sql.exec("SELECT 1 FROM labels WHERE name = ? COLLATE NOCASE", parent).toArray().length > 0;
+			if (!exists) {
+				this.sql.exec(
+					"INSERT INTO labels (id, name, type, color, created_at) VALUES (?, ?, 'user', NULL, ?)",
+					crypto.randomUUID(),
+					parent,
+					Date.now(),
+				);
+			}
+		}
 	}
 
 	private writeImportProgress(
@@ -1608,17 +1644,48 @@ export class MailboxDO extends DurableObject<Env> {
 				(l.id = 'SCREENER' AND x.label_id IN ('TRASH', 'SPAM'))
 				OR (l.id = 'SPAM' AND x.label_id IN ('TRASH', 'SCREENER'))
 				OR (l.id NOT IN ('TRASH', 'SPAM', 'SCREENER') AND x.label_id IN ('TRASH', 'SPAM', 'SCREENER'))))`;
+		// A parent also counts conversations on its nested labels; distinct, so a thread
+		// carrying both Work and Work/Clients is counted once.
+		const nested = `(c.id = l.id OR (c.type = 'user' AND substr(lower(c.name), 1, length(lower(l.name)) + 1) = lower(l.name) || '/'))`;
 		return this.sql
-			.exec<{ id: string; name: string; type: "system" | "user"; color: string | null; total: number; unread: number }>(
+			.exec<{
+				id: string;
+				name: string;
+				type: "system" | "user";
+				color: string | null;
+				total: number;
+				unread: number;
+				rollup_total: number;
+				rollup_unread: number;
+			}>(
 				`SELECT l.id, l.name, l.type, l.color,
 					(SELECT COUNT(*) FROM thread_labels tl WHERE tl.label_id = l.id AND ${visible}) AS total,
 					(SELECT COUNT(*) FROM thread_labels tl
 					 JOIN thread_labels u ON u.thread_id = tl.thread_id AND u.label_id = 'UNREAD'
-					 WHERE tl.label_id = l.id AND ${visible}) AS unread
+					 WHERE tl.label_id = l.id AND ${visible}) AS unread,
+					(SELECT COUNT(*) FROM (
+						SELECT DISTINCT tl.thread_id FROM thread_labels tl JOIN labels c ON c.id = tl.label_id
+						WHERE ${nested} AND ${visible}
+					)) AS rollup_total,
+					(SELECT COUNT(*) FROM (
+						SELECT DISTINCT tl.thread_id FROM thread_labels tl JOIN labels c ON c.id = tl.label_id
+						JOIN thread_labels u ON u.thread_id = tl.thread_id AND u.label_id = 'UNREAD'
+						WHERE ${nested} AND ${visible}
+					)) AS rollup_unread
 				 FROM labels l
 				 ORDER BY l.type, l.name COLLATE NOCASE`,
 			)
-			.toArray();
+			.toArray()
+			.map((row) => ({
+				id: row.id,
+				name: row.name,
+				type: row.type,
+				color: row.color,
+				total: row.total,
+				unread: row.unread,
+				rollupTotal: row.type === "user" ? row.rollup_total : row.total,
+				rollupUnread: row.type === "user" ? row.rollup_unread : row.unread,
+			}));
 	}
 
 	async listThreads(opts: { labelId: string; cursor?: string; limit: number; viewer?: string }): Promise<ThreadPage> {
@@ -2387,7 +2454,6 @@ export class MailboxDO extends DurableObject<Env> {
 	// ---- Labels --------------------------------------------------------------
 
 	private labelNameProblem(name: string, exceptId?: string): Result<never> | null {
-		if (RESERVED_LABEL_NAMES.has(name.toLowerCase())) return fail("invalid", `"${name}" is reserved`);
 		const clash = this.sql
 			.exec<{ id: string }>("SELECT id FROM labels WHERE name = ? COLLATE NOCASE", name)
 			.toArray()
@@ -2396,41 +2462,74 @@ export class MailboxDO extends DurableObject<Env> {
 	}
 
 	async createLabel(name: string, color: string | null): Promise<Result<Label>> {
-		const problem = this.labelNameProblem(name);
+		const normalized = normalizeLabelName(name);
+		if (!normalized.ok) return normalized;
+		const clean = normalized.value;
+		const problem = this.labelNameProblem(clean);
 		if (problem) return problem;
 		const id = crypto.randomUUID();
-		this.sql.exec(
-			"INSERT INTO labels (id, name, type, color, created_at) VALUES (?, ?, 'user', ?, ?)",
-			id,
-			name,
-			color,
-			Date.now(),
-		);
+		this.ctx.storage.transactionSync(() => {
+			this.ensureLabelAncestors(clean);
+			this.sql.exec(
+				"INSERT INTO labels (id, name, type, color, created_at) VALUES (?, ?, 'user', ?, ?)",
+				id,
+				clean,
+				color,
+				Date.now(),
+			);
+		});
 		this.broadcast({ type: "threads.changed", threadIds: [] });
-		return ok({ id, name, type: "user", color, total: 0, unread: 0 });
+		return ok({ id, name: clean, type: "user", color, total: 0, unread: 0, rollupTotal: 0, rollupUnread: 0 });
 	}
 
 	async updateLabel(id: string, patch: { name?: string; color?: string | null }): Promise<Result<null>> {
-		const label = this.sql.exec<{ type: string }>("SELECT type FROM labels WHERE id = ?", id).toArray()[0];
-		if (!label || label.type !== "user") return fail("not_found", "Label not found");
+		const current = this.sql.exec<{ name: string; type: string }>("SELECT name, type FROM labels WHERE id = ?", id).toArray()[0];
+		if (!current || current.type !== "user") return fail("not_found", "Label not found");
 		if (patch.name !== undefined) {
-			const problem = this.labelNameProblem(patch.name, id);
-			if (problem) return problem;
-			this.sql.exec("UPDATE labels SET name = ? WHERE id = ?", patch.name, id);
+			const normalized = normalizeLabelName(patch.name);
+			if (!normalized.ok) return normalized;
+			const renamed = normalized.value;
+			const labels = this.sql.exec<{ id: string; name: string; type: string }>("SELECT id, name, type FROM labels").toArray();
+			const prefix = `${current.name.toLowerCase()}/`;
+			const subtree = labels.filter((l) => l.type === "user" && (l.id === id || l.name.toLowerCase().startsWith(prefix)));
+			const subtreeIds = new Set(subtree.map((l) => l.id));
+			const next = subtree.map((l) => ({
+				id: l.id,
+				// Children keep the tail after the old parent's name ("/Clients/…").
+				name: l.id === id ? renamed : renamed + l.name.slice(current.name.length),
+			}));
+			for (const row of next) {
+				const normalizedChild = normalizeLabelName(row.name);
+				if (!normalizedChild.ok) return fail("invalid", normalizedChild.message);
+				row.name = normalizedChild.value;
+				const clash = labels.find((l) => !subtreeIds.has(l.id) && l.name.toLowerCase() === row.name.toLowerCase());
+				if (clash) return fail("conflict", `A label named "${clash.name}" already exists`);
+			}
+			this.ctx.storage.transactionSync(() => {
+				this.ensureLabelAncestors(renamed);
+				for (const row of next) this.sql.exec("UPDATE labels SET name = ? WHERE id = ?", row.name, row.id);
+			});
 		}
 		if (patch.color !== undefined) this.sql.exec("UPDATE labels SET color = ? WHERE id = ?", patch.color, id);
 		this.broadcast({ type: "threads.changed", threadIds: [] });
 		return ok(null);
 	}
 
-	/** Removes a user label from every message, then deletes it. Mail itself is untouched. */
+	/** Removes a user label (and any labels nested under it) from every message, then deletes them. */
 	async deleteLabel(id: string): Promise<Result<null>> {
-		const label = this.sql.exec<{ type: string }>("SELECT type FROM labels WHERE id = ?", id).toArray()[0];
+		const label = this.sql.exec<{ name: string; type: string }>("SELECT name, type FROM labels WHERE id = ?", id).toArray()[0];
 		if (!label || label.type !== "user") return fail("not_found", "Label not found");
+		const prefix = `${label.name.toLowerCase()}/`;
+		const ids = this.sql
+			.exec<{ id: string; name: string; type: string }>("SELECT id, name, type FROM labels")
+			.toArray()
+			.filter((row) => row.type === "user" && (row.id === id || row.name.toLowerCase().startsWith(prefix)))
+			.map((row) => row.id);
 		this.ctx.storage.transactionSync(() => {
-			this.sql.exec("DELETE FROM message_labels WHERE label_id = ?", id);
-			this.sql.exec("DELETE FROM thread_labels WHERE label_id = ?", id);
-			this.sql.exec("DELETE FROM labels WHERE id = ?", id);
+			const json = JSON.stringify(ids);
+			this.sql.exec("DELETE FROM message_labels WHERE label_id IN (SELECT value FROM json_each(?))", json);
+			this.sql.exec("DELETE FROM thread_labels WHERE label_id IN (SELECT value FROM json_each(?))", json);
+			this.sql.exec("DELETE FROM labels WHERE id IN (SELECT value FROM json_each(?))", json);
 		});
 		this.broadcast({ type: "threads.changed", threadIds: [] });
 		return ok(null);

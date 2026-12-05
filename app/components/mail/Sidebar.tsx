@@ -118,11 +118,13 @@ export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onC
 		});
 	};
 
-	const item = (to: string, name: string, Icon: typeof UserLabelIcon, count: number, opts: { color?: string | null; menu?: React.ReactNode; dot?: "info" | "advisory" } = {}) => {
+	const item = (to: string, name: string, Icon: typeof UserLabelIcon, count: number, opts: { color?: string | null; menu?: React.ReactNode; dot?: "info" | "advisory"; indent?: number; ariaLabel?: string } = {}) => {
 		const link = (
 			<NavLink
 				to={to}
 				onClick={onNavigate}
+				aria-label={opts.ariaLabel}
+				style={!collapsed && opts.indent ? { paddingLeft: `${1.5 + opts.indent}rem` } : undefined}
 				className={({ isActive }) =>
 					cn(
 						"relative flex h-8 items-center gap-4 rounded-r-full pr-3 text-sm text-foreground/90 transition-colors",
@@ -166,6 +168,8 @@ export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onC
 			</Tooltip>
 		);
 	};
+
+	const sublabels = removing ? userLabels.filter((l) => l.name.toLowerCase().startsWith(`${removing.name.toLowerCase()}/`)).length : 0;
 
 	const labelMenu = (label: Label) => (
 		<DropdownMenu>
@@ -267,9 +271,16 @@ export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onC
 				</div>
 			)}
 			{labelsOpen &&
-				userLabels.map((l) =>
-					item(`/mail/${mailboxId}/${l.id}`, l.name, UserLabelIcon, l.unread, { color: l.color, menu: readOnly ? undefined : labelMenu(l) }),
-				)}
+				userLabels.map((l) => {
+					const segments = l.name.split("/");
+					const depth = segments.length - 1;
+					return item(`/mail/${mailboxId}/${l.id}`, segments.at(-1) ?? l.name, UserLabelIcon, l.rollupUnread ?? l.unread, {
+						color: l.color,
+						menu: readOnly ? undefined : labelMenu(l),
+						indent: depth,
+						ariaLabel: l.name,
+					});
+				})}
 
 			<div className={cn("mt-4 border-t pt-3", collapsed && "w-12")}>
 				{item(`/mail/${mailboxId}/analytics`, "Analytics", BarChart3, 0)}
@@ -301,7 +312,11 @@ export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onC
 				open={removing !== null}
 				onOpenChange={(open) => !open && setRemoving(null)}
 				title={`Remove "${removing?.name}"?`}
-				description="The label is removed from every conversation. The conversations themselves aren't deleted."
+				description={
+					sublabels
+						? `The label and its ${sublabels} nested ${sublabels === 1 ? "label" : "labels"} are removed from every conversation. The conversations themselves aren't deleted.`
+						: "The label is removed from every conversation. The conversations themselves aren't deleted."
+				}
 				confirmLabel="Remove"
 				onConfirm={async () => {
 					const label = removing!;

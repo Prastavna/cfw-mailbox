@@ -58,9 +58,11 @@ export function LabelDialog({ open, onOpenChange, label, onSubmit }: LabelDialog
 							value={name}
 							onChange={(e) => setName(e.target.value)}
 							maxLength={100}
+							placeholder="Work/Clients"
 							autoFocus
 							aria-invalid={!!error}
 						/>
+						<p className="text-xs text-muted-foreground">Use / to nest a label, as in Work/Clients.</p>
 						{error && <p className="text-sm text-destructive">{error}</p>}
 					</div>
 					<fieldset className="flex flex-col gap-2">

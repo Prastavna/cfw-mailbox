@@ -56,6 +56,12 @@ Filters still run after the Spam judgement and first-contact screening. Two acti
 
 **Test** compiles the same query and counts distinct threads that are not in Trash, Spam, Drafts or the outbox, capped at the batch limit, returning up to three subjects. It reads only; nothing is labelled or assigned until the filter is saved.
 
+## Nested labels
+
+A user label name may contain `/`, up to three segments. `createLabel` validates each segment (empty, reserved or too-deep paths are refused) and creates any missing parents, so `Work/Clients` always has a `Work` row to sit under. `listLabels` returns the direct counts plus `rollupTotal`/`rollupUnread`: the distinct conversations carrying the label or any label whose name starts with `label.name + "/"`. The sidebar indents by depth and shows the roll-up count on a parent, so a thread labelled `Work` and one labelled `Work/Clients` count once in `Work`. Search still matches the full path exactly; `label:Work` does not silently include `Work/Clients`.
+
+Renaming a label renames its whole subtree in one transaction, keeping each child's tail, and refuses if any new name would collide. Deleting a label deletes the subtree's `message_labels` and `thread_labels` rows and then the labels themselves; conversations and filters are otherwise untouched (a filter whose label vanishes keeps its other actions). Old snapshots and mbox imports work unchanged: label names are just strings, and imported names with slashes are created with their parents.
+
 ## Retention and Trash cleanup
 
 A mailbox can clean itself up by age. The policy is `MailboxSettings.retention`, stored with the other settings and restored from a snapshot: whether it is on, an archive age, a trash age, and whether starred conversations are exempt. Enabling or changing it only schedules the next pass a day out; **Clean up now** forces one immediately.

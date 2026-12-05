@@ -148,6 +148,20 @@ export interface StoredApproval {
 const SYSTEM_LABELS = ["INBOX", "SENT", "DRAFT", "SPAM", "TRASH", "STARRED", "IMPORTANT", "UNREAD", "OUTBOX", "SNOOZED", "MUTED", "SCREENER"];
 const LATEST_MESSAGE_ONLY = new Set(["STARRED", "UNREAD"]);
 const RESERVED_LABEL_NAMES = new Set(["inbox", "sent", "draft", "drafts", "spam", "trash", "starred", "important", "unread", "all mail", "all", "muted", "screener"]);
+const MAX_LABEL_DEPTH = 3;
+
+/** Same rules as MailboxDO: trim segments, reject reserved or too-deep paths. */
+function normalizeLabelName(raw: string): string {
+	const segments = raw
+		.split("/")
+		.map((segment) => segment.trim())
+		.filter(Boolean);
+	if (!segments.length) throw new HttpError(400, "Label name is required");
+	if (segments.length > MAX_LABEL_DEPTH) throw new HttpError(400, `A label can be at most ${MAX_LABEL_DEPTH} levels deep`);
+	const reserved = segments.find((segment) => RESERVED_LABEL_NAMES.has(segment.toLowerCase()));
+	if (reserved) throw new HttpError(400, `"${reserved}" is reserved`);
+	return segments.join("/");
+}
 const DAY_MS = 86_400_000;
 /** Invented links the demo says were followed, so Analytics has a Links table. */
 const SEED_CLICK_URLS = [
@@ -385,11 +399,21 @@ export class DemoMailbox {
 
 	listLabels(): Label[] {
 		const summaries = this.allSummaries();
-		return [...this.labels.values()]
+		const labels = [...this.labels.values()];
+		return labels
 			.map((l) => {
 				const hidden = hiddenLabelsFor(l.id);
 				const inLabel = summaries.filter((t) => t.labelIds.includes(l.id) && !t.labelIds.some((x) => hidden.includes(x)));
-				return { ...l, total: inLabel.length, unread: inLabel.filter((t) => t.unread).length };
+				const prefix = `${l.name.toLowerCase()}/`;
+				const subtree = new Set([l.id, ...labels.filter((c) => c.type === "user" && c.name.toLowerCase().startsWith(prefix)).map((c) => c.id)]);
+				const rollup = summaries.filter((t) => !t.labelIds.some((x) => hidden.includes(x)) && t.labelIds.some((id) => subtree.has(id)));
+				return {
+					...l,
+					total: inLabel.length,
+					unread: inLabel.filter((t) => t.unread).length,
+					rollupTotal: l.type === "user" ? rollup.length : inLabel.length,
+					rollupUnread: l.type === "user" ? rollup.filter((t) => t.unread).length : inLabel.filter((t) => t.unread).length,
+				};
 			})
 			.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) : a.type === "system" ? -1 : 1));
 	}
@@ -723,25 +747,54 @@ export class DemoMailbox {
 	// ---- Labels --------------------------------------------------------------------
 
 	private checkLabelName(name: string, exceptId?: string) {
-		if (RESERVED_LABEL_NAMES.has(name.toLowerCase())) throw new HttpError(400, `"${name}" is reserved`);
 		for (const l of this.labels.values()) {
 			if (l.id !== exceptId && l.type === "user" && l.name.toLowerCase() === name.toLowerCase()) throw new HttpError(409, `A label named "${name}" already exists`);
 		}
 	}
 
-	createLabel(name: string, color: string | null): Label {
+	private ensureLabelAncestors(name: string) {
+		const segments = name.split("/");
+		for (let depth = 1; depth < segments.length; depth++) {
+			const parent = segments.slice(0, depth).join("/");
+			if (![...this.labels.values()].some((l) => l.name.toLowerCase() === parent.toLowerCase())) {
+				const label = { id: `lbl-${uid().slice(0, 8)}`, name: parent, type: "user" as const, color: null };
+				this.labels.set(label.id, label);
+			}
+		}
+	}
+
+	createLabel(raw: string, color: string | null): Label {
+		const name = normalizeLabelName(raw);
 		this.checkLabelName(name);
+		this.ensureLabelAncestors(name);
 		const label = { id: `lbl-${uid().slice(0, 8)}`, name, type: "user" as const, color };
 		this.labels.set(label.id, label);
-		return { ...label, total: 0, unread: 0 };
+		return { ...label, total: 0, unread: 0, rollupTotal: 0, rollupUnread: 0 };
 	}
 
 	updateLabel(id: string, patch: { name?: string; color?: string | null }) {
 		const label = this.labels.get(id);
 		if (!label || label.type !== "user") throw new HttpError(404, "Label not found");
 		if (patch.name !== undefined) {
-			this.checkLabelName(patch.name, id);
-			label.name = patch.name;
+			const name = normalizeLabelName(patch.name);
+			const prefix = `${label.name.toLowerCase()}/`;
+			const subtree = [...this.labels.values()].filter((l) => l.type === "user" && (l.id === id || l.name.toLowerCase().startsWith(prefix)));
+			const ids = new Set(subtree.map((l) => l.id));
+			const next = subtree.map((l) => ({
+				label: l,
+				name: l.id === id ? name : name + l.name.slice(label.name.length),
+			}));
+			for (const row of next) {
+				const clean = normalizeLabelName(row.name);
+				row.name = clean;
+				for (const other of this.labels.values()) {
+					if (!ids.has(other.id) && other.type === "user" && other.name.toLowerCase() === clean.toLowerCase()) {
+						throw new HttpError(409, `A label named "${other.name}" already exists`);
+					}
+				}
+			}
+			this.ensureLabelAncestors(name);
+			for (const row of next) row.label.name = row.name;
 		}
 		if (patch.color !== undefined) label.color = patch.color;
 		this.changed([]);
@@ -750,10 +803,16 @@ export class DemoMailbox {
 	deleteLabel(id: string) {
 		const label = this.labels.get(id);
 		if (!label || label.type !== "user") throw new HttpError(404, "Label not found");
+		const prefix = `${label.name.toLowerCase()}/`;
+		const ids = new Set(
+			[...this.labels.values()].filter((l) => l.type === "user" && (l.id === id || l.name.toLowerCase().startsWith(prefix))).map((l) => l.id),
+		);
 		const touched = new Set<string>();
-		for (const m of this.messages.values()) if (m.labels.delete(id)) touched.add(m.threadId);
-		this.labels.delete(id);
-		this.filters = this.filters.filter((f) => f.actions.labelId !== id);
+		for (const m of this.messages.values()) {
+			for (const labelId of ids) if (m.labels.delete(labelId)) touched.add(m.threadId);
+		}
+		for (const labelId of ids) this.labels.delete(labelId);
+		this.filters = this.filters.filter((f) => f.actions.labelId === null || !ids.has(f.actions.labelId));
 		this.changed(touched);
 	}
 

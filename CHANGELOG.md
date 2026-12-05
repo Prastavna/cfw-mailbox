@@ -9,6 +9,27 @@ put `<!-- cfw-mailbox:security -->` anywhere in the release body. The dot beside
 Advanced turns red and the panel calls it a security update. Use it sparingly:
 an advisory is the reason someone updates on a Sunday.
 
+## [0.13.0] - 2026-12-06
+
+Labels can hold labels.
+
+### Added
+
+- **Nested labels.** Name one `Work/Clients` and it sits under `Work` in the
+  sidebar, indented, with the parent's count including everything beneath it.
+  Up to three levels; missing parents are created for you.
+- Renaming a parent moves its whole subtree. Removing one removes its nested
+  labels too, and the confirmation says how many; conversations are never
+  deleted.
+- `label:` search takes the full path (`label:Work/Clients`), and imported or
+  snapshotted label names with `/` keep their shape.
+
+### Note
+
+- No migration: a nested label is an ordinary row whose name contains `/`.
+  Counts gain optional `rollupTotal`/`rollupUnread`; `total`/`unread` stay the
+  direct counts.
+
 ## [0.12.0] - 2026-12-05
 
 Addressing the same people no longer means typing the same addresses.

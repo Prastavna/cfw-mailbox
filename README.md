@@ -17,7 +17,7 @@ Self-hosted, Gmail-style webmail that runs entirely on your own Cloudflare accou
 
 ## Features
 
-- Threaded mail with archive, delete, spam, read/unread, stars and labels, all undoable
+- Threaded mail with archive, delete, spam, read/unread, stars and nested labels, all undoable
 - Read with the conversation list beside or below the open conversation (vertical or horizontal split view, with a draggable divider), and keep the sidebar short with secondary folders under **More**
 - Gmail-style compose: rich text, attachments, auto-saved drafts, signature, undo send, schedule send, send and archive, and a nudge when a mentioned attachment is missing
 - **Calendar invitations**: read the event, time and place in the message, add it to the built-in Calendar, and reply Accept / Maybe / Decline with a proper iCalendar response

@@ -168,4 +168,44 @@ describe("labels", () => {
 		expect((await labels()).some((l) => l.id === label.id)).toBe(false);
 		expect(await list("INBOX")).toEqual(["Plans", "Solo"]);
 	});
+
+	it("nests labels, rolls up counts, and moves the subtree when renamed", async () => {
+		const { api, plans, solo, modify, list, labels } = await setup();
+		const created = await send(`${api}/labels`, { name: " Work // Clients / ", color: "#1a73e8" });
+		expect(created.status, await created.clone().text()).toBe(201);
+		const child = await created.json<Label>();
+		expect(child.name).toBe("Work/Clients");
+		const parent = (await labels()).find((l) => l.name === "Work");
+		expect(parent, "the parent label is created with the child").toBeTruthy();
+		expect(parent).toMatchObject({ type: "user", rollupTotal: 0 });
+
+		await modify([plans.id], [child.id]);
+		await modify([solo.id], [parent!.id]);
+		const after = await labels();
+		expect(after.find((l) => l.id === parent!.id)).toMatchObject({ total: 1, rollupTotal: 2, rollupUnread: 2 });
+		expect(after.find((l) => l.id === child.id)).toMatchObject({ total: 1, rollupTotal: 1 });
+		expect(await list(parent!.id)).toEqual(["Solo"]);
+		expect(await list(child.id)).toEqual(["Plans"]);
+		const search = async (q: string) =>
+			(await get<ThreadPage>(`${api}/threads?q=${encodeURIComponent(q)}`)).threads.map((t) => t.subject).sort();
+		expect(await search("label:Work/Clients")).toEqual(["Plans"]);
+		expect(await search("label:Work")).toEqual(["Solo"]);
+
+		// A rename carries the children; a target that clashes is refused.
+		expect((await send(`${api}/labels/${parent!.id}`, { name: "Job" }, "PATCH")).status).toBe(204);
+		const renamed = await labels();
+		expect(renamed.some((l) => l.name === "Work" || l.name === "Work/Clients")).toBe(false);
+		expect(renamed.find((l) => l.id === child.id)?.name).toBe("Job/Clients");
+		await send(`${api}/labels`, { name: "Other" });
+		expect((await send(`${api}/labels/${parent!.id}`, { name: "Other" }, "PATCH")).status).toBe(409);
+
+		// Deleting the parent deletes the subtree, but never the conversations.
+		expect((await call(`${api}/labels/${parent!.id}`, { method: "DELETE" })).status).toBe(204);
+		expect((await labels()).some((l) => l.name.startsWith("Job"))).toBe(false);
+		expect(await list("INBOX")).toEqual(["Plans", "Solo"]);
+
+		expect((await send(`${api}/labels`, { name: "Too/Deep/Nested/Name" })).status).toBe(400);
+		expect((await send(`${api}/labels`, { name: "Inbox/Reports" })).status).toBe(400);
+		expect((await send(`${api}/labels`, { name: "   " })).status).toBe(400);
+	});
 });

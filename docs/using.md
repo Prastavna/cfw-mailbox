@@ -6,6 +6,8 @@ Every action is a label change, as in Gmail. Archive removes `INBOX`; Delete add
 
 Marking a conversation as important puts it in the **Important** folder, turns its importance arrow amber in the list (every row has the arrow, in grey until then — click it to toggle), and shows an **Important** chip in the conversation's header.
 
+Labels live in the sidebar. A name with `/` nests it, as in `Work/Clients/Acme`: the parent appears on its own, indented children sit beneath it, and the parent's unread and total counts include the conversations on its nested labels. Renaming a parent renames everything under it; removing one removes its whole subtree, but never the conversations. Up to three levels are allowed and the search box matches the full name (`label:Work/Clients`).
+
 To take mail out of the app, tick conversations in the list and open **More actions**: **Export as .mbox** gives one file that Thunderbird, Apple Mail and most migration tools import, and **Export as .zip of .eml** gives one file per message. A single message's **More** menu has **Download .eml**. Up to 500 conversations can be exported at once. As with **Download all mail** in Settings, received mail is exported byte for byte, mail sent from here is rebuilt from what's stored, and unsent drafts are left out.
 
 ## Reading
@@ -24,7 +26,7 @@ Each mailbox keeps an SQLite FTS5 index (subject, sender, recipients, body text,
 | `from:` `to:` `cc:` `bcc:` `subject:` `filename:` | `from:alice@acme.com`, `subject:"Q4 plan"`, `filename:pdf` |
 | `in:` | `inbox` `sent` `drafts` `scheduled` `starred` `important` `muted` `spam` `screener` `trash` `anywhere`, or a label name |
 | `assigned:` | `assigned:me`, `assigned:none`, `assigned:any`, `assigned:sofia@example.com` |
-| `label:` | `label:receipts`, `label:"travel plans"` (or `travel-plans`) |
+| `label:` | `label:receipts`, `label:"travel plans"` (or `travel-plans`), `label:Work/Clients` (nested labels use the full path) |
 | `is:` | `unread` `read` `starred` `important` `muted` |
 | `has:` | `attachment`, `userlabels`, `nouserlabels` |
 | `after:` `before:` | `after:2026/10/01 before:2026-11-01` (your local dates) |

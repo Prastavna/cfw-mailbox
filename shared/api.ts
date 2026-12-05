@@ -317,6 +317,9 @@ export interface Label {
 	total: number;
 	/** Of those, threads with at least one unread message. */
 	unread: number;
+	/** Threads carrying this label or one nested under it; used by the sidebar tree. */
+	rollupTotal?: number;
+	rollupUnread?: number;
 }
 
 export interface ThreadSummary {
