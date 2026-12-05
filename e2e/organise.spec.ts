@@ -1,4 +1,4 @@
-import { deliver, expect, openMailbox, row, sidebar, test, toast } from "./fixtures";
+import { deliver, expect, openMailbox, openMoreFolders, row, sidebar, test, toast } from "./fixtures";
 
 test("snooze from the list and wake it from Snoozed", async ({ page, request, mailbox }) => {
 	await deliver(request, mailbox, { subject: "Renew passport", text: "Reminder" });
@@ -54,6 +54,43 @@ test("keyboard shortcuts", async ({ page, request, mailbox }) => {
 	await page.keyboard.type("ge");
 	await expect(page).toHaveURL(/\/all$/);
 	await page.getByRole("button", { name: "Discard draft" }).click();
+});
+
+test("empties Trash now from the toolbar", async ({ page, request, mailbox }) => {
+	await deliver(request, mailbox, { subject: "Bin one", text: "Old" });
+	await deliver(request, mailbox, { subject: "Bin two", text: "Older" });
+	await openMailbox(page, mailbox);
+	for (const subject of ["Bin one", "Bin two"]) {
+		await row(page, subject).getByRole("checkbox").click();
+		await page.getByRole("button", { name: "Delete", exact: true }).first().click();
+		await expect(row(page, subject)).toBeHidden();
+	}
+
+	await openMoreFolders(page);
+	await sidebar(page).getByRole("link", { name: /^Trash/ }).click();
+	await expect(page.getByRole("listitem")).toHaveCount(2);
+	await page.getByRole("button", { name: "Empty Trash" }).click();
+	const dialog = page.getByRole("dialog", { name: "Empty Trash?" });
+	await dialog.getByRole("button", { name: "Empty Trash" }).click();
+	await expect(toast(page, /2 conversations deleted forever/)).toBeVisible();
+	await expect(page.getByText("No conversations in Trash.")).toBeVisible();
+});
+
+test("selects every conversation in a folder past the loaded page", async ({ page, request, mailbox }) => {
+	test.setTimeout(120_000);
+	for (let i = 1; i <= 51; i++) {
+		await deliver(request, mailbox, { subject: `Bulk ${i}`, text: `Message ${i}` });
+	}
+	await openMailbox(page, mailbox);
+	await expect(page.getByText("1–50 of many")).toBeVisible();
+
+	await page.getByRole("checkbox", { name: "Select all" }).click();
+	await expect(page.getByText("All 50 on this page are selected.")).toBeVisible();
+	await page.getByRole("button", { name: /Select all 51 in Inbox/ }).click();
+	await expect(page.getByText("All 51 conversations in Inbox are selected.")).toBeVisible();
+	await page.getByRole("button", { name: "Archive" }).click();
+	await expect(toast(page, /51 conversations archived/)).toBeVisible();
+	await expect(page.getByText("Your inbox is empty.")).toBeVisible();
 });
 
 test("marks a conversation as important in the list and its header", async ({ page, request, mailbox }) => {

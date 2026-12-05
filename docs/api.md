@@ -33,9 +33,9 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | GET | `/api/mailboxes/:id/messages/:messageId/eml` | mailbox member (that message as a `.eml` download; sent mail is rebuilt) |
 | GET | `/api/mailboxes/:id/messages/:messageId/delivery` | mailbox member (the message's delivery status and event timeline) |
 | GET (WebSocket) | `/api/mailboxes/:id/events` | mailbox member: pushes `threads.changed` |
-| POST | `/api/mailboxes/:id/threads/modify` `{threadIds, addLabelIds, removeLabelIds}` | mailbox member |
+| POST | `/api/mailboxes/:id/threads/modify` `{threadIds, addLabelIds, removeLabelIds}` or `{labelId, addLabelIds, removeLabelIds}` | mailbox member (`labelId` applies to every conversation in that folder; not undoable) |
 | POST | `/api/mailboxes/:id/messages/modify` `{changes: [{messageId, addLabelIds, removeLabelIds}]}` | mailbox member (per-message changes and undo) |
-| POST | `/api/mailboxes/:id/threads/delete` `{threadIds}` | mailbox member (Trash/Spam only, permanent) |
+| POST | `/api/mailboxes/:id/threads/delete` `{threadIds}` or `{labelId: "TRASH"\|"SPAM"}` | mailbox member (Trash/Spam only, permanent; `labelId` empties the folder) |
 | POST/PATCH/DELETE | `/api/mailboxes/:id/labels[/:labelId]` | mailbox member (user labels) |
 | GET/PATCH | `/api/mailboxes/:id/settings` `{signature, undoSendSeconds, spamFilter, screener, vacation, agentSend, allowedRecipients}` | mailbox member |
 | GET | `/api/mailboxes/:id/usage` | mailbox member (message count and sizes) |

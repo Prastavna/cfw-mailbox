@@ -139,6 +139,48 @@ describe("emptying Trash and Spam", () => {
 	});
 });
 
+describe("folder-wide actions", () => {
+	it("marks every conversation in a folder read and starred, then archives them", async () => {
+		const { api, deliver, subjects, list } = await setup();
+		for (const [subject, id] of [
+			["A", "f1@x.test"],
+			["B", "f2@x.test"],
+			["C", "f3@x.test"],
+		] as const) {
+			await deliver({ subject, messageId: id });
+		}
+		expect((await list("INBOX")).every((t) => t.unread)).toBe(true);
+
+		expect((await send(`${api}/threads/modify`, { labelId: "INBOX", removeLabelIds: ["UNREAD"] })).status).toBe(200);
+		expect((await list("INBOX")).some((t) => t.unread)).toBe(false);
+
+		expect((await send(`${api}/threads/modify`, { labelId: "INBOX", addLabelIds: ["STARRED"] })).status).toBe(200);
+		expect((await list("INBOX")).every((t) => t.labelIds.includes("STARRED"))).toBe(true);
+
+		expect((await send(`${api}/threads/modify`, { labelId: "INBOX", removeLabelIds: ["INBOX"] })).status).toBe(200);
+		expect(await subjects("INBOX")).toEqual([]);
+		expect(await subjects("ALL")).toEqual(["A", "B", "C"]);
+
+		expect((await send(`${api}/threads/modify`, { labelId: "NOPE", removeLabelIds: ["UNREAD"] })).status).toBe(400);
+	});
+
+	it("empties Trash now, leaving other conversations alone", async () => {
+		const { api, deliver, subjects, thread } = await setup();
+		await deliver({ subject: "Bin me", messageId: "t1@x.test" });
+		await deliver({ subject: "Bin me too", messageId: "t2@x.test" });
+		await deliver({ subject: "Keep me", messageId: "t3@x.test" });
+		const [one, two] = [await thread("Bin me"), await thread("Bin me too")];
+		await send(`${api}/threads/modify`, { threadIds: [one.id, two.id], addLabelIds: ["TRASH"] });
+		expect(await subjects("TRASH")).toEqual(["Bin me", "Bin me too"]);
+
+		const res = await send(`${api}/threads/delete`, { labelId: "TRASH" });
+		expect(res.status).toBe(200);
+		expect((await res.json<{ threadIds: string[] }>()).threadIds.sort()).toEqual([one.id, two.id].sort());
+		expect(await subjects("TRASH")).toEqual([]);
+		expect(await subjects("INBOX")).toEqual(["Keep me"]);
+	});
+});
+
 describe("contacts", () => {
 	it("suggests people you've written to first, then people who wrote to you", async () => {
 		const { mb, api, deliver } = await setup();

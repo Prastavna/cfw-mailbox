@@ -53,6 +53,8 @@ interface ActionBarProps {
 	/** Controls the snooze menu, so the "b" shortcut can open it. */
 	snoozeOpen?: boolean;
 	onSnoozeOpenChange?: (open: boolean) => void;
+	/** "Select all" past the loaded page: act on every conversation in a folder. */
+	bulk?: { labelId: string; count: number } | null;
 }
 
 function IconAction({ label, onClick, children }: { label: string; onClick: () => void; children: React.ReactNode }) {
@@ -73,23 +75,26 @@ type Effect = "removed" | "changed" | "markedUnread";
 const plural = (n: number, one: string) => (n === 1 ? `Conversation ${one}.` : `${n} conversations ${one}.`);
 
 /** Archive / spam / delete / read / move / label buttons for the selected threads or the open thread. */
-export function ActionBar({ mailboxId, targets, currentLabelId, labels, actions, onDone, snoozeOpen, onSnoozeOpenChange }: ActionBarProps) {
+export function ActionBar({ mailboxId, targets, currentLabelId, labels, actions, onDone, snoozeOpen, onSnoozeOpenChange, bulk = null }: ActionBarProps) {
 	const [creatingLabel, setCreatingLabel] = useState(false);
 	const [confirmDelete, setConfirmDelete] = useState(false);
 	const ids = targets.map((t) => t.id);
-	const n = ids.length;
+	const n = bulk?.count ?? ids.length;
 	const userLabels = labels?.filter((l) => l.type === "user") ?? [];
 	const inTrash = currentLabelId === "TRASH";
 	const inSpam = currentLabelId === "SPAM";
-	const anyInInbox = targets.some((t) => t.labelIds.includes("INBOX"));
-	const anyUnread = targets.some((t) => t.unread);
-	const allStarred = targets.every((t) => t.labelIds.includes("STARRED"));
-	const allImportant = targets.every((t) => t.labelIds.includes("IMPORTANT"));
-	const allMuted = targets.every((t) => t.labelIds.includes("MUTED"));
-	const anySnoozed = targets.some((t) => t.labelIds.includes("SNOOZED"));
+	// A bulk selection only knows the folder, not every row's labels, so show
+	// the actions that make sense for the folder and leave the rest off.
+	const anyInInbox = bulk ? true : targets.some((t) => t.labelIds.includes("INBOX"));
+	const anyUnread = bulk ? true : targets.some((t) => t.unread);
+	const allStarred = bulk ? false : targets.every((t) => t.labelIds.includes("STARRED"));
+	const allImportant = bulk ? false : targets.every((t) => t.labelIds.includes("IMPORTANT"));
+	const allMuted = bulk ? false : targets.every((t) => t.labelIds.includes("MUTED"));
+	const anySnoozed = bulk ? false : targets.some((t) => t.labelIds.includes("SNOOZED"));
 
 	const run = async (delta: LabelDelta, message: string, effect: Effect) => {
-		if (await actions.modify(ids, delta, { message })) onDone?.(effect);
+		const done = bulk ? await actions.modifyAll(bulk.labelId, delta, { message }) : await actions.modify(ids, delta, { message });
+		if (done) onDone?.(effect);
 	};
 
 	/** Gmail's "Move to": add the target, drop the label we're viewing (if it's a folder-like one). */
@@ -104,10 +109,11 @@ export function ActionBar({ mailboxId, targets, currentLabelId, labels, actions,
 		);
 	};
 
-	const toggleLabel = (label: Label, checked: boolean) =>
-		actions.modify(ids, checked ? { add: [label.id] } : { remove: [label.id] }, {
-			message: checked ? plural(n, `added to "${label.name}"`) : plural(n, `removed from "${label.name}"`),
-		});
+	const toggleLabel = (label: Label, checked: boolean) => {
+		const delta = checked ? { add: [label.id] } : { remove: [label.id] };
+		const message = checked ? plural(n, `added to "${label.name}"`) : plural(n, `removed from "${label.name}"`);
+		return bulk ? actions.modifyAll(bulk.labelId, delta, { message }) : actions.modify(ids, delta, { message });
+	};
 
 	/** A too-large selection would make an unusable URL; stop it before the browser leaves. */
 	const exportOverLimit = (e: React.MouseEvent) => {
@@ -171,7 +177,7 @@ export function ActionBar({ mailboxId, targets, currentLabelId, labels, actions,
 					<Mail className="size-4" />
 				</IconAction>
 			)}
-			{!inTrash && !inSpam && (
+			{!bulk && !inTrash && !inSpam && (
 				<SnoozeMenu
 					open={snoozeOpen}
 					onOpenChange={onSnoozeOpenChange}
@@ -219,36 +225,38 @@ export function ActionBar({ mailboxId, targets, currentLabelId, labels, actions,
 				</DropdownMenuContent>
 			</DropdownMenu>
 
-			<DropdownMenu>
-				<Tooltip>
-					<TooltipTrigger asChild>
-						<DropdownMenuTrigger asChild>
-							<Button variant="ghost" size="icon" className="rounded-full" aria-label="Labels">
-								<Tags className="size-4" />
-							</Button>
-						</DropdownMenuTrigger>
-					</TooltipTrigger>
-					<TooltipContent>Labels</TooltipContent>
-				</Tooltip>
-				<DropdownMenuContent align="start" className="w-56">
-					<DropdownMenuLabel>Label as:</DropdownMenuLabel>
-					{userLabels.length === 0 && <p className="text-muted-foreground px-2 py-1 text-sm">No labels yet</p>}
-					{userLabels.map((l) => (
-						<DropdownMenuCheckboxItem
-							key={l.id}
-							checked={labelState(l.id)}
-							onSelect={(e) => e.preventDefault()}
-							onCheckedChange={(checked) => toggleLabel(l, checked === true)}
-						>
-							<Tag className="size-4" style={l.color ? { color: l.color } : undefined} /> {l.name}
-						</DropdownMenuCheckboxItem>
-					))}
-					<DropdownMenuSeparator />
-					<DropdownMenuItem onSelect={() => setCreatingLabel(true)}>
-						<Plus className="size-4" /> Create new
-					</DropdownMenuItem>
-				</DropdownMenuContent>
-			</DropdownMenu>
+			{!bulk && (
+				<DropdownMenu>
+					<Tooltip>
+						<TooltipTrigger asChild>
+							<DropdownMenuTrigger asChild>
+								<Button variant="ghost" size="icon" className="rounded-full" aria-label="Labels">
+									<Tags className="size-4" />
+								</Button>
+							</DropdownMenuTrigger>
+						</TooltipTrigger>
+						<TooltipContent>Labels</TooltipContent>
+					</Tooltip>
+					<DropdownMenuContent align="start" className="w-56">
+						<DropdownMenuLabel>Label as:</DropdownMenuLabel>
+						{userLabels.length === 0 && <p className="text-muted-foreground px-2 py-1 text-sm">No labels yet</p>}
+						{userLabels.map((l) => (
+							<DropdownMenuCheckboxItem
+								key={l.id}
+								checked={labelState(l.id)}
+								onSelect={(e) => e.preventDefault()}
+								onCheckedChange={(checked) => toggleLabel(l, checked === true)}
+							>
+								<Tag className="size-4" style={l.color ? { color: l.color } : undefined} /> {l.name}
+							</DropdownMenuCheckboxItem>
+						))}
+						<DropdownMenuSeparator />
+						<DropdownMenuItem onSelect={() => setCreatingLabel(true)}>
+							<Plus className="size-4" /> Create new
+						</DropdownMenuItem>
+					</DropdownMenuContent>
+				</DropdownMenu>
+			)}
 
 			<DropdownMenu>
 				<DropdownMenuTrigger asChild>
@@ -289,17 +297,21 @@ export function ActionBar({ mailboxId, targets, currentLabelId, labels, actions,
 							)}
 						</>
 					)}
-					<DropdownMenuSeparator />
-					<DropdownMenuItem asChild>
-						<a href={selectedMboxUrl(mailboxId, ids)} download onClick={exportOverLimit}>
-							<Download className="size-4" /> Export as .mbox
-						</a>
-					</DropdownMenuItem>
-					<DropdownMenuItem asChild>
-						<a href={selectedZipUrl(mailboxId, ids)} download onClick={exportOverLimit}>
-							<FileArchive className="size-4" /> Export as .zip of .eml
-						</a>
-					</DropdownMenuItem>
+					{!bulk && (
+						<>
+							<DropdownMenuSeparator />
+							<DropdownMenuItem asChild>
+								<a href={selectedMboxUrl(mailboxId, ids)} download onClick={exportOverLimit}>
+									<Download className="size-4" /> Export as .mbox
+								</a>
+							</DropdownMenuItem>
+							<DropdownMenuItem asChild>
+								<a href={selectedZipUrl(mailboxId, ids)} download onClick={exportOverLimit}>
+									<FileArchive className="size-4" /> Export as .zip of .eml
+								</a>
+							</DropdownMenuItem>
+						</>
+					)}
 				</DropdownMenuContent>
 			</DropdownMenu>
 
@@ -315,10 +327,15 @@ export function ActionBar({ mailboxId, targets, currentLabelId, labels, actions,
 				open={confirmDelete}
 				onOpenChange={setConfirmDelete}
 				title="Delete forever?"
-				description={`${n === 1 ? "This conversation" : `These ${n} conversations`} and ${n === 1 ? "its" : "their"} attachments will be permanently deleted. This can't be undone.`}
+				description={
+					bulk
+						? `Every conversation in ${inTrash ? "Trash" : "Spam"} and its attachments will be permanently deleted. This can't be undone.`
+						: `${n === 1 ? "This conversation" : `These ${n} conversations`} and ${n === 1 ? "its" : "their"} attachments will be permanently deleted. This can't be undone.`
+				}
 				confirmLabel="Delete forever"
 				onConfirm={async () => {
-					await actions.deleteForever(ids);
+					if (bulk && (currentLabelId === "TRASH" || currentLabelId === "SPAM")) await actions.emptyLabel(currentLabelId);
+					else await actions.deleteForever(ids);
 					onDone?.("removed");
 				}}
 			/>

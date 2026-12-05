@@ -87,18 +87,30 @@ const ListThreadsQuery = z.object({
 
 const Id = z.string().min(1).max(100);
 const LabelIds = z.array(Id).max(20).default([]);
-const ModifyThreadsBody = z.object({
-	threadIds: z.array(Id).min(1).max(500),
-	addLabelIds: LabelIds,
-	removeLabelIds: LabelIds,
-});
+const ModifyThreadsBody = z.union([
+	z.object({
+		threadIds: z.array(Id).min(1).max(500),
+		addLabelIds: LabelIds,
+		removeLabelIds: LabelIds,
+	}),
+	/** Apply to every thread in a folder ("select all" past the loaded page). */
+	z.object({
+		labelId: Id,
+		addLabelIds: LabelIds,
+		removeLabelIds: LabelIds,
+	}),
+]);
 const ModifyMessagesBody = z.object({
 	changes: z
 		.array(z.object({ messageId: Id, addLabelIds: LabelIds, removeLabelIds: LabelIds }))
 		.min(1)
 		.max(10_000),
 });
-const DeleteThreadsBody = z.object({ threadIds: z.array(Id).min(1).max(500) });
+const DeleteThreadsBody = z.union([
+	z.object({ threadIds: z.array(Id).min(1).max(500) }),
+	/** "Empty Trash" / "Empty Spam". */
+	z.object({ labelId: z.enum(["TRASH", "SPAM"]) }),
+]);
 const LabelName = z
 	.string()
 	.trim()
@@ -641,15 +653,22 @@ mailbox.delete("/labels/:labelId", async (c) => {
 
 mailbox.post("/threads/modify", async (c) => {
 	const body = await parseBody(c.req.raw, ModifyThreadsBody);
-	return c.json<ModifyResult>(unwrap(await mailboxStub(c).modifyThreads(body.threadIds, body.addLabelIds, body.removeLabelIds)));
+	const stub = mailboxStub(c);
+	const result =
+		"labelId" in body
+			? await stub.modifyThreadsByLabel(body.labelId, body.addLabelIds, body.removeLabelIds)
+			: await stub.modifyThreads(body.threadIds, body.addLabelIds, body.removeLabelIds);
+	return c.json<ModifyResult>(unwrap(result));
 });
 mailbox.post("/messages/modify", async (c) => {
 	const { changes } = await parseBody(c.req.raw, ModifyMessagesBody);
 	return c.json<ModifyResult>(unwrap(await mailboxStub(c).modifyMessages(changes)));
 });
 mailbox.post("/threads/delete", async (c) => {
-	const { threadIds } = await parseBody(c.req.raw, DeleteThreadsBody);
-	return c.json(unwrap(await mailboxStub(c).deleteThreads(threadIds)));
+	const body = await parseBody(c.req.raw, DeleteThreadsBody);
+	const stub = mailboxStub(c);
+	const result = "labelId" in body ? await stub.emptyLabel(body.labelId) : await stub.deleteThreads(body.threadIds);
+	return c.json(unwrap(result));
 });
 
 mailbox.get("/threads", async (c) => {

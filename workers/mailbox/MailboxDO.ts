@@ -1707,6 +1707,55 @@ export class MailboxDO extends DurableObject<Env> {
 		return ok(result);
 	}
 
+	/**
+	 * Adds/removes labels on every thread carrying a label, in batches. This
+	 * backs "select all" when a folder has more conversations than one page.
+	 * The per-message changes aren't returned: a bulk action is not undoable.
+	 */
+	async modifyThreadsByLabel(labelId: string, addLabelIds: string[], removeLabelIds: string[]): Promise<Result<ModifyResult>> {
+		const known = this.sql.exec("SELECT 1 FROM labels WHERE id = ? LIMIT 1", labelId).toArray().length > 0;
+		if (!known) return fail("invalid", "Unknown label");
+		const touched = new Set<string>();
+		let after: { at: number; id: string } | null = null;
+		// 100 pages of 500 is far beyond a folder a person acts on at once; the
+		// cap keeps a runaway request bounded.
+		for (let page = 0; page < 100; page++) {
+			const rows: { id: string; last_message_at: number }[] = after
+				? this.sql
+						.exec<{ id: string; last_message_at: number }>(
+							`SELECT t.id, t.last_message_at FROM thread_labels tl JOIN threads t ON t.id = tl.thread_id
+							 WHERE tl.label_id = ? AND (t.last_message_at < ? OR (t.last_message_at = ? AND t.id > ?))
+							 ORDER BY t.last_message_at DESC, t.id ASC LIMIT ?`,
+							labelId,
+							after.at,
+							after.at,
+							after.id,
+							MAX_BATCH,
+						)
+						.toArray()
+				: this.sql
+						.exec<{ id: string; last_message_at: number }>(
+							`SELECT t.id, t.last_message_at FROM thread_labels tl JOIN threads t ON t.id = tl.thread_id
+							 WHERE tl.label_id = ? ORDER BY t.last_message_at DESC, t.id ASC LIMIT ?`,
+							labelId,
+							MAX_BATCH,
+						)
+						.toArray();
+			if (!rows.length) break;
+			const result = await this.modifyThreads(
+				rows.map((row) => row.id),
+				addLabelIds,
+				removeLabelIds,
+			);
+			if (!result.ok) return result;
+			for (const id of result.value.threadIds) touched.add(id);
+			const last = rows.at(-1)!;
+			after = { at: last.last_message_at, id: last.id };
+			if (rows.length < MAX_BATCH) break;
+		}
+		return ok({ changes: [], threadIds: [...touched] });
+	}
+
 	/** Adds/removes labels on individual messages; also used to undo an earlier change exactly. */
 	async modifyMessages(changes: MessageLabelChange[]): Promise<Result<ModifyResult>> {
 		const invalid = this.checkLabelIds(changes.flatMap((c) => [...c.addLabelIds, ...c.removeLabelIds]));
@@ -1788,6 +1837,31 @@ export class MailboxDO extends DurableObject<Env> {
 		for (let i = 0; i < keys.length; i += 1000) await this.env.BUCKET.delete(keys.slice(i, i + 1000));
 		if (ids.length) this.broadcast({ type: "threads.changed", threadIds: ids });
 		return ok({ threadIds: ids });
+	}
+
+	/**
+	 * Permanently deletes everything in Trash or Spam, in batches. Other
+	 * messages in those conversations are left alone, as with a normal delete.
+	 */
+	async emptyLabel(labelId: "TRASH" | "SPAM"): Promise<Result<{ threadIds: string[] }>> {
+		const deleted = new Set<string>();
+		for (let page = 0; page < 40; page++) {
+			const ids = this.sql
+				.exec<{ thread_id: string }>(
+					`SELECT DISTINCT m.thread_id FROM message_labels ml JOIN messages m ON m.id = ml.message_id
+					 WHERE ml.label_id = ? ORDER BY m.thread_id LIMIT ?`,
+					labelId,
+					MAX_BATCH,
+				)
+				.toArray()
+				.map((row) => row.thread_id);
+			if (!ids.length) break;
+			const result = await this.deleteThreads(ids);
+			if (!result.ok) return result;
+			for (const id of result.value.threadIds) deleted.add(id);
+			if (ids.length < MAX_BATCH) break;
+		}
+		return ok({ threadIds: [...deleted] });
 	}
 
 	/**

@@ -167,6 +167,33 @@ export function useMailActions(mailboxId: string) {
 		[queryClient, prefix, snapshot, applyOptimistic, restore, undo, mailboxId],
 	);
 
+	/**
+	 * The same label change for every conversation in a folder, used when a
+	 * person selects more than the loaded page. Not undoable: the response
+	 * omits the per-message record that Undo relies on.
+	 */
+	const modifyAll = useCallback(
+		async (labelId: string, delta: LabelDelta, opts: ModifyOptions = {}): Promise<boolean> => {
+			const add = delta.add ?? [];
+			const remove = delta.remove ?? [];
+			try {
+				await apiFetch<ModifyResult>(`/mailboxes/${mailboxId}/threads/modify`, {
+					method: "POST",
+					body: JSON.stringify({ labelId, addLabelIds: add, removeLabelIds: remove }),
+				});
+				if (opts.message) toast(opts.message);
+				return true;
+			} catch (err) {
+				toast.error(`Couldn't update: ${(err as Error).message}`);
+				return false;
+			} finally {
+				queryClient.invalidateQueries({ queryKey: queryKeys.labels(mailboxId) });
+				queryClient.invalidateQueries({ queryKey: [...prefix, "threads"] });
+			}
+		},
+		[queryClient, prefix, mailboxId],
+	);
+
 	/** Per-message change, e.g. starring one message in a conversation. */
 	const modifyMessage = useCallback(
 		async (messageId: string, delta: LabelDelta) => {
@@ -209,6 +236,30 @@ export function useMailActions(mailboxId: string) {
 			}
 		},
 		[snapshot, queryClient, prefix, mailboxId, restore],
+	);
+
+	/** Permanently deletes everything in Trash or Spam. */
+	const emptyLabel = useCallback(
+		async (labelId: "TRASH" | "SPAM") => {
+			try {
+				const { threadIds: deleted } = await apiFetch<{ threadIds: string[] }>(`/mailboxes/${mailboxId}/threads/delete`, {
+					method: "POST",
+					body: JSON.stringify({ labelId }),
+				});
+				toast(
+					deleted.length === 0
+						? `Nothing left in ${labelId === "TRASH" ? "Trash" : "Spam"}.`
+						: `${deleted.length} conversation${deleted.length === 1 ? "" : "s"} deleted forever.`,
+				);
+				for (const id of deleted) queryClient.removeQueries({ queryKey: queryKeys.thread(mailboxId, id) });
+			} catch (err) {
+				toast.error(`Couldn't empty the folder: ${(err as Error).message}`);
+			} finally {
+				queryClient.invalidateQueries({ queryKey: queryKeys.labels(mailboxId) });
+				queryClient.invalidateQueries({ queryKey: [...prefix, "threads"] });
+			}
+		},
+		[queryClient, prefix, mailboxId],
 	);
 
 	// ---- Snooze ----------------------------------------------------------------
@@ -301,8 +352,21 @@ export function useMailActions(mailboxId: string) {
 	);
 
 	return useMemo(
-		() => ({ modify, modifyMessage, deleteForever, snooze, unsnooze, createLabel, updateLabel, deleteLabel, blockSender, unblockSender }),
-		[modify, modifyMessage, deleteForever, snooze, unsnooze, createLabel, updateLabel, deleteLabel, blockSender, unblockSender],
+		() => ({
+			modify,
+			modifyAll,
+			modifyMessage,
+			deleteForever,
+			emptyLabel,
+			snooze,
+			unsnooze,
+			createLabel,
+			updateLabel,
+			deleteLabel,
+			blockSender,
+			unblockSender,
+		}),
+		[modify, modifyAll, modifyMessage, deleteForever, emptyLabel, snooze, unsnooze, createLabel, updateLabel, deleteLabel, blockSender, unblockSender],
 	);
 }
 

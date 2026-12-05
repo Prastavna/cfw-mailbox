@@ -23,6 +23,7 @@ import { cn } from "~/lib/utils";
 import { listCursor, useShortcuts, useShortcutsEnabled } from "~/lib/shortcuts";
 import { formatSnoozeTime } from "~/lib/snooze";
 import { ActionBar } from "./ActionBar";
+import { ConfirmDialog } from "./LabelDialog";
 import { DeliveryChip } from "./DeliveryChip";
 import { SnoozeMenu } from "./SnoozeMenu";
 import { SplitViewMenu } from "./SplitViewMenu";
@@ -85,6 +86,11 @@ export function ThreadList({ mailboxId, mailboxAddress, folderSegment, labelId, 
 	const scrollRef = useRef<HTMLDivElement>(null);
 	const mobile = useMediaQuery("(max-width: 767px)");
 	const [selected, setSelected] = useState<Set<string>>(new Set());
+	/** "Select all" past the loaded page: actions apply to the whole folder. */
+	const [selectAll, setSelectAll] = useState(false);
+	const [confirmEmpty, setConfirmEmpty] = useState(false);
+	const folderTotal = labels?.find((l) => l.id === labelId)?.total ?? 0;
+	const canSelectAll = search === undefined && labelId !== "ALL" && folderTotal > threads.length;
 
 	// Drop selections for threads that left the list (archived, deleted elsewhere…).
 	useEffect(() => {
@@ -219,6 +225,7 @@ export function ThreadList({ mailboxId, mailboxAddress, folderSegment, labelId, 
 	const allSelected = threads.length > 0 && selectedThreads.length === threads.length;
 
 	const select = (preset: SelectPreset) => {
+		setSelectAll(false);
 		const match: Record<SelectPreset, (t: ThreadSummary) => boolean> = {
 			all: () => true,
 			none: () => false,
@@ -230,13 +237,25 @@ export function ThreadList({ mailboxId, mailboxAddress, folderSegment, labelId, 
 		setSelected(new Set(threads.filter(match[preset]).map((t) => t.id)));
 	};
 
-	const toggle = (id: string, on: boolean) =>
+	const selectEverything = () => {
+		setSelected(new Set());
+		setSelectAll(true);
+	};
+
+	const clearSelection = () => {
+		setSelected(new Set());
+		setSelectAll(false);
+	};
+
+	const toggle = (id: string, on: boolean) => {
+		setSelectAll(false);
 		setSelected((prev) => {
 			const next = new Set(prev);
 			if (on) next.add(id);
 			else next.delete(id);
 			return next;
 		});
+	};
 
 	return (
 		<div className="flex h-full min-h-0 flex-col">
@@ -244,9 +263,9 @@ export function ThreadList({ mailboxId, mailboxAddress, folderSegment, labelId, 
 				{!readOnly && (
 					<div className="flex items-center rounded-md pl-2 hover:bg-mail-hover">
 						<Checkbox
-							checked={allSelected ? true : selectedThreads.length ? "indeterminate" : false}
-							onCheckedChange={(c) => select(c === true ? "all" : "none")}
-							aria-label={allSelected ? "Deselect all" : "Select all"}
+							checked={selectAll || allSelected ? true : selectedThreads.length ? "indeterminate" : false}
+							onCheckedChange={(c) => (c === true ? select("all") : clearSelection())}
+							aria-label={selectAll || allSelected ? "Deselect all" : "Select all"}
 							disabled={threads.length === 0}
 						/>
 						<DropdownMenu>
@@ -256,7 +275,13 @@ export function ThreadList({ mailboxId, mailboxAddress, folderSegment, labelId, 
 								</Button>
 							</DropdownMenuTrigger>
 							<DropdownMenuContent align="start">
-								{(["all", "none", "read", "unread", "starred", "unstarred"] as const).map((p) => (
+								<DropdownMenuItem onSelect={() => select("all")}>All on this page</DropdownMenuItem>
+								{canSelectAll && (
+									<DropdownMenuItem onSelect={selectEverything}>
+										All {folderTotal} in {folderName}
+									</DropdownMenuItem>
+								)}
+								{(["none", "read", "unread", "starred", "unstarred"] as const).map((p) => (
 									<DropdownMenuItem key={p} onSelect={() => select(p)} className="capitalize">
 										{p}
 									</DropdownMenuItem>
@@ -266,42 +291,69 @@ export function ThreadList({ mailboxId, mailboxAddress, folderSegment, labelId, 
 					</div>
 				)}
 
-				{!readOnly && selectedThreads.length > 0 ? (
+				{!readOnly && (selectedThreads.length > 0 || selectAll) ? (
 					<ActionBar
 						mailboxId={mailboxId}
 						targets={selectedThreads}
 						currentLabelId={labelId}
 						labels={labels}
 						actions={actions}
-						onDone={(effect) => effect === "removed" && setSelected(new Set())}
+						onDone={(effect) => effect === "removed" && clearSelection()}
 						snoozeOpen={barSnoozeOpen}
 						onSnoozeOpenChange={setBarSnoozeOpen}
+						bulk={selectAll ? { labelId, count: folderTotal } : null}
 					/>
 				) : (
-					<Tooltip>
-						<TooltipTrigger asChild>
-							<Button
-								variant="ghost"
-								size="icon"
-								className="rounded-full"
-								aria-label="Refresh"
-								onClick={() => query.refetch()}
-								disabled={query.isFetching}
-							>
-								<RefreshCw className={cn("size-4", query.isFetching && "animate-spin")} />
+					<>
+						{(labelId === "TRASH" || labelId === "SPAM") && folderTotal > 0 && (
+							<Button variant="ghost" size="sm" onClick={() => setConfirmEmpty(true)}>
+								Empty {labelId === "TRASH" ? "Trash" : "Spam"}
 							</Button>
-						</TooltipTrigger>
-						<TooltipContent>Refresh</TooltipContent>
-					</Tooltip>
+						)}
+						<Tooltip>
+							<TooltipTrigger asChild>
+								<Button
+									variant="ghost"
+									size="icon"
+									className="rounded-full"
+									aria-label="Refresh"
+									onClick={() => query.refetch()}
+									disabled={query.isFetching}
+								>
+									<RefreshCw className={cn("size-4", query.isFetching && "animate-spin")} />
+								</Button>
+							</TooltipTrigger>
+							<TooltipContent>Refresh</TooltipContent>
+						</Tooltip>
+					</>
 				)}
 
 				<span className="text-muted-foreground ml-auto pr-2 text-xs tabular-nums">
-					{selectedThreads.length > 0
-						? `${selectedThreads.length} selected`
-						: threads.length > 0 && `1–${threads.length}${query.hasNextPage ? " of many" : ""}`}
+					{selectAll
+						? `${folderTotal} selected`
+						: selectedThreads.length > 0
+							? `${selectedThreads.length} selected`
+							: threads.length > 0 && `1–${threads.length}${query.hasNextPage ? " of many" : ""}`}
 				</span>
 				<SplitViewMenu />
 			</div>
+
+			{!readOnly && !selectAll && allSelected && canSelectAll && (
+				<div className="flex flex-wrap items-center justify-center gap-1 border-b bg-mail-hover/60 px-3 py-1.5 text-xs">
+					All {threads.length} on this page are selected.
+					<Button variant="link" size="sm" className="h-auto p-0 text-xs" onClick={selectEverything}>
+						Select all {folderTotal} in {folderName}
+					</Button>
+				</div>
+			)}
+			{!readOnly && selectAll && (
+				<div className="flex flex-wrap items-center justify-center gap-1 border-b bg-mail-hover/60 px-3 py-1.5 text-xs">
+					All {folderTotal} conversations in {folderName} are selected.
+					<Button variant="link" size="sm" className="h-auto p-0 text-xs" onClick={clearSelection}>
+						Clear selection
+					</Button>
+				</div>
+			)}
 
 			{query.isPending ? (
 				<ListSkeleton />
@@ -352,6 +404,17 @@ export function ThreadList({ mailboxId, mailboxAddress, folderSegment, labelId, 
 					</div>
 					{query.isFetchingNextPage && <p className="text-muted-foreground py-3 text-center text-xs">Loading more…</p>}
 				</div>
+			)}
+
+			{(labelId === "TRASH" || labelId === "SPAM") && (
+				<ConfirmDialog
+					open={confirmEmpty}
+					onOpenChange={setConfirmEmpty}
+					title={`Empty ${labelId === "TRASH" ? "Trash" : "Spam"}?`}
+					description={`Every conversation in ${labelId === "TRASH" ? "Trash" : "Spam"} and its attachments will be permanently deleted. This can't be undone.`}
+					confirmLabel={`Empty ${labelId === "TRASH" ? "Trash" : "Spam"}`}
+					onConfirm={() => actions.emptyLabel(labelId)}
+				/>
 			)}
 		</div>
 	);
