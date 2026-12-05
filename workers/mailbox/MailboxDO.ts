@@ -475,6 +475,8 @@ const SEND_BATCH = 10;
 const MERGE_BATCH = 5;
 /** Gap between merge batches, so a long list is spread out. */
 const MERGE_INTERVAL_MS = 30_000;
+/** Total copies waiting across running merges; repeated creates can't pump more than this. */
+const MAX_PENDING_MERGE_RECIPIENTS = 5_000;
 /** Ignore repeat pixel fetches for the same message within this window. */
 const OPEN_DEBOUNCE_MS = 60_000;
 
@@ -4267,6 +4269,18 @@ export class MailboxDO extends DurableObject<Env> {
 		}
 		if (!recipients.length) return fail("invalid", "Add at least one recipient");
 		if (recipients.length > 500) return fail("invalid", "A mail merge can have at most 500 recipients");
+		// Bound the work a burst of create calls can queue at once. The merge's
+		// own 30-second pacing is the primary rate control.
+		const pendingCopies = this.sql
+			.exec<{ n: number }>(
+				`SELECT COUNT(*) AS n FROM mail_merge_recipients r
+				 JOIN mail_merges m ON m.id = r.merge_id
+				 WHERE m.cancelled_at IS NULL AND r.message_id IS NULL`,
+			)
+			.one().n;
+		if (pendingCopies + recipients.length > MAX_PENDING_MERGE_RECIPIENTS) {
+			return fail("invalid", "Too much mail is already waiting for merge delivery; let it finish first");
+		}
 
 		const chosenFrom = await this.chosenFrom(request.from);
 		if (!chosenFrom.ok) return chosenFrom;
@@ -4308,8 +4322,8 @@ export class MailboxDO extends DurableObject<Env> {
 				),
 			);
 		});
-		// Start the first batch now, so a small list goes out immediately.
-		await this.processMailMergeBatch();
+		// The alarm sends the first paced batch; an interactive request never drives
+		// a burst of sends (and a retry can't pump extra batches).
 		await this.scheduleAlarm();
 		return ok(this.readMailMerge(id)!);
 	}

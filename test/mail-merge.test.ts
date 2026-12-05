@@ -58,8 +58,9 @@ describe("mail merge", () => {
 		});
 		expect(res.status, await res.clone().text()).toBe(201);
 		const started = await res.json<MailMerge>();
-		expect(started).toMatchObject({ total: 12, sent: 5, pending: 7, status: "running" });
-		expect(outbox).toHaveLength(5);
+		// Creating a merge does not send a batch itself; the paced alarm does.
+		expect(started).toMatchObject({ total: 12, sent: 0, pending: 12, status: "running" });
+		expect(outbox).toHaveLength(0);
 
 		const finished = await finish(started.id);
 		expect(finished).toMatchObject({ total: 12, sent: 12, pending: 0, sending: 0, failed: 0, status: "done" });
@@ -83,7 +84,9 @@ describe("mail merge", () => {
 	it("cancels the rest of a merge without touching what has gone", async () => {
 		const { mb, api, people, create, detail } = await setup();
 		const started = await (await create({ subject: "Hi {{name}}", html: "<p>Hello</p>", recipients: people })).json<MailMerge>();
-		expect(started.sent).toBe(5);
+		expect(started.sent).toBe(0);
+		await runDurableObjectAlarm(getMailbox(env, mb.id));
+		expect((await detail(started.id)).sent).toBe(5);
 
 		const cancelled = await (await send(`${api}/mail-merges/${started.id}/cancel`, {})).json<MailMerge>();
 		expect(cancelled).toMatchObject({ sent: 5, pending: 0, cancelled: 7, status: "cancelled" });

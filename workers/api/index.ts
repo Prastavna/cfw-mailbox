@@ -1515,6 +1515,7 @@ mailbox.get("/mail-merges/:mergeId", async (c) => {
 	return c.json<MailMerge>(merge);
 });
 mailbox.post("/mail-merges", async (c) => {
+	await heavy(c);
 	const request = await parseBody(c.req.raw, MailMergeBody);
 	const mailboxId = c.req.param("mailboxId")!;
 	const entry = await getRegistry(c.env).getMailbox(mailboxId);
