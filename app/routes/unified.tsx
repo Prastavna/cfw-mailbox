@@ -1,6 +1,6 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { ArrowLeft, Inbox, Mail, Paperclip, Star } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import type { UnifiedThreadPage } from "../../shared/api";
 import { Button } from "~/components/ui/button";
@@ -25,6 +25,7 @@ export default function UnifiedPage() {
 	const query = params.get("q") ?? "";
 	const label = params.get("label") ?? "INBOX";
 	const [text, setText] = useState(query);
+	useEffect(() => setText(query), [query]);
 
 	const threads = useInfiniteQuery({
 		queryKey: ["unified", label, query],
@@ -89,7 +90,7 @@ export default function UnifiedPage() {
 					<select
 						aria-label="Folder"
 						value={label}
-						onChange={(event) => go({ q: query, label: event.target.value })}
+						onChange={(event) => go({ q: "", label: event.target.value })}
 						className="h-10 rounded-md border bg-transparent px-2 text-sm"
 					>
 						{FOLDERS.map(([id, name]) => (
