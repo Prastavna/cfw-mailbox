@@ -1587,7 +1587,9 @@ mailbox.patch("/filters/:filterId", async (c) => {
 		await checkFilterAssignee(c, body.actions);
 		checkFilterForwarding(c, body.actions);
 	}
-	const filter = unwrap(await mailboxStub(c).updateFilter(c.req.param("filterId"), body));
+	const filter = unwrap(
+		await mailboxStub(c).updateFilter(c.req.param("filterId"), body, c.get("identity").email),
+	);
 	await audit(c, "filter.updated", filter.id, {
 		mailboxId,
 		changed: Object.keys(body),

@@ -5441,6 +5441,7 @@ export class MailboxDO extends DurableObject<Env> {
 	async updateFilter(
 		id: string,
 		patch: { query?: string; actions?: FilterActions; enabled?: boolean },
+		updatedBy: string | null = null,
 	): Promise<Result<MailFilter>> {
 		const row = this.sql
 			.exec<{ query: string; actions: string; enabled: number; position: number; created_at: number }>(
@@ -5452,11 +5453,15 @@ export class MailboxDO extends DurableObject<Env> {
 		const checked = this.checkFilter(patch.query ?? row.query, patch.actions ?? normalizeFilterActions(JSON.parse(row.actions)));
 		if (!checked.ok) return checked;
 		const enabled = patch.enabled === undefined ? row.enabled !== 0 : patch.enabled;
+		// Whoever last directs a rule's actions is the author delivery re-checks,
+		// so a member can't leave egress behind under someone else's name.
+		const author = patch.actions !== undefined && updatedBy ? normalizeAddress(updatedBy) : null;
 		this.sql.exec(
-			"UPDATE filters SET query = ?, actions = ?, enabled = ? WHERE id = ?",
+			"UPDATE filters SET query = ?, actions = ?, enabled = ?, created_by = coalesce(?, created_by) WHERE id = ?",
 			checked.value.query,
 			JSON.stringify(checked.value.actions),
 			enabled ? 1 : 0,
+			author,
 			id,
 		);
 		return ok({
