@@ -1,6 +1,7 @@
 import {
 	ADDRESS_BOOK_LIMITS,
 	ALL_MAIL,
+	ASSIGNED_MAIL,
 	type ApprovalDetail,
 	type ApprovalStatus,
 	type ApprovalSummary,
@@ -106,6 +107,18 @@ interface StoredThread {
 	/** When a woken snooze put it back at the top. */
 	bumpedAt: number;
 	snoozedUntil: number | null;
+	/** The member who owns the conversation, or null. */
+	assignedTo: string | null;
+	notes: StoredNote[];
+}
+
+/** An internal note on a conversation, mirroring thread_notes. */
+export interface StoredNote {
+	id: string;
+	threadId: string;
+	author: string;
+	body: string;
+	createdAt: number;
 }
 
 /** A token's send waiting for a person, mirroring the approvals table. */
@@ -330,6 +343,7 @@ export class DemoMailbox {
 			deliveryStatus: delivery.status,
 			opened: delivery.opened,
 			clicked: delivery.clicked,
+			assignedTo: thread.assignedTo,
 		};
 	}
 
@@ -365,11 +379,14 @@ export class DemoMailbox {
 			.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) : a.type === "system" ? -1 : 1));
 	}
 
-	listThreads(labelId: string, cursor: string | undefined, limit: number): ThreadPage {
+	listThreads(labelId: string, cursor: string | undefined, limit: number, viewer = ""): ThreadPage {
 		const hidden = hiddenLabelsFor(labelId);
-		const threads = this.allSummaries().filter(
-			(t) => (labelId === ALL_MAIL || t.labelIds.includes(labelId)) && !t.labelIds.some((x) => hidden.includes(x)),
-		);
+		const threads = this.allSummaries().filter((t) => {
+			if (labelId === ASSIGNED_MAIL) {
+				return !!viewer && t.assignedTo?.toLowerCase() === viewer.toLowerCase() && !t.labelIds.some((x) => hidden.includes(x));
+			}
+			return (labelId === ALL_MAIL || t.labelIds.includes(labelId)) && !t.labelIds.some((x) => hidden.includes(x));
+		});
 		return this.page(threads, cursor, limit);
 	}
 
@@ -377,7 +394,47 @@ export class DemoMailbox {
 		const thread = this.summary(threadId);
 		if (!thread) return null;
 		const messages = this.messagesOf(threadId).sort((a, b) => a.sentAt - b.sentAt || a.receivedAt - b.receivedAt);
-		return { thread, messages: messages.map((m) => this.detail(m)), earlierCursor: null };
+		return { thread, messages: messages.map((m) => this.detail(m)), earlierCursor: null, notes: this.threads.get(threadId)?.notes ?? [] };
+	}
+
+	/** Gives a conversation to a member (or clears it). */
+	assignThread(threadId: string, to: string | null): void {
+		const thread = this.threads.get(threadId);
+		if (!thread) throw new HttpError(404, "Conversation not found");
+		thread.assignedTo = to === null ? null : to.trim().toLowerCase();
+		this.changed([threadId]);
+	}
+
+	addThreadNote(threadId: string, author: string, body: string): StoredNote {
+		const thread = this.threads.get(threadId);
+		if (!thread) throw new HttpError(404, "Conversation not found");
+		const text = body.trim();
+		if (!text) throw new HttpError(400, "A note can't be empty");
+		const note = { id: `note-${uid().slice(0, 8)}`, threadId, author: author.trim().toLowerCase(), body: text, createdAt: Date.now() };
+		thread.notes.push(note);
+		this.changed([threadId]);
+		return note;
+	}
+
+	deleteThreadNote(threadId: string, noteId: string, actor: string, moderate: boolean): void {
+		const thread = this.threads.get(threadId);
+		const note = thread?.notes.find((n) => n.id === noteId);
+		if (!thread || !note) throw new HttpError(404, "Note not found");
+		if (!moderate && note.author !== actor.trim().toLowerCase()) throw new HttpError(403, "You can only delete your own notes");
+		thread.notes = thread.notes.filter((n) => n.id !== noteId);
+		this.changed([threadId]);
+	}
+
+	clearAssignments(address: string): void {
+		const wanted = address.trim().toLowerCase();
+		const changed: string[] = [];
+		for (const thread of this.threads.values()) {
+			if (thread.assignedTo?.toLowerCase() === wanted) {
+				thread.assignedTo = null;
+				changed.push(thread.id);
+			}
+		}
+		this.changed(changed);
 	}
 
 	detail(m: StoredMessage): MessageDetail {
@@ -409,16 +466,42 @@ export class DemoMailbox {
 
 	// ---- Search ----------------------------------------------------------------
 
-	search(query: string, cursor: string | undefined, limit: number, tzOffsetMinutes: number): ThreadPage {
+	search(query: string, cursor: string | undefined, limit: number, tzOffsetMinutes: number, viewer = ""): ThreadPage {
 		const parsed = parseSearch(query);
 		if (!parsed.length) return { threads: [], nextCursor: null };
-		const { scope, groups } = this.scopeOf(parsed);
+		const scoped = this.scopeOf(parsed);
+		const scope = scoped.scope;
+		// Assignment belongs to the conversation, so handle it after the message match.
+		const assigned: SearchTerm[] = [];
+		const groups = scoped.groups.filter((group) => {
+			if (group.length === 1 && group[0]!.key === "assigned") {
+				assigned.push(group[0]!);
+				return false;
+			}
+			return true;
+		});
 		const hidden = scope === "ANYWHERE" ? [] : hiddenLabelsFor(scope === "ALL" ? ALL_MAIL : scope);
 		const matching = new Set<string>();
-		for (const m of this.messages.values()) if (this.matches(m, groups, tzOffsetMinutes)) matching.add(m.threadId);
+		if (groups.length) {
+			for (const m of this.messages.values()) if (this.matches(m, groups, tzOffsetMinutes)) matching.add(m.threadId);
+		} else {
+			for (const id of this.threads.keys()) matching.add(id);
+		}
+		const assignedOk = (t: ThreadSummary) =>
+			assigned.every((term) => {
+				const actual = t.assignedTo?.toLowerCase() ?? null;
+				const result =
+					term.value === "none"
+						? actual === null
+						: term.value === "any"
+							? actual !== null
+							: actual === (term.value === "me" ? viewer.toLowerCase() : term.value);
+				return result !== term.negate;
+			});
 		const threads = this.allSummaries().filter(
 			(t) =>
 				matching.has(t.id) &&
+				assignedOk(t) &&
 				(scope === "ALL" || scope === "ANYWHERE" || t.labelIds.includes(scope)) &&
 				!t.labelIds.some((x) => hidden.includes(x)),
 		);
@@ -539,6 +622,9 @@ export class DemoMailbox {
 				if (b === null) return false;
 				return t.key === "larger" ? size > b : size < b;
 			}
+			case "assigned":
+				// Handled on the thread, not per message (see search()).
+				return false;
 		}
 	}
 
@@ -1141,7 +1227,7 @@ export class DemoMailbox {
 
 	newThread(): string {
 		const id = `thr-${uid().slice(0, 12)}`;
-		this.threads.set(id, { id, bumpedAt: 0, snoozedUntil: null });
+		this.threads.set(id, { id, bumpedAt: 0, snoozedUntil: null, assignedTo: null, notes: [] });
 		return id;
 	}
 

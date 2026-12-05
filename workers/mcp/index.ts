@@ -117,6 +117,7 @@ function threadSummary(t: ThreadSummary) {
 		lastMessageAt: iso(t.lastMessageAt),
 		snoozedUntil: t.snoozedUntil === null ? null : iso(t.snoozedUntil),
 		scheduledFor: t.scheduledFor === null ? null : iso(t.scheduledFor),
+		assignedTo: t.assignedTo,
 	};
 }
 
@@ -173,7 +174,7 @@ function buildServer(env: Env, principal: Principal): McpServer {
 			description: "List conversations in a folder or label, newest first. Use search_threads for anything more specific.",
 			inputSchema: z.object({
 				mailboxId: mailboxArg,
-				label: z.string().default("INBOX").describe("INBOX, SENT, DRAFT, SPAM, TRASH, ALL, or a label name"),
+				label: z.string().default("INBOX").describe("INBOX, SENT, DRAFT, SPAM, TRASH, ALL, ASSIGNED, or a label name"),
 				limit: z.number().int().min(1).max(50).default(20),
 				cursor: z.string().optional().describe("nextCursor from the previous page"),
 			}),
@@ -181,7 +182,7 @@ function buildServer(env: Env, principal: Principal): McpServer {
 		async ({ mailboxId, label, limit, cursor }) =>
 			run(async () => {
 				const { stub } = await access(env, principal, mailboxId, "read");
-				const page = await stub.listThreads({ labelId: await labelIdFor(stub, label), limit, cursor });
+				const page = await stub.listThreads({ labelId: await labelIdFor(stub, label), limit, cursor, viewer: principal.email });
 				return { threads: page.threads.map(threadSummary), nextCursor: page.nextCursor };
 			}),
 	);
@@ -190,7 +191,7 @@ function buildServer(env: Env, principal: Principal): McpServer {
 		"search_threads",
 		{
 			description:
-				"Search with Gmail-style operators: words, \"exact phrase\", from:, to:, subject:, filename:, has:attachment, in:inbox, is:unread, after:2026/01/01, larger:1M, label:name.",
+				"Search with Gmail-style operators: words, \"exact phrase\", from:, to:, subject:, filename:, has:attachment, in:inbox, is:unread, after:2026/01/01, larger:1M, label:name, assigned:me.",
 			inputSchema: z.object({
 				mailboxId: mailboxArg,
 				query: z.string().min(1).describe("Gmail-style search query"),
@@ -202,7 +203,7 @@ function buildServer(env: Env, principal: Principal): McpServer {
 		async ({ mailboxId, query, limit, cursor, tzOffsetMinutes }) =>
 			run(async () => {
 				const { stub } = await access(env, principal, mailboxId, "read");
-				const page = must(await stub.search({ query, limit, cursor, tzOffsetMinutes }));
+				const page = must(await stub.search({ query, limit, cursor, tzOffsetMinutes, viewer: principal.email }));
 				return { threads: page.threads.map(threadSummary), nextCursor: page.nextCursor };
 			}),
 	);

@@ -10,6 +10,7 @@ import { cn } from "~/lib/utils";
 
 const FOLDERS = [
 	["INBOX", "Inbox"],
+	["ASSIGNED", "Assigned to me"],
 	["ALL", "All Mail"],
 	["STARRED", "Starred"],
 	["SENT", "Sent"],

@@ -40,7 +40,11 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | GET | `/api/mailboxes/:id/labels` | mailbox member (with total/unread counts) |
 | GET | `/api/mailboxes/:id/threads?label=INBOX&cursor=&limit=` | mailbox member |
 | GET | `/api/mailboxes/:id/threads?q=from:alice budget&tz=-60` | mailbox member (search; `tz` is the browser's timezone offset) |
-| GET | `/api/mailboxes/:id/threads/:threadId[?before=]` | mailbox member (newest 50 messages; pass `earlierCursor` as `before` for the next page) |
+| GET | `/api/mailboxes/:id/threads/:threadId[?before=]` | mailbox member (newest 50 messages; pass `earlierCursor` as `before` for the next page; internal notes are omitted for a viewer) |
+| GET | `/api/mailboxes/:id/members` | mailbox member (everyone who can open the mailbox, for assignment) |
+| POST | `/api/mailboxes/:id/threads/:threadId/assign` `{to}` | mailbox member (`to` is a member's address, or `null` to unassign; viewers refused) |
+| POST | `/api/mailboxes/:id/threads/:threadId/notes` `{body}` | mailbox member (plain text, at most 4000 characters) |
+| DELETE | `/api/mailboxes/:id/threads/:threadId/notes/:noteId` | the note's author or a mailbox owner |
 | GET | `/api/mailboxes/:id/messages/:messageId/attachments/:attachmentId[?inline=1\|preview=1]` | mailbox member (`preview` serves safe types inline) |
 | GET | `/api/mailboxes/:id/messages/:messageId/attachments.zip` | mailbox member (every attachment as a ZIP) |
 | GET | `/api/mailboxes/:id/messages/:messageId/raw` | mailbox member ("Show original") |
@@ -115,7 +119,7 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | POST | `/api/push/subscription/remove` `{endpoint}` | signed in |
 | POST | `/api/push/test` `{endpoint}` | signed in (sends a sample notification) |
 
-`threads?label=` takes a label ID or `ALL` (All Mail). Threads in Trash, Spam or the Screener are hidden from the other views and from the counts (Trash still shows everything trashed).
+`threads?label=` takes a label ID, `ALL` (All Mail), or `ASSIGNED` (the caller's own assignments). Threads in Trash, Spam or the Screener are hidden from the other views and from the counts (Trash still shows everything trashed).
 
 ## Aliases and catch-all
 
@@ -236,4 +240,4 @@ A snapshot is self-contained: `manifest.json` (settings, user labels, filters, b
 
 `GET /api/admin/audit` returns newest first and accepts `action`, `actor` (person or token), `target`, `q` (matches actor, target, detail or action), `since`/`until` (ms since epoch, `until` exclusive), `before` (for paging) and `limit` (default 100, at most 5000). `GET /api/admin/audit/export` takes the same filters and `format=csv` or `format=json`, and answers a downloadable file.
 
-Actions cover the directory (domains, mailboxes, aliases, members, tokens, webhooks), mailbox settings, labels, filters, imports and exports, downloaded mail, webhook tests and delivery retries, mailbox snapshots and restores, and refused or failed admin requests (`admin.denied` / `admin.failed`). Rows carry the actor and, for a token, its ID; details are small and never include mail bodies or secrets. The newest 5000 rows are kept; older rows are pruned on write.
+Actions cover the directory (domains, mailboxes, aliases, members, tokens, webhooks), mailbox settings, labels, filters, imports and exports, downloaded mail, webhook tests and delivery retries, mailbox snapshots and restores, conversation assignments, and refused or failed admin requests (`admin.denied` / `admin.failed`). Rows carry the actor and, for a token, its ID; details are small and never include mail bodies or secrets. The newest 5000 rows are kept; older rows are pruned on write.

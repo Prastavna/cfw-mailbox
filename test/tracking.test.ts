@@ -345,6 +345,13 @@ describe("migration", () => {
 			// v20 added the idempotency key store and v21 draft versions.
 			sql.exec("DROP TABLE idempotency_keys");
 			sql.exec("ALTER TABLE messages DROP COLUMN version");
+			// v22 added the restore columns to `imports`, which is dropped above with
+			// the v18 table, and v23 team triage.
+			sql.exec("DROP TABLE thread_notes");
+			sql.exec("DROP INDEX IF EXISTS idx_threads_assigned");
+			sql.exec("ALTER TABLE threads DROP COLUMN assigned_to");
+			sql.exec("ALTER TABLE threads DROP COLUMN assigned_at");
+			sql.exec("ALTER TABLE threads DROP COLUMN assigned_by");
 			// v19 added analytics indexes on tables that already existed.
 			for (const index of ["idx_messages_sent_at", "idx_messages_received_at", "idx_messages_from", "idx_delivery_events_type"]) {
 				sql.exec(`DROP INDEX IF EXISTS ${index}`);
@@ -369,6 +376,12 @@ describe("migration", () => {
 			expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'screener_senders'").toArray()).toHaveLength(1);
 			expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'imports'").toArray()).toHaveLength(1);
 			expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'idempotency_keys'").toArray()).toHaveLength(1);
+			expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'thread_notes'").toArray()).toHaveLength(1);
+			const threadColumns = sql
+				.exec<{ name: string }>("PRAGMA table_info(threads)")
+				.toArray()
+				.map((r) => r.name);
+			expect(threadColumns).toContain("assigned_to");
 			expect(sql.exec("SELECT id FROM labels WHERE id = 'SCREENER'").toArray()).toHaveLength(1);
 			expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = 'message_opens_cleanup'").toArray()).toHaveLength(1);
 			expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = 'delivery_events_cleanup'").toArray()).toHaveLength(1);

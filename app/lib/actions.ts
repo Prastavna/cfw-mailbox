@@ -3,7 +3,9 @@ import { useCallback, useMemo } from "react";
 import { toast } from "sonner";
 import {
 	ALL_MAIL,
+	ASSIGNED_MAIL,
 	invertChanges,
+	type AssignThreadResult,
 	type BlockedSender,
 	type Label,
 	type LabelInput,
@@ -56,6 +58,8 @@ export function belongsTo(listLabelId: string, labelIds: string[]): boolean {
 		return searchesHiddenFolders(parseSearch(listLabelId.slice(7))) || belongsTo(ALL_MAIL, labelIds);
 	}
 	if (listLabelId === ALL_MAIL) return !labelIds.includes("TRASH") && !labelIds.includes("SPAM") && !labelIds.includes("SCREENER");
+	// "Assigned to me" is a property of the conversation, not a label; label changes keep it there.
+	if (listLabelId === ASSIGNED_MAIL) return !labelIds.includes("TRASH") && !labelIds.includes("SPAM") && !labelIds.includes("SCREENER");
 	return labelIds.includes(listLabelId) && !hiddenIn(listLabelId).some((l) => labelIds.includes(l));
 }
 
@@ -106,6 +110,7 @@ export function useMailActions(mailboxId: string) {
 					return {
 						thread: { ...detail.thread, labelIds, unread: labelIds.includes("UNREAD") },
 						earlierCursor: detail.earlierCursor,
+						notes: detail.notes,
 						messages: detail.messages.map((m, i) => {
 							const latestOnly = add.filter((l) => (l !== "STARRED" && l !== "UNREAD") || i === last);
 							return { ...m, labelIds: applyDelta(m.labelIds, latestOnly, remove) };
@@ -325,6 +330,44 @@ export function useMailActions(mailboxId: string) {
 		[mailboxId],
 	);
 
+	// ---- Team triage -----------------------------------------------------------
+
+	/** Gives one conversation to a member (or clears it), updating every cached list. */
+	const assign = useCallback(
+		async (threadId: string, to: string | null): Promise<boolean> => {
+			const saved = snapshot();
+			queryClient.setQueryData<ThreadDetail>(queryKeys.thread(mailboxId, threadId), (detail) =>
+				detail ? { ...detail, thread: { ...detail.thread, assignedTo: to } } : detail,
+			);
+			for (const [key, data] of queryClient.getQueriesData<InfiniteData<ThreadPage>>({ queryKey: [...prefix, "threads"] })) {
+				if (!data) continue;
+				queryClient.setQueryData<InfiniteData<ThreadPage>>(key, {
+					...data,
+					pages: data.pages.map((page) => ({
+						...page,
+						threads: page.threads.map((thread) => (thread.id === threadId ? { ...thread, assignedTo: to } : thread)),
+					})),
+				});
+			}
+			try {
+				await apiFetch<AssignThreadResult>(`/mailboxes/${mailboxId}/threads/${threadId}/assign`, {
+					method: "POST",
+					body: JSON.stringify({ to }),
+				});
+				toast(to ? `Assigned to ${to}.` : "Unassigned.");
+				return true;
+			} catch (err) {
+				restore(saved);
+				toast.error(`Couldn't assign: ${(err as Error).message}`);
+				return false;
+			} finally {
+				// The "Assigned to me" list gains or loses a row, so refetch rather than patch.
+				resync();
+			}
+		},
+		[snapshot, queryClient, mailboxId, prefix, restore, resync],
+	);
+
 	// ---- Labels ----------------------------------------------------------------
 
 	const createLabel = useCallback(
@@ -366,8 +409,23 @@ export function useMailActions(mailboxId: string) {
 			deleteLabel,
 			blockSender,
 			unblockSender,
+			assign,
 		}),
-		[modify, modifyAll, modifyMessage, deleteForever, emptyLabel, snooze, unsnooze, createLabel, updateLabel, deleteLabel, blockSender, unblockSender],
+		[
+			modify,
+			modifyAll,
+			modifyMessage,
+			deleteForever,
+			emptyLabel,
+			snooze,
+			unsnooze,
+			createLabel,
+			updateLabel,
+			deleteLabel,
+			blockSender,
+			unblockSender,
+			assign,
+		],
 	);
 }
 

@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import type { ApiError, ApprovalCount, Label, MailboxEvent, Me, ThreadDetail, ThreadPage, UpdateInfo } from "../../shared/api";
+import type { ApiError, ApprovalCount, Label, MailboxEvent, Me, Member, ThreadDetail, ThreadPage, UpdateInfo } from "../../shared/api";
 import { noteResponseSource } from "./connection";
 import { API_REDIRECT, handleExpiredSession, isSessionExpired } from "./session";
 
@@ -50,6 +50,7 @@ export const queryKeys = {
 	labels: (mailboxId: string) => ["mailbox", mailboxId, "labels"] as const,
 	threads: (mailboxId: string, labelId: string) => ["mailbox", mailboxId, "threads", labelId] as const,
 	thread: (mailboxId: string, threadId: string) => ["mailbox", mailboxId, "thread", threadId] as const,
+	members: (mailboxId: string) => ["mailbox", mailboxId, "members"] as const,
 	delivery: (mailboxId: string, messageId: string) => ["mailbox", mailboxId, "delivery", messageId] as const,
 	approvals: (mailboxId: string) => ["mailbox", mailboxId, "approvals"] as const,
 	approvalCount: (mailboxId: string) => ["mailbox", mailboxId, "approvals", "count"] as const,
@@ -118,6 +119,15 @@ export function useThread(mailboxId: string, threadId: string) {
 	return useQuery({
 		queryKey: queryKeys.thread(mailboxId, threadId),
 		queryFn: () => apiFetch<ThreadDetail>(`/mailboxes/${mailboxId}/threads/${threadId}`),
+	});
+}
+
+/** Everyone who can work in this mailbox, for the assignment menu. */
+export function useMailboxMembers(mailboxId: string) {
+	return useQuery({
+		queryKey: queryKeys.members(mailboxId),
+		queryFn: () => apiFetch<Member[]>(`/mailboxes/${mailboxId}/members`),
+		staleTime: 60_000,
 	});
 }
 

@@ -8,7 +8,7 @@ import { sidebarPages, sidebarPanels } from "~/components/extensions/registry";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "~/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
 import type { MailActions } from "~/lib/actions";
-import { usePendingApprovalCount, useUpdateStatus } from "~/lib/api";
+import { useMailboxMembers, useMe, usePendingApprovalCount, useUpdateStatus } from "~/lib/api";
 import { useSettings } from "~/lib/compose-store";
 import { useReadyExtensions } from "~/lib/extensions";
 import { type Folder, SYSTEM_FOLDERS, UserLabelIcon } from "~/lib/folders";
@@ -32,7 +32,7 @@ const LABELS_COLLAPSED_KEY = "cfw-mailbox:labels-collapsed";
 const MORE_FOLDERS_KEY = "cfw-mailbox:more-folders-open";
 
 /** These stay on show; every other system folder waits under "More". */
-const PRIMARY_FOLDERS = new Set(["inbox", "starred", "snoozed", "sent", "drafts"]);
+const PRIMARY_FOLDERS = new Set(["inbox", "starred", "snoozed", "assigned", "sent", "drafts"]);
 
 function countFor(label: Label | undefined, mode: "unread" | "total" | "none"): number {
 	if (!label || mode === "none") return 0;
@@ -75,6 +75,11 @@ export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onC
 	// The Screener appears once it's switched on, or while it still holds mail after being switched off.
 	const { data: settings } = useSettings(mailboxId);
 	const showScreener = !!settings?.screener || (labels?.find((l) => l.id === "SCREENER")?.total ?? 0) > 0;
+	// "Assigned to me" is for mailboxes more than one person works in. An admin
+	// can open a mailbox without a membership row, so count the signed-in person too.
+	const { data: members } = useMailboxMembers(mailboxId);
+	const { data: me } = useMe();
+	const showAssigned = new Set([...(members ?? []).map((m) => m.userEmail), me?.email ?? ""]).size > 1;
 
 	// Read after mount: the app renders on the server first, where storage doesn't exist.
 	useEffect(() => {
@@ -183,7 +188,9 @@ export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onC
 		</DropdownMenu>
 	);
 
-	const folders = SYSTEM_FOLDERS.filter((f) => f.slug !== "screener" || showScreener);
+	const folders = SYSTEM_FOLDERS.filter(
+		(f) => (f.slug !== "screener" || showScreener) && (f.slug !== "assigned" || showAssigned),
+	);
 	const folderRow = (f: Folder) =>
 		item(`/mail/${mailboxId}/${f.slug}`, f.name, f.icon, countFor(labels?.find((l) => l.id === f.labelId), f.count));
 	const primaryFolders = folders.filter((f) => PRIMARY_FOLDERS.has(f.slug));

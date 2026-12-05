@@ -40,6 +40,7 @@ export const SEARCH_KEYS = [
 	"newer_than",
 	"larger",
 	"smaller",
+	"assigned",
 ] as const;
 export type SearchKey = (typeof SEARCH_KEYS)[number];
 

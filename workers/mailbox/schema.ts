@@ -570,4 +570,27 @@ export const MAILBOX_MIGRATIONS: readonly Migration[] = [
 			ALTER TABLE imports ADD COLUMN restore_metadata INTEGER NOT NULL DEFAULT 0;
 		`,
 	},
+	{
+		version: 23,
+		name: "team triage",
+		sql: `
+			-- One person at a time owns a conversation. The address is a mailbox
+			-- member; removing that member clears their assignments.
+			ALTER TABLE threads ADD COLUMN assigned_to TEXT;
+			ALTER TABLE threads ADD COLUMN assigned_at INTEGER;
+			ALTER TABLE threads ADD COLUMN assigned_by TEXT;
+			CREATE INDEX idx_threads_assigned ON threads(assigned_to, last_message_at) WHERE assigned_to IS NOT NULL;
+
+			-- Internal notes belong to the conversation, follow its lifecycle, and are
+			-- never part of an mbox export. The body is plain text.
+			CREATE TABLE thread_notes (
+				id TEXT PRIMARY KEY,
+				thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+				author TEXT NOT NULL,
+				body TEXT NOT NULL,
+				created_at INTEGER NOT NULL
+			);
+			CREATE INDEX idx_thread_notes_thread ON thread_notes(thread_id, created_at);
+		`,
+	},
 ];

@@ -60,6 +60,16 @@ Each message is parsed with `postal-mime` and stored through `importMessage`, wh
 
 `MailboxDO.getThread` returns the newest 50 messages of a conversation, oldest first, plus an `earlierCursor` for the page before it. The query uses `(sent_at, received_at, id)` as a keyset, so loading earlier pages stays an index scan and never loads a thousand bodies (or their R2 HTML) into one request. The reader shows **Load earlier messages** while a cursor remains. Attachments are fetched only for the messages in the page.
 
+## Team triage
+
+Migration v23 adds `threads.assigned_to`, `assigned_at` and `assigned_by`, plus a `thread_notes` table. Assignment is one member per conversation and survives new messages, because it lives on the thread rather than on a message. `POST /threads/:id/assign` checks the target against `RegistryDO.listMembers`: the caller can always take a conversation themselves (an administrator can open a mailbox without a membership row), anyone else must be a member or owner, and a viewer is refused. Removing a member, demoting them to viewer, or deleting the mailbox clears their assignments so work never points at someone who cannot see it.
+
+`GET /threads?label=ASSIGNED` selects threads whose assignee is the caller; `assigned:me`, `assigned:none`, `assigned:any` and `assigned:<address>` are search terms compiled against the thread, so they work with every other operator. The list summary carries `assignedTo` and the row shows the assignee's initial.
+
+Notes are plain text in `thread_notes`, ordered oldest first and returned with `ThreadDetail.notes`; the API caps each note at 4000 characters and each conversation at 200 notes. Owners and members can read and write them; the API returns an empty `notes` list to a viewer. Deleting needs the author or an owner (`forbidden` otherwise). Notes are not mail: they are not searched, not exported in mbox or `.eml`, and not part of a mailbox snapshot. Deleting the last message of a thread removes its notes with the thread, explicitly, because foreign keys may not be enforced.
+
+Assigning a conversation is recorded in the audit log as `thread.assigned`, with the conversation ID as the target and `{mailboxId, to}` as the detail; notes are not audited.
+
 ## How sending works
 
 1. A draft is a message with the `DRAFT` label, saved as you type. Every save bumps its `version`, and a save carrying an older version is refused, so two open tabs can't overwrite each other. A reply or forward joins the original's thread and records `In-Reply-To`/`References`; a forward also copies the original's attachments. The quoted text is kept out of the editor and appended as one block marked `gmail_quote`, so it folds away in Gmail and here.
@@ -119,7 +129,7 @@ A restore is an ordinary mbox import whose source is the snapshot (`imports.rest
 
 ## Audit log
 
-`audit_log` (registry migration v10) is append-only and outlives the thing it names. A row records the actor's email, whether a person or an API token made the change (and which token), the target (a domain, mailbox ID, alias address, token ID, filter ID, snapshot ID…), small non-secret details, and the time. It covers every directory change (domains, mailboxes, aliases, members, tokens, webhooks), mailbox settings, labels, filters, imports and exports, downloaded messages and attachments, webhook tests and delivery retries, snapshot creation/download/deletion and mailbox restores. Refused and failed admin requests are recorded by the API's error handler as `admin.denied` (403) or `admin.failed` (any other error on a mutating admin route), with the method, status and reason. Mail bodies and secrets never go in it.
+`audit_log` (registry migration v10) is append-only and outlives the thing it names. A row records the actor's email, whether a person or an API token made the change (and which token), the target (a domain, mailbox ID, alias address, token ID, filter ID, snapshot ID…), small non-secret details, and the time. It covers every directory change (domains, mailboxes, aliases, members, tokens, webhooks), mailbox settings, labels, filters, imports and exports, downloaded messages and attachments, webhook tests and delivery retries, snapshot creation/download/deletion and mailbox restores, and conversation assignments. Refused and failed admin requests are recorded by the API's error handler as `admin.denied` (403) or `admin.failed` (any other error on a mutating admin route), with the method, status and reason. Mail bodies, note bodies and secrets never go in it.
 
 The log keeps the newest 5000 rows and prunes older ones on write. `GET /api/admin/audit` filters by action, actor, target, a free-text `q`, and a date range; the same filters feed `/api/admin/audit/export` as CSV or JSON. A failed audit write is logged and does not fail the action.
 

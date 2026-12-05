@@ -21,6 +21,8 @@ export interface SearchContext {
 	now: number;
 	/** The browser's `Date#getTimezoneOffset()`, so dates mean the user's local midnight. */
 	tzOffsetMinutes: number;
+	/** The signed-in person's address, for `assigned:me`. */
+	viewer: string;
 }
 
 const FOLDERS: Record<string, string> = {
@@ -171,6 +173,14 @@ export function compileSearch(query: SearchQuery, ctx: SearchContext): CompiledS
 				const size = parseSize(t.value);
 				if (size === null) return NOTHING;
 				return t.key === "larger" ? `m.size > ?${bind(size)}` : `m.size < ?${bind(size)}`;
+			}
+			case "assigned": {
+				// Assignment is a property of the conversation, not of one message.
+				if (t.value === "any") return "EXISTS (SELECT 1 FROM threads a WHERE a.id = m.thread_id AND a.assigned_to IS NOT NULL)";
+				if (t.value === "none") return "EXISTS (SELECT 1 FROM threads a WHERE a.id = m.thread_id AND a.assigned_to IS NULL)";
+				const who = t.value === "me" ? ctx.viewer : t.value;
+				if (!who) return NOTHING;
+				return `EXISTS (SELECT 1 FROM threads a WHERE a.id = m.thread_id AND a.assigned_to = ?${bind(who.toLowerCase())})`;
 			}
 		}
 	};

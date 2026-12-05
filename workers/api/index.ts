@@ -6,6 +6,7 @@ import {
 	type ApprovalCount,
 	type ApprovalDetail,
 	type ApprovalSummary,
+	type AssignThreadResult,
 	type AuditEntry,
 	type Contact,
 	type CreateApiTokenResponse,
@@ -39,9 +40,11 @@ import {
 	type Scope,
 	type SendResult,
 	type ThreadDetail,
+	type ThreadNote,
 	type ThreadPage,
 	type UnifiedThreadPage,
 	UNDO_SEND_CHOICES,
+	THREAD_NOTE_MAX_LENGTH,
 } from "../../shared/api";
 import { addressInDomains, domainOf, isValidAddress, isValidDomain, normalizeAddress } from "../../shared/address";
 import { checkOutboundUrl } from "../../shared/outbound-url";
@@ -211,6 +214,11 @@ const SnoozeBody = z.object({
 	until: Timestamp,
 });
 const ThreadIdsBody = z.object({ threadIds: z.array(Id).min(1).max(500) });
+/** Triage: who a conversation belongs to, and the notes kept on it. */
+const AssignThreadBody = z.object({ to: addressSchema.nullable() });
+const ThreadNoteBody = z.object({
+	body: z.string().trim().min(1, "A note can't be empty").max(THREAD_NOTE_MAX_LENGTH),
+});
 const FilterBody = z.object({
 	query: z.string().trim().min(1, "A filter needs search criteria").max(MAX_QUERY_LENGTH),
 	actions: z.object({
@@ -421,7 +429,7 @@ const heavy = (c: Context<AppEnv>) => rateLimit(c.env.HEAVY_LIMITER, c.get("iden
 
 function unwrap<T>(result: Result<T>): T {
 	if (result.ok) return result.value;
-	const status = { not_found: 404, conflict: 409, invalid: 400, too_large: 413, rejected: 422, unavailable: 503 } as const;
+	const status = { not_found: 404, conflict: 409, invalid: 400, too_large: 413, rejected: 422, unavailable: 503, forbidden: 403 } as const;
 	throw new HttpError(status[result.code], result.message);
 }
 
@@ -581,8 +589,8 @@ api.get("/unified/threads", async (c) => {
 			const stub = getMailbox(c.env, entry.id);
 			const page =
 				q !== undefined
-					? await stub.search({ query: q, cursor, limit, tzOffsetMinutes: tz })
-					: ({ ok: true, value: await stub.listThreads({ labelId: label, cursor, limit }) } as const);
+					? await stub.search({ query: q, cursor, limit, tzOffsetMinutes: tz, viewer: identity.email })
+					: ({ ok: true, value: await stub.listThreads({ labelId: label, cursor, limit, viewer: identity.email }) } as const);
 			if (!page.ok) throw new HttpError(400, page.message);
 			return { entry, page: page.value };
 		}),
@@ -754,6 +762,8 @@ admin.put("/mailboxes/:id/members", async (c) => {
 	const { email, role } = await parseBody(c.req.raw, SetMemberBody);
 	const id = c.req.param("id");
 	const saved = unwrap(await getRegistry(c.env).setMember(id, email, role));
+	// A viewer can't take work, so nothing should stay assigned to them.
+	if (role === "viewer") await getMailbox(c.env, id).clearAssignments(saved.userEmail);
 	await audit(c, "member.added", id, { email: saved.userEmail, role: saved.role });
 	return c.json(saved);
 });
@@ -761,8 +771,9 @@ admin.delete("/mailboxes/:id/members/:email", async (c) => {
 	const id = c.req.param("id");
 	const email = normalizeAddress(c.req.param("email"));
 	unwrap(await getRegistry(c.env).removeMember(id, email));
-	// The former member's queued sends must not outlive their access.
+	// The former member's queued sends and assignments must not outlive their access.
 	await getMailbox(c.env, id).cancelQueuedSends(email);
+	await getMailbox(c.env, id).clearAssignments(email);
 	await getMailbox(c.env, id).revokeSockets(email);
 	await audit(c, "member.removed", id, { email });
 	return c.body(null, 204);
@@ -1106,9 +1117,19 @@ mailbox.get("/threads", async (c) => {
 	if (!q.success) throw new HttpError(400, q.error.issues.map((i) => i.message).join("; "));
 	const { label, q: query, tz, cursor, limit } = q.data;
 	if (query !== undefined) {
-		return c.json<ThreadPage>(unwrap(await mailboxStub(c).search({ query, cursor, limit, tzOffsetMinutes: tz })));
+		return c.json<ThreadPage>(
+			unwrap(
+				await mailboxStub(c).search({
+					query,
+					cursor,
+					limit,
+					tzOffsetMinutes: tz,
+					viewer: c.get("identity").email,
+				}),
+			),
+		);
 	}
-	return c.json<ThreadPage>(await mailboxStub(c).listThreads({ labelId: label, cursor, limit }));
+	return c.json<ThreadPage>(await mailboxStub(c).listThreads({ labelId: label, cursor, limit, viewer: c.get("identity").email }));
 });
 
 mailbox.get("/threads/:threadId", async (c) => {
@@ -1118,7 +1139,51 @@ mailbox.get("/threads/:threadId", async (c) => {
 	}
 	const thread = await mailboxStub(c).getThread(c.req.param("threadId"), before);
 	if (!thread) throw new HttpError(404, "Thread not found");
-	return c.json<ThreadDetail>(thread);
+	// Internal notes belong to the people who work in the mailbox, not a read-only delegate.
+	return c.json<ThreadDetail>(c.get("role") === "viewer" ? { ...thread, notes: [] } : thread);
+});
+
+// ---- Team triage -----------------------------------------------------------
+
+/** Who can work in this mailbox, for the assignment menu. Any role may read it. */
+mailbox.get("/members", async (c) => c.json(await getRegistry(c.env).listMembers(c.req.param("mailboxId")!)));
+
+mailbox.post("/threads/:threadId/assign", async (c) => {
+	const { to } = await parseBody(c.req.raw, AssignThreadBody);
+	const mailboxId = c.req.param("mailboxId")!;
+	const identity = c.get("identity");
+	const assignee = to === null ? null : normalizeAddress(to);
+	if (assignee !== null) {
+		// The current person may always take work, even when they reach the mailbox
+		// as an administrator rather than through a membership row.
+		if (assignee !== normalizeAddress(identity.email)) {
+			const member = (await getRegistry(c.env).listMembers(mailboxId)).find((m) => m.userEmail === assignee);
+			if (!member) throw new HttpError(400, `${assignee} can't open this mailbox`);
+			if (member.role === "viewer") throw new HttpError(400, "A read-only viewer can't be assigned conversations");
+		}
+	}
+	const result = unwrap(await mailboxStub(c).assignThread(c.req.param("threadId"), assignee, identity.email));
+	await audit(c, "thread.assigned", c.req.param("threadId"), { mailboxId, to: assignee });
+	return c.json<AssignThreadResult>(result);
+});
+
+mailbox.post("/threads/:threadId/notes", async (c) => {
+	const { body } = await parseBody(c.req.raw, ThreadNoteBody);
+	const note = unwrap(await mailboxStub(c).addThreadNote(c.req.param("threadId"), c.get("identity").email, body));
+	return c.json<ThreadNote>(note, 201);
+});
+
+mailbox.delete("/threads/:threadId/notes/:noteId", async (c) => {
+	const role = c.get("role");
+	unwrap(
+		await mailboxStub(c).deleteThreadNote(
+			c.req.param("threadId"),
+			c.req.param("noteId"),
+			c.get("identity").email,
+			role === "owner",
+		),
+	);
+	return c.body(null, 204);
 });
 
 mailbox.get("/messages/:messageId/attachments/:attachmentId", async (c) => {

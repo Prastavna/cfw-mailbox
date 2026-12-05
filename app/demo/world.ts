@@ -216,6 +216,7 @@ export class DemoWorld {
 		this.mailbox(mailboxId);
 		const userEmail = email.trim().toLowerCase();
 		const existing = this.members.find((m) => m.mailboxId === mailboxId && m.userEmail === userEmail);
+		if (role === "viewer") this.mailbox(mailboxId).clearAssignments(userEmail);
 		if (existing) {
 			existing.role = role;
 			return existing;
@@ -229,6 +230,7 @@ export class DemoWorld {
 		const before = this.members.length;
 		this.members = this.members.filter((m) => !(m.mailboxId === mailboxId && m.userEmail === email.toLowerCase()));
 		if (before === this.members.length) throw new HttpError(404, "Member not found");
+		this.mailbox(mailboxId).clearAssignments(email);
 	}
 
 	// ---- API tokens ---------------------------------------------------------------
@@ -794,7 +796,19 @@ export class DemoWorld {
 		let fileSeed = 0;
 		seed.threads.forEach((t, ti) => {
 			const threadId = `${seed.id}-t${ti + 1}`;
-			store.threads.set(threadId, { id: threadId, bumpedAt: 0, snoozedUntil: t.snoozeHours ? now + t.snoozeHours * 3_600_000 : null });
+			store.threads.set(threadId, {
+				id: threadId,
+				bumpedAt: 0,
+				snoozedUntil: t.snoozeHours ? now + t.snoozeHours * 3_600_000 : null,
+				assignedTo: t.assignedTo?.toLowerCase() ?? null,
+				notes: (t.notes ?? []).map((note, ni) => ({
+					id: `${threadId}-n${ni + 1}`,
+					threadId,
+					author: note.author.toLowerCase(),
+					body: note.body,
+					createdAt: now - (note.hoursAgo ?? 0) * 3_600_000,
+				})),
+			});
 			if (t.summary) this.summaries.set(threadId, t.summary);
 			const userLabels = t.labels.flatMap((l) => (labelIds.has(l) ? [labelIds.get(l)!] : []));
 			const has = (l: string) => t.labels.includes(l);

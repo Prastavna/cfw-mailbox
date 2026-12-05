@@ -864,6 +864,7 @@ const AUDIT_LABELS: Record<AuditEntry["action"], string> = {
 	"label.created": "Created a label",
 	"label.updated": "Changed a label",
 	"label.deleted": "Deleted a label",
+	"thread.assigned": "Assigned a conversation",
 	"filter.created": "Created a filter",
 	"filter.deleted": "Deleted a filter",
 	"import.created": "Started an import upload",

@@ -106,6 +106,7 @@ export const AUDIT_ACTIONS = [
 	"label.created",
 	"label.updated",
 	"label.deleted",
+	"thread.assigned",
 	"filter.created",
 	"filter.deleted",
 	"import.created",
@@ -340,6 +341,8 @@ export interface ThreadSummary {
 	opened: boolean;
 	/** A tracked link in a sent message has been followed. */
 	clicked: boolean;
+	/** The member this conversation belongs to, or null when nobody has taken it. */
+	assignedTo: string | null;
 }
 
 export interface ThreadPage {
@@ -467,6 +470,29 @@ export interface ThreadDetail {
 	messages: MessageDetail[];
 	/** Pass as `?before=` to load the messages older than this page; null when there are none. */
 	earlierCursor: string | null;
+	/** Internal notes, oldest first. Visible to everyone who can open the mailbox. */
+	notes: ThreadNote[];
+}
+
+/** A note the mailbox's people keep on a conversation; not mail, and never exported as one. */
+export interface ThreadNote {
+	id: string;
+	threadId: string;
+	/** The address of the person who wrote it. */
+	author: string;
+	body: string;
+	createdAt: number;
+}
+
+/** POST /api/mailboxes/:id/threads/:threadId/assign */
+export interface AssignThreadRequest {
+	/** A member's address, or null to unassign. */
+	to: string | null;
+}
+
+export interface AssignThreadResult {
+	threadId: string;
+	assignedTo: string | null;
 }
 
 /** Sent over /api/mailboxes/:id/events when something in the mailbox changes. */
@@ -479,6 +505,14 @@ export type MailboxEvent =
 
 /** Pseudo-label for "All Mail": every thread except Spam and Trash. */
 export const ALL_MAIL = "ALL";
+
+/** Pseudo-label for "Assigned to me", resolved with the signed-in person's address. */
+export const ASSIGNED_MAIL = "ASSIGNED";
+
+/** Longest internal note, in characters. Kept in step with the API's validation. */
+export const THREAD_NOTE_MAX_LENGTH = 4000;
+/** Most notes one conversation can carry; the oldest must be deleted to add more. */
+export const THREAD_NOTES_MAX = 200;
 
 /** Labels the server manages itself; they can't be added or removed by hand. */
 export const MANAGED_LABELS = ["SENT", "DRAFT", "OUTBOX", "SNOOZED"] as const;

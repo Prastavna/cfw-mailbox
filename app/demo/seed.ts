@@ -51,6 +51,10 @@ export interface SeedThread {
 	draft?: boolean;
 	/** What the demo AI says when asked to summarise this conversation. */
 	summary?: string;
+	/** A member who already owns this conversation in the demo. */
+	assignedTo?: string;
+	/** Internal notes, oldest first. */
+	notes?: { author: string; body: string; hoursAgo?: number }[];
 	messages: SeedMessage[];
 }
 
@@ -615,6 +619,14 @@ const support: SeedMailbox = {
 			subject: "Can't verify my domain",
 			labels: ["INBOX", "Bug", "IMPORTANT"],
 			unread: true,
+			assignedTo: "sofia@example.com",
+			notes: [
+				{
+					author: "tom@example.com",
+					body: "The TXT record looks right in the public zone. Can you check the dashboard from your side before we ask Ravi to change anything?",
+					hoursAgo: 1,
+				},
+			],
 			messages: [
 				{
 					from: P.cust1,

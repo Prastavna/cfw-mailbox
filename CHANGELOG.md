@@ -9,6 +9,33 @@ put `<!-- cfw-mailbox:security -->` anywhere in the release body. The dot beside
 Advanced turns red and the panel calls it a security update. Use it sparingly:
 an advisory is the reason someone updates on a Sunday.
 
+## [0.5.0] - 2026-12-05
+
+A shared mailbox can now be worked as a team: a conversation has one owner, and
+the context that isn't mail has somewhere to live.
+
+### Added
+
+- **Team triage.** Assign a conversation to a member from its header. The
+  assignee's initial shows in the list, **Assigned to me** in the sidebar
+  collects your conversations (and appears in the All inboxes folder menu), and
+  `assigned:me`, `assigned:none`, `assigned:any` and `assigned:<address>` find
+  them in search. Assigning is refused for read-only viewers; removing a member,
+  or making them a viewer, returns their conversations to the unassigned pool.
+- **Internal notes.** A conversation can carry plain-text notes with their author
+  and time. Owners and members can read and write them; a viewer sees the
+  assignee but not the notes. A note can be deleted by its author or a mailbox
+  owner. Notes are not mail: they are never searched, exported or restored from a
+  snapshot.
+- The demo's shared support mailbox starts with one assigned conversation and a
+  note, so the whole flow can be tried without an account.
+
+### Deliberate limits
+
+- Team triage appears only when more than one person can open the mailbox.
+- Assignment and notes are live data. An mbox export, a `.eml` download or a
+  mailbox snapshot carries the mail but not the assignment or the notes.
+
 ## [0.4.0] - 2026-12-05
 
 This release closes the operational gaps an administrator feels after an

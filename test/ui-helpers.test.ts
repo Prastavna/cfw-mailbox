@@ -49,6 +49,7 @@ describe("folders", () => {
 	it("resolves system slugs and user label IDs", () => {
 		expect(resolveFolder("inbox", [])).toEqual({ labelId: "INBOX", name: "Inbox" });
 		expect(resolveFolder("drafts", [])).toEqual({ labelId: "DRAFT", name: "Drafts" });
+		expect(resolveFolder("assigned", [])).toEqual({ labelId: "ASSIGNED", name: "Assigned to me" });
 		expect(resolveFolder("lbl-1", [userLabel])).toEqual({ labelId: "lbl-1", name: "Receipts" });
 		expect(resolveFolder("INBOX", [])).toBeNull();
 		expect(resolveFolder("nope", [userLabel])).toBeNull();

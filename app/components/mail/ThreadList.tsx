@@ -23,6 +23,7 @@ import { cn } from "~/lib/utils";
 import { listCursor, useShortcuts, useShortcutsEnabled } from "~/lib/shortcuts";
 import { formatSnoozeTime } from "~/lib/snooze";
 import { ActionBar } from "./ActionBar";
+import { AssigneeBadge } from "./AssignmentMenu";
 import { ConfirmDialog } from "./LabelDialog";
 import { DeliveryChip } from "./DeliveryChip";
 import { SnoozeMenu } from "./SnoozeMenu";
@@ -600,7 +601,7 @@ function ThreadRow({ thread, href, me, chips, selected, onSelect, labelId, readO
 						onOpenDraft();
 					}}
 					className="flex h-full min-w-0 flex-1 items-center gap-3 pr-4 pl-2 outline-none focus-visible:bg-mail-active/50"
-					aria-label={`${thread.unread ? "Unread, " : ""}${important ? "Important, " : ""}${draftOnly ? (scheduled !== null ? "Scheduled" : "Draft") : sender}${hasDraft && !draftOnly ? ", Draft" : ""}, ${subject}, ${date}`}
+					aria-label={`${thread.unread ? "Unread, " : ""}${important ? "Important, " : ""}${thread.assignedTo ? `Assigned to ${thread.assignedTo}, ` : ""}${draftOnly ? (scheduled !== null ? "Scheduled" : "Draft") : sender}${hasDraft && !draftOnly ? ", Draft" : ""}, ${subject}, ${date}`}
 				>
 					{/* Desktop: one line, Gmail style. */}
 					<span className={cn("hidden shrink-0 truncate md:block", compact ? "w-[104px]" : "w-[180px]")}>{senderCell}</span>
@@ -616,6 +617,7 @@ function ThreadRow({ thread, href, me, chips, selected, onSelect, labelId, readO
 									{c.name}
 								</Badge>
 							))}
+						{thread.assignedTo && <AssigneeBadge email={thread.assignedTo} className="shrink-0" />}
 						<span className="truncate">
 							{subject}
 							<span className="font-normal text-muted-foreground"> - {thread.snippet}</span>
@@ -652,7 +654,10 @@ function ThreadRow({ thread, href, me, chips, selected, onSelect, labelId, readO
 								<DeliveryChip status={thread.deliveryStatus} opened={thread.opened} clicked={thread.clicked} />
 							)}
 						</span>
-						<span className="truncate">{subject}</span>
+						<span className="flex items-center gap-1.5">
+							<span className="truncate">{subject}</span>
+							{thread.assignedTo && <AssigneeBadge email={thread.assignedTo} className="shrink-0" />}
+						</span>
 						<span className="flex items-center gap-2 font-normal text-muted-foreground">
 							<span className="flex-1 truncate">{thread.snippet}</span>
 							{thread.hasAttachments && <Paperclip className="size-3.5 shrink-0" aria-label="Has attachments" />}

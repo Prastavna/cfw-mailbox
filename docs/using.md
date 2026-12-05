@@ -21,6 +21,7 @@ Each mailbox keeps an SQLite FTS5 index (subject, sender, recipients, body text,
 | words, `"phrase"`, `-word`, `OR` | `budget "launch plan" -draft`, `invoice OR receipt` |
 | `from:` `to:` `cc:` `bcc:` `subject:` `filename:` | `from:alice@acme.com`, `subject:"Q4 plan"`, `filename:pdf` |
 | `in:` | `inbox` `sent` `drafts` `scheduled` `starred` `important` `muted` `spam` `screener` `trash` `anywhere`, or a label name |
+| `assigned:` | `assigned:me`, `assigned:none`, `assigned:any`, `assigned:sofia@example.com` |
 | `label:` | `label:receipts`, `label:"travel plans"` (or `travel-plans`) |
 | `is:` | `unread` `read` `starred` `important` `muted` |
 | `has:` | `attachment`, `userlabels`, `nouserlabels` |
@@ -130,6 +131,8 @@ Six optional features are off until you turn them on from the 9-dot menu at the 
 
 An admin can give someone access to a mailbox as **Owner**, **Member** or **Viewer**. Owners and members can send, change labels and edit the mailbox's settings. A **Viewer** is a read-only delegate: they can open and search mail, preview attachments, use the read-only AI assistant and change their own device settings (notifications, offline mail), but every change to the mailbox itself — sending, archiving, starring, labels, filters, contacts, settings — is refused by the server, not just hidden in the interface.
 
+When more than one person can open a mailbox, it also gets **team triage**. The header of a conversation has **Assign**: pick a member and the conversation belongs to them, shown as a small initial in the list and collected under **Assigned to me** in the sidebar (and in the **All inboxes** folder menu). Anyone can take an unassigned conversation, move it to a colleague, or clear it. **Notes** sits beside Assign: plain-text notes with who wrote them and when, where you leave context that isn't part of the email, such as "refund approved, waiting for the bank". Owners and members see and write them; a viewer sees the assignee but not the notes. A note can be deleted by its author or a mailbox owner. Search understands `assigned:me`, `assigned:none`, `assigned:any` and `assigned:someone@example.com`, and an assignment change appears in the activity log. Removing someone from the mailbox, or making them a viewer, returns their conversations to the unassigned pool. Notes and assignment are mailbox data, not mail, so they are left out of mbox exports and mailbox snapshots.
+
 **Manage mailboxes** also shows each domain's health, **Backup and restore**, and the activity log. A directory backup is one JSON file of domains, mailboxes, aliases, members and webhooks, not the mail itself; restoring merges, and a dry run first says what would be added.
 
 Each mailbox in the list has its own **Back up now** and a list of point-in-time snapshots. A snapshot holds its messages plus settings, labels, filters, blocked senders and contacts, and one is taken automatically on the schedule set in **Advanced → Backups**, where you can also turn automatic snapshots off and choose how many successful ones to keep. **Restore** puts missing mail back without deleting anything newer, and reapplies those rules; **Download** gives you a self-contained ZIP you can keep off-site. The activity log records who changed what, filters by action, person, target and date, and downloads as CSV or JSON.
@@ -140,7 +143,7 @@ Mail is an installable web app. Chrome and Edge offer **Install** in the address
 
 Settings → **This device** holds settings that are yours alone and only apply to the browser you're in:
 
-- **All inboxes** (in the sidebar when you can open more than one mailbox) shows one inbox across all of them, with each conversation's mailbox beside it. Its search box searches every mailbox at once; pick a folder to browse Inbox, All Mail, Starred, Sent, Spam or Trash across them. Open a conversation to act on it in its own mailbox.
+- **All inboxes** (in the sidebar when you can open more than one mailbox) shows one inbox across all of them, with each conversation's mailbox beside it. Its search box searches every mailbox at once; pick a folder to browse Inbox, Assigned to me, All Mail, Starred, Sent, Spam or Trash across them. Open a conversation to act on it in its own mailbox.
 - **Notifications** for this mailbox, even when Mail is closed: new mail that lands unread in the Inbox (not mail a filter archives, deletes or marks as read), snoozed conversations coming back, and an API token's send waiting under **Approvals**. Use **Send a test notification** to check it works. On iPhone and iPad, notifications only work in the installed app (iOS 16.4 or later).
 - **Offline mail** keeps your newest 50 Inbox conversations, and everything you open, on this device, so you can read them without a connection. It refreshes every few minutes while you're online. Turning it off deletes what was saved, and signing in as someone else in the same browser starts afresh. Don't use it on a shared computer. Writing and other changes still need a connection.
 

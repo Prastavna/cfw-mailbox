@@ -1,11 +1,14 @@
 import { DurableObject } from "cloudflare:workers";
 import {
 	ALL_MAIL,
+	ASSIGNED_MAIL,
 	MANAGED_LABELS,
 	MAX_SCHEDULE_MS,
 	MAILBOX_BACKUP_FORMAT,
 	SCHEDULE_MARGIN_MS,
 	SEND_LIMITS,
+	THREAD_NOTES_MAX,
+	THREAD_NOTE_MAX_LENGTH,
 	type ApprovalDetail,
 	type ApprovalStatus,
 	type ApprovalSummary,
@@ -38,11 +41,13 @@ import {
 import type {
 	AttachmentInfo,
 	AuthResults,
+	AssignThreadResult,
 	EmailAddress,
 	Label,
 	MailboxEvent,
 	MessageDetail,
 	ThreadDetail,
+	ThreadNote,
 	ThreadPage,
 	ThreadSummary,
 } from "../../shared/api";
@@ -199,6 +204,7 @@ type ThreadRow = {
 	delivery_status: string | null;
 	opened: number;
 	clicked: number;
+	assigned_to: string | null;
 };
 
 type MessageRow = {
@@ -279,7 +285,8 @@ const THREAD_COLUMNS = `t.id, t.subject, t.snippet, t.participants, t.message_co
 	EXISTS (SELECT 1 FROM delivery_events de JOIN messages m ON m.id = de.email_id
 	  WHERE m.thread_id = t.id AND de.type = 'opened') AS opened,
 	EXISTS (SELECT 1 FROM delivery_events de JOIN messages m ON m.id = de.email_id
-	  WHERE m.thread_id = t.id AND de.type = 'clicked') AS clicked`;
+	  WHERE m.thread_id = t.id AND de.type = 'clicked') AS clicked,
+	t.assigned_to`;
 
 function toThreadSummary(row: ThreadRow): ThreadSummary {
 	const labelIds = row.label_ids ? row.label_ids.split(",").sort() : [];
@@ -298,6 +305,7 @@ function toThreadSummary(row: ThreadRow): ThreadSummary {
 		deliveryStatus: (row.delivery_status as DeliveryStatus | null) ?? null,
 		opened: !!row.opened,
 		clicked: !!row.clicked,
+		assignedTo: row.assigned_to,
 	};
 }
 
@@ -1316,6 +1324,7 @@ export class MailboxDO extends DurableObject<Env> {
 		if (!latest || !first) {
 			this.sql.exec("DELETE FROM snoozes WHERE thread_id = ?", threadId);
 			this.sql.exec("DELETE FROM thread_labels WHERE thread_id = ?", threadId);
+			this.sql.exec("DELETE FROM thread_notes WHERE thread_id = ?", threadId);
 			this.sql.exec("DELETE FROM threads WHERE id = ?", threadId);
 			return;
 		}
@@ -1545,7 +1554,7 @@ export class MailboxDO extends DurableObject<Env> {
 			.toArray();
 	}
 
-	async listThreads(opts: { labelId: string; cursor?: string; limit: number }): Promise<ThreadPage> {
+	async listThreads(opts: { labelId: string; cursor?: string; limit: number; viewer?: string }): Promise<ThreadPage> {
 		const cursor = decodeCursor(opts.cursor);
 		const cursorArgs = [cursor?.at ?? null, cursor?.at ?? null, cursor?.at ?? null, cursor?.id ?? null];
 		const rows =
@@ -1561,22 +1570,36 @@ export class MailboxDO extends DurableObject<Env> {
 							opts.limit + 1,
 						)
 						.toArray()
-				: this.sql
-						.exec<ThreadRow>(
-							`SELECT ${THREAD_COLUMNS}
-							 FROM thread_labels tl JOIN threads t ON t.id = tl.thread_id
-							 WHERE tl.label_id = ?
-							   AND (? IS NULL OR tl.last_message_at < ? OR (tl.last_message_at = ? AND tl.thread_id < ?))
-							   AND NOT EXISTS (SELECT 1 FROM thread_labels x
-							                   WHERE x.thread_id = tl.thread_id AND x.label_id IN (SELECT value FROM json_each(?)))
-							 ORDER BY tl.last_message_at DESC, tl.thread_id DESC
-							 LIMIT ?`,
-							opts.labelId,
-							...cursorArgs,
-							JSON.stringify(hiddenLabelsFor(opts.labelId)),
-							opts.limit + 1,
-						)
-						.toArray();
+				: opts.labelId === ASSIGNED_MAIL
+					? this.sql
+							.exec<ThreadRow>(
+								`SELECT ${THREAD_COLUMNS} FROM threads t
+								 WHERE t.assigned_to = ?
+								   AND (? IS NULL OR t.last_message_at < ? OR (t.last_message_at = ? AND t.id < ?))
+								   AND NOT EXISTS (SELECT 1 FROM thread_labels x WHERE x.thread_id = t.id AND x.label_id IN ('TRASH', 'SPAM', 'SCREENER'))
+								 ORDER BY t.last_message_at DESC, t.id DESC
+								 LIMIT ?`,
+								normalizeAddress(opts.viewer ?? ""),
+								...cursorArgs,
+								opts.limit + 1,
+							)
+							.toArray()
+					: this.sql
+							.exec<ThreadRow>(
+								`SELECT ${THREAD_COLUMNS}
+								 FROM thread_labels tl JOIN threads t ON t.id = tl.thread_id
+								 WHERE tl.label_id = ?
+								   AND (? IS NULL OR tl.last_message_at < ? OR (tl.last_message_at = ? AND tl.thread_id < ?))
+								   AND NOT EXISTS (SELECT 1 FROM thread_labels x
+								                   WHERE x.thread_id = tl.thread_id AND x.label_id IN (SELECT value FROM json_each(?)))
+								 ORDER BY tl.last_message_at DESC, tl.thread_id DESC
+								 LIMIT ?`,
+								opts.labelId,
+								...cursorArgs,
+								JSON.stringify(hiddenLabelsFor(opts.labelId)),
+								opts.limit + 1,
+							)
+							.toArray();
 		const page = rows.slice(0, opts.limit);
 		const last = page.at(-1);
 		return {
@@ -1589,11 +1612,16 @@ export class MailboxDO extends DurableObject<Env> {
 	 * Threads with at least one message matching a Gmail-style query, newest
 	 * first. Trash and Spam are left out unless the query asks for them.
 	 */
-	async search(opts: { query: string; cursor?: string; limit: number; tzOffsetMinutes: number }): Promise<Result<ThreadPage>> {
+	async search(opts: { query: string; cursor?: string; limit: number; tzOffsetMinutes: number; viewer?: string }): Promise<Result<ThreadPage>> {
 		const parsed = parseSearch(opts.query);
 		if (!parsed.length) return ok({ threads: [], nextCursor: null });
 		const labels = this.sql.exec<{ id: string; name: string }>("SELECT id, name FROM labels WHERE type = 'user'").toArray();
-		const compiled = compileSearch(parsed, { labels, now: Date.now(), tzOffsetMinutes: opts.tzOffsetMinutes });
+		const compiled = compileSearch(parsed, {
+			labels,
+			now: Date.now(),
+			tzOffsetMinutes: opts.tzOffsetMinutes,
+			viewer: normalizeAddress(opts.viewer ?? ""),
+		});
 
 		// Search conditions use numbered parameters (?1, ?2, …); continue the numbering here.
 		const params: (string | number | null)[] = [...compiled.params];
@@ -1827,6 +1855,19 @@ export class MailboxDO extends DurableObject<Env> {
 					.toArray()
 			: [];
 		const engagement = this.deliveryEngagement(threadId);
+		const notes = this.sql
+			.exec<{ id: string; thread_id: string; author: string; body: string; created_at: number }>(
+				"SELECT id, thread_id, author, body, created_at FROM thread_notes WHERE thread_id = ? ORDER BY created_at, id",
+				threadId,
+			)
+			.toArray()
+			.map((note): ThreadNote => ({
+				id: note.id,
+				threadId: note.thread_id,
+				author: note.author,
+				body: note.body,
+				createdAt: note.created_at,
+			}));
 
 		const messages = await Promise.all(
 			page.map(async (m): Promise<MessageDetail> => {
@@ -1877,7 +1918,80 @@ export class MailboxDO extends DurableObject<Env> {
 				};
 			}),
 		);
-		return { thread: toThreadSummary(thread), messages, earlierCursor };
+		return { thread: toThreadSummary(thread), messages, earlierCursor, notes };
+	}
+
+	// ---- Team triage ---------------------------------------------------------
+
+	/**
+	 * Gives a conversation to a member, or takes it back with `to: null`. The API
+	 * has already checked that the target can work in this mailbox; here it only
+	 * has to exist and belong to the mailbox.
+	 */
+	async assignThread(threadId: string, to: string | null, actor: string): Promise<Result<AssignThreadResult>> {
+		const thread = this.sql.exec<{ id: string }>("SELECT id FROM threads WHERE id = ?", threadId).toArray()[0];
+		if (!thread) return fail("not_found", "Conversation not found");
+		const assignee = to === null ? null : normalizeAddress(to);
+		this.sql.exec(
+			"UPDATE threads SET assigned_to = ?, assigned_at = ?, assigned_by = ? WHERE id = ?",
+			assignee,
+			assignee === null ? null : Date.now(),
+			assignee === null ? null : normalizeAddress(actor),
+			threadId,
+		);
+		this.broadcast({ type: "threads.changed", threadIds: [threadId] });
+		return ok({ threadId, assignedTo: assignee });
+	}
+
+	/** Adds a plain-text internal note, visible to everyone who can open the mailbox. */
+	async addThreadNote(threadId: string, author: string, body: string): Promise<Result<ThreadNote>> {
+		const text = body.trim();
+		if (!text) return fail("invalid", "A note can't be empty");
+		if (text.length > THREAD_NOTE_MAX_LENGTH) return fail("invalid", `A note can be at most ${THREAD_NOTE_MAX_LENGTH} characters`);
+		const thread = this.sql.exec<{ id: string }>("SELECT id FROM threads WHERE id = ?", threadId).toArray()[0];
+		if (!thread) return fail("not_found", "Conversation not found");
+		const count = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM thread_notes WHERE thread_id = ?", threadId).one().n;
+		if (count >= THREAD_NOTES_MAX) return fail("conflict", `A conversation can hold at most ${THREAD_NOTES_MAX} notes`);
+		const note: ThreadNote = {
+			id: `note_${crypto.randomUUID()}`,
+			threadId,
+			author: normalizeAddress(author),
+			body: text,
+			createdAt: Date.now(),
+		};
+		this.sql.exec(
+			"INSERT INTO thread_notes (id, thread_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)",
+			note.id,
+			note.threadId,
+			note.author,
+			note.body,
+			note.createdAt,
+		);
+		this.broadcast({ type: "threads.changed", threadIds: [threadId] });
+		return ok(note);
+	}
+
+	/** Deletes a note; only its author or a mailbox owner may (`moderate`). */
+	async deleteThreadNote(threadId: string, noteId: string, actor: string, moderate: boolean): Promise<Result<null>> {
+		const note = this.sql
+			.exec<{ id: string; author: string }>("SELECT id, author FROM thread_notes WHERE id = ? AND thread_id = ?", noteId, threadId)
+			.toArray()[0];
+		if (!note) return fail("not_found", "Note not found");
+		if (!moderate && note.author !== normalizeAddress(actor)) return fail("forbidden", "You can only delete your own notes");
+		this.sql.exec("DELETE FROM thread_notes WHERE id = ?", noteId);
+		this.broadcast({ type: "threads.changed", threadIds: [threadId] });
+		return ok(null);
+	}
+
+	/** Clears work assigned to someone who has left; returns the affected conversations. */
+	async clearAssignments(address: string): Promise<string[]> {
+		const wanted = normalizeAddress(address);
+		const rows = this.sql.exec<{ id: string }>("SELECT id FROM threads WHERE assigned_to = ?", wanted).toArray();
+		if (!rows.length) return [];
+		this.sql.exec("UPDATE threads SET assigned_to = NULL, assigned_at = NULL, assigned_by = NULL WHERE assigned_to = ?", wanted);
+		const ids = rows.map((row) => row.id);
+		this.broadcast({ type: "threads.changed", threadIds: ids });
+		return ids;
 	}
 
 	async getAttachment(messageId: string, attachmentId: string): Promise<StoredAttachment | null> {
@@ -4243,7 +4357,7 @@ export class MailboxDO extends DurableObject<Env> {
 
 	private compileFilter(query: string): { where: string; params: (string | number)[] } | null {
 		const labels = this.sql.exec<{ id: string; name: string }>("SELECT id, name FROM labels WHERE type = 'user'").toArray();
-		const compiled = compileSearch(parseSearch(query), { labels, now: Date.now(), tzOffsetMinutes: 0 });
+		const compiled = compileSearch(parseSearch(query), { labels, now: Date.now(), tzOffsetMinutes: 0, viewer: "" });
 		return compiled.where ? { where: compiled.where, params: compiled.params } : null;
 	}
 

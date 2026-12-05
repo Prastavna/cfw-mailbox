@@ -37,7 +37,7 @@ import { Skeleton } from "~/components/ui/skeleton";
 import { Actions, type MailActions } from "~/lib/actions";
 import { type InfiniteData, useQueryClient } from "@tanstack/react-query";
 import type { ThreadPage } from "../../../shared/api";
-import { apiFetch, messageEmlUrl, queryKeys, rawMessageUrl, useThread } from "~/lib/api";
+import { apiFetch, messageEmlUrl, queryKeys, rawMessageUrl, useMailboxMembers, useThread } from "~/lib/api";
 import { listCursor, useShortcuts } from "~/lib/shortcuts";
 import { replyRecipients } from "~/lib/compose";
 import { printThread } from "~/lib/print";
@@ -55,13 +55,16 @@ import {
 } from "~/lib/format";
 import { cn } from "~/lib/utils";
 import { ActionBar } from "./ActionBar";
+import { AssignmentMenu } from "./AssignmentMenu";
 import { AttachmentList } from "./AttachmentList";
 import { DeliveryPanel } from "./DeliveryPanel";
 import { EmailBody } from "./EmailBody";
 import { SplitViewMenu } from "./SplitViewMenu";
+import { ThreadNotes } from "./ThreadNotes";
 import { useSplitView } from "~/lib/split-view";
 import { threadActions } from "~/components/extensions/registry";
 import { useReadyExtensions } from "~/lib/extensions";
+import { useMailboxContext } from "~/lib/mailbox-context";
 import { ContactDialog } from "~/components/contacts/ContactDialog";
 import { useContactFor } from "~/lib/address-book";
 
@@ -88,6 +91,8 @@ const FOLD_THRESHOLD = 3;
 
 export function ThreadView({ mailboxId, mailboxAddress, threadId, backHref, currentLabelId, labels, actions, composer, listKey, hrefFor, readOnly = false }: ThreadViewProps) {
 	const { data, isPending, isError, error } = useThread(mailboxId, threadId);
+	const { me: viewer, mailbox } = useMailboxContext();
+	const { data: members = [] } = useMailboxMembers(mailboxId);
 	const [older, setOlder] = useState<MessageDetail[]>([]);
 	const [olderCursor, setOlderCursor] = useState<string | null>(null);
 	const [loadedEarlier, setLoadedEarlier] = useState(false);
@@ -283,8 +288,25 @@ export function ThreadView({ mailboxId, mailboxAddress, threadId, backHref, curr
 									{c.name}
 								</Badge>
 							))}
-							{extensionActions.length > 0 && messages.length > 0 && (
-								<div className="ml-auto flex items-center gap-2">
+							{messages.length > 0 && (
+								<div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+									<AssignmentMenu
+										assignedTo={data.thread.assignedTo}
+										members={members}
+										me={viewer.email}
+										onAssign={(to) => void actions.assign(threadId, to)}
+										disabled={readOnly}
+									/>
+									{!readOnly && (
+										<ThreadNotes
+											mailboxId={mailboxId}
+											threadId={threadId}
+											notes={data.notes}
+											me={viewer.email}
+											canModerate={mailbox.role === "owner"}
+											readOnly={readOnly}
+										/>
+									)}
 									{extensionActions.map((a) => (
 										<Button
 											key={a.id}

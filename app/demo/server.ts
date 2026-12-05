@@ -72,7 +72,7 @@ export function createDemoServer(world: DemoWorld) {
 		const tz = Number(url.searchParams.get("tz") ?? 0);
 		const pages = world.accessible().map((mailbox) => {
 			const store = world.mailbox(mailbox.id);
-			const page = query ? store.search(query, cursor, limit, tz) : store.listThreads(label, cursor, limit);
+			const page = query ? store.search(query, cursor, limit, tz, world.user.email) : store.listThreads(label, cursor, limit, world.user.email);
 			return { mailbox, page };
 		});
 		const merged = pages
@@ -404,6 +404,7 @@ export function createDemoServer(world: DemoWorld) {
 
 	// Mailbox: reading and organising
 	on("GET", "/mailboxes/:id/labels", ({ params }) => mb(params[0]).listLabels());
+	on("GET", "/mailboxes/:id/members", ({ params }) => world.listMembers(params[0]!));
 	on("POST", "/mailboxes/:id/labels", async ({ params, body }) => {
 		const { name, color } = await body();
 		return mb(params[0]).createLabel(String(name).trim(), color ?? null);
@@ -420,14 +421,21 @@ export function createDemoServer(world: DemoWorld) {
 		const q = url.searchParams;
 		const limit = Math.min(100, Number(q.get("limit") ?? 50));
 		const cursor = q.get("cursor") ?? undefined;
-		if (q.has("q")) return mb(params[0]).search(q.get("q")!, cursor, limit, Number(q.get("tz") ?? 0));
-		return mb(params[0]).listThreads(q.get("label") ?? "INBOX", cursor, limit);
+		if (q.has("q")) return mb(params[0]).search(q.get("q")!, cursor, limit, Number(q.get("tz") ?? 0), world.user.email);
+		return mb(params[0]).listThreads(q.get("label") ?? "INBOX", cursor, limit, world.user.email);
 	});
 	on("GET", "/mailboxes/:id/threads/:thread", ({ params }) => {
 		const t = mb(params[0]).getThread(params[1]!);
 		if (!t) throw new HttpError(404, "Thread not found");
 		return t;
 	});
+	on("POST", "/mailboxes/:id/threads/:thread/assign", async ({ params, body }) => {
+		const to = (await body()).to as string | null;
+		mb(params[0]).assignThread(params[1]!, to);
+		return { threadId: params[1], assignedTo: to === null ? null : to.trim().toLowerCase() };
+	});
+	on("POST", "/mailboxes/:id/threads/:thread/notes", async ({ params, body }) => mb(params[0]).addThreadNote(params[1]!, world.user.email, (await body()).body), 201);
+	on("DELETE", "/mailboxes/:id/threads/:thread/notes/:note", ({ params }) => void mb(params[0]).deleteThreadNote(params[1]!, params[2]!, world.user.email, true));
 	// The ledger for a sent message. Click redirects need a server (`/c/…`), so the
 	// demo shows seeded clicks and opens but does not record new ones.
 	on("GET", "/mailboxes/:id/messages/:message/delivery", ({ params }) => {

@@ -10,7 +10,9 @@ export type FailureCode =
 	/** Email Service refused the message; retrying won't help. */
 	| "rejected"
 	/** Sending failed for now; it will be retried. */
-	| "unavailable";
+	| "unavailable"
+	/** The caller may read the mailbox but not do this. */
+	| "forbidden";
 
 export type Result<T> = { ok: true; value: T } | { ok: false; code: FailureCode; message: string };
 
