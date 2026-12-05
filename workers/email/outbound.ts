@@ -65,39 +65,71 @@ export function referencesHeader(ids: string[]): string | null {
 	return kept.length ? kept.join(" ") : null;
 }
 
-/** An `<a href>` in the HTML, with its original quoting kept so untouched links stay byte-identical. */
-const HREF = /(<a\b[^>]*?\bhref\s*=\s*)(["'])([^"']*)\2/gi;
+/** An `<a href>` in one tag, with its original quoting kept so untouched links stay byte-identical. */
+const TAG_HREF = /^(<a\b[^>]*?\bhref\s*=\s*)(["'])([^"']*)\2/i;
 
 function escapeAttribute(value: string, quote: string): string {
 	const escaped = value.replace(/&/g, "&amp;").replace(quote === '"' ? /"/g : /'/g, quote === '"' ? "&quot;" : "&#39;");
 	return escaped;
 }
 
+/** The index of the `>` that ends the tag at `start`, ignoring `>` inside a quoted value. */
+function tagEnd(html: string, start: number): number {
+	let quote: string | null = null;
+	for (let i = start; i < html.length; i++) {
+		const ch = html[i];
+		if (quote) {
+			if (ch === quote) quote = null;
+		} else if (ch === '"' || ch === "'") quote = ch;
+		else if (ch === ">") return i;
+	}
+	return -1;
+}
+
+function isWordCode(code: number): boolean {
+	return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95;
+}
+
 /**
  * Wraps every absolute http(s) link in an `<a href>` with `wrap`. Inline styles
  * and attributes are left as they are. `mailto:`, `#`, `javascript:` and our own
  * `/c/` and `/t/` links are not touched, and neither are relative links.
+ *
+ * The scan is linear: it finds each `<a` tag start, stops at that tag's `>`,
+ * and only then runs the href expression over the bounded tag. A body full of
+ * `<a` fragments without a closing `>` therefore costs one pass, not one per
+ * fragment (which was quadratic and could burn a Durable Object's CPU).
  */
 export async function withTrackedLinks(html: string, wrap: (url: string) => Promise<string>): Promise<string> {
 	if (!html.includes("href")) return html;
-	const matches = [...html.matchAll(HREF)];
-	if (!matches.length) return html;
-
+	const lower = html.toLowerCase();
 	let out = "";
 	let last = 0;
-	for (const match of matches) {
-		const start = match.index ?? 0;
-		const quote = match[2]!;
-		// Browsers turn `&amp;` back into `&` before requesting the URL, so sign that form.
-		const url = match[3]!.replace(/&amp;/gi, "&");
-		out += html.slice(last, start);
-		if (isTrackableLink(url)) {
-			const wrapped = await wrap(url);
-			out += `${match[1]}${quote}${escapeAttribute(wrapped, quote)}${quote}`;
-		} else {
-			out += match[0];
+	let from = 0;
+	for (;;) {
+		const start = lower.indexOf("<a", from);
+		if (start < 0) break;
+		// `<a\b`: `<abbr` and friends are not anchors.
+		const next = lower.charCodeAt(start + 2);
+		if (next === next && isWordCode(next)) {
+			from = start + 2;
+			continue;
 		}
-		last = start + match[0].length;
+		const end = tagEnd(html, start);
+		if (end < 0) break;
+		const tag = html.slice(start, end + 1);
+		const match = TAG_HREF.exec(tag);
+		if (match) {
+			const quote = match[2]!;
+			// Browsers turn `&amp;` back into `&` before requesting the URL, so sign that form.
+			const url = match[3]!.replace(/&amp;/gi, "&");
+			if (isTrackableLink(url)) {
+				const wrapped = await wrap(url);
+				out += html.slice(last, start) + `${match[1]}${quote}${escapeAttribute(wrapped, quote)}${quote}` + tag.slice(match[0].length);
+				last = end + 1;
+			}
+		}
+		from = end + 1;
 	}
 	return out + html.slice(last);
 }

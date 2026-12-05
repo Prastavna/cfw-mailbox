@@ -5,7 +5,7 @@ import type { DraftDetail, Me, SendResult, ThreadDetail, ThreadPage, Mailbox } f
 import { addressInDomains } from "../shared/address";
 import { getRegistry } from "../workers/registry/RegistryDO";
 import type { ExtensionInfo, TrackingSettings } from "../shared/extensions";
-import { transport, withTrackingPixel } from "../workers/email/outbound";
+import { transport, withTrackedLinks, withTrackingPixel } from "../workers/email/outbound";
 import { getMailbox } from "../workers/mailbox/MailboxDO";
 import { MAILBOX_MIGRATIONS } from "../workers/mailbox/schema";
 import { runMigrations } from "../workers/lib/migrate";
@@ -19,6 +19,24 @@ const send = (path: string, body: unknown, method = "POST") =>
 	call(path, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 const get = async <T>(path: string) => (await call(path)).json<T>();
 const trackingSettings = (body: unknown) => send("/api/extensions/tracking", body, "PUT").then((r) => r.json<TrackingSettings>());
+
+describe("tracked link rewriting", () => {
+	it("wraps anchors, leaves lookalikes alone and stays linear on a hostile body", async () => {
+		const wrapped = await withTrackedLinks(
+			`<p><abbr>HTML</abbr> <a class="x" href="https://example.test/a?b=1&amp;c=2">link</a></p>`,
+			async (url) => `https://track.test/c?u=${encodeURIComponent(url)}`,
+		);
+		expect(wrapped).toContain("https://track.test/c?u=" + encodeURIComponent("https://example.test/a?b=1&c=2"));
+		expect(wrapped).toContain("<abbr>HTML</abbr>");
+
+		// 300,000 characters of `<a` with no closing `>` used to cost one scan of
+		// the tail per fragment; the linear scan must finish promptly and change nothing.
+		const hostile = "<a".repeat(150_000);
+		const started = performance.now();
+		expect(await withTrackedLinks(hostile, async () => "https://track.test/x")).toBe(hostile);
+		expect(performance.now() - started).toBeLessThan(2000);
+	});
+});
 
 let outbox: EmailMessageBuilder[] = [];
 let failWith: { code: string; message: string } | null = null;
@@ -358,9 +376,10 @@ describe("migration", () => {
 			// v26 added mail merge.
 			sql.exec("DROP TABLE mail_merge_recipients");
 			sql.exec("DROP TABLE mail_merges");
-			// v27 added filter enabled/position.
+			// v27 added filter enabled/position and v29 its author.
 			sql.exec("ALTER TABLE filters DROP COLUMN enabled");
 			sql.exec("ALTER TABLE filters DROP COLUMN position");
+			sql.exec("ALTER TABLE filters DROP COLUMN created_by");
 			// v19 added analytics indexes on tables that already existed.
 			for (const index of ["idx_messages_sent_at", "idx_messages_received_at", "idx_messages_from", "idx_delivery_events_type"]) {
 				sql.exec(`DROP INDEX IF EXISTS ${index}`);
