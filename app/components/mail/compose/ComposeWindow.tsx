@@ -1,5 +1,5 @@
 import type { Editor } from "@tiptap/react";
-import { AlertCircle, CalendarClock, ChevronDown, Ellipsis, Eye, Loader2, Maximize2, Minimize2, Minus, Paperclip, Trash2, Type, X } from "lucide-react";
+import { Archive, AlertCircle, CalendarClock, ChevronDown, Ellipsis, Eye, Loader2, Maximize2, Minimize2, Minus, Paperclip, Trash2, Type, X } from "lucide-react";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { toast } from "sonner";
@@ -8,12 +8,14 @@ import type { AttachmentInfo, CreateDraftRequest, DraftDetail, DraftFields, Emai
 import { SEND_LIMITS } from "../../../../shared/api";
 import { Button } from "~/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "~/components/ui/dropdown-menu";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "~/components/ui/dialog";
 import { Skeleton } from "~/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
 import { useMediaQuery } from "~/hooks/use-media-query";
 import { ApiRequestError, attachmentUrl } from "~/lib/api";
-import { invalidAddresses, initialBody, splitDraftHtml } from "~/lib/compose";
+import { invalidAddresses, initialBody, mentionsAttachment, splitDraftHtml } from "~/lib/compose";
 import { type ComposeWindow, draftsApi, type GeneratedAttachment, useComposer, useComposeStore } from "~/lib/compose-store";
+import { Actions, useMailActions } from "~/lib/actions";
 import { renderEmailHtml } from "~/lib/email-html";
 import { useExtensionReady, useReadyExtensions, useTrackingSettings } from "~/lib/extensions";
 import { formatSize } from "~/lib/format";
@@ -207,6 +209,7 @@ const AUTOSAVE_MS = 1500;
 function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: MailboxAccess; initial: Initial }) {
 	const { update, close } = useComposeStore.getState();
 	const composer = useComposer(mailbox);
+	const { modify } = useMailActions(mailbox.id);
 	const navigate = useNavigate();
 
 	const [to, setTo] = useState(initial.to);
@@ -223,6 +226,8 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 	const [status, setStatus] = useState<"idle" | "saving" | "saved" | "error" | "conflict">(win.draftId ? "saved" : "idle");
 	const [sending, setSending] = useState(false);
 	const [picking, setPicking] = useState(false);
+	/** A send waiting on "did you mean to attach something?". */
+	const [reminder, setReminder] = useState<{ at?: number; archive: boolean } | null>(null);
 	const [editor, setEditor] = useState<Editor | null>(null);
 	const trackingReady = useExtensionReady("tracking");
 	const ready = useReadyExtensions();
@@ -398,7 +403,7 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 		toast("Draft discarded.");
 	};
 
-	const send = async (at?: number) => {
+	const send = async (at?: number, options: { archive?: boolean; skipReminder?: boolean } = {}) => {
 		if (sending) return;
 		const lists = {
 			to: toRef.current?.commit() ?? to,
@@ -427,6 +432,17 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 		}
 		const bodyText = editor?.getText().trim() ?? "";
 		if (!subject.trim() && !bodyText && !window.confirm("Send this message without a subject or text in the body?")) return;
+		// Quoted mail is kept out of the editor text, so only what the person wrote is checked.
+		if (
+			!options.skipReminder &&
+			!attachments.length &&
+			!uploading.length &&
+			!generated.current.length &&
+			mentionsAttachment(`${subject}\n${bodyText}`)
+		) {
+			setReminder({ at, archive: !!options.archive });
+			return;
+		}
 
 		setSending(true);
 		clearTimeout(timer.current);
@@ -434,6 +450,7 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 			const id = await persist(true);
 			const result = await draftsApi.send(mailbox.id, id, at);
 			dirty.current = false;
+			const archived = options.archive && result.status === "sent" ? await modify([result.threadId], Actions.archive) : false;
 			// Extensions that follow sends (follow-ups) hear about it before the window goes.
 			await announceDraftSent({
 				mailboxId: mailbox.id,
@@ -444,7 +461,7 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 				scheduled: result.status === "scheduled",
 			});
 			close(win.key);
-			announceSent(result);
+			announceSent(result, archived);
 			if (latest.current.trackOpens && result.tracking === "off") {
 				toast("Sent without tracking. Turn on Open Tracking in Extensions to track opens and clicks.");
 			}
@@ -454,7 +471,7 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 		}
 	};
 
-	const announceSent = (result: SendResult) => {
+	const announceSent = (result: SendResult, archived = false) => {
 		const view = {
 			label: "View message",
 			onClick: () => navigate(`/mail/${mailbox.id}/${result.status === "scheduled" ? "scheduled" : "sent"}/${result.threadId}`),
@@ -473,7 +490,7 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 			},
 		};
 		if (result.status === "sent") {
-			toast("Message sent.", { action: view });
+			toast(archived ? "Message sent and archived." : "Message sent.", { action: view });
 			return;
 		}
 		if (result.status === "scheduled") {
@@ -726,6 +743,10 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 							<DropdownMenuItem onSelect={() => setPicking(true)}>
 								<CalendarClock className="size-4" /> Pick date &amp; time
 							</DropdownMenuItem>
+							<DropdownMenuSeparator />
+							<DropdownMenuItem onSelect={() => void send(undefined, { archive: true })}>
+								<Archive className="size-4" /> Send and archive
+							</DropdownMenuItem>
 						</DropdownMenuContent>
 					</DropdownMenu>
 				</div>
@@ -769,6 +790,42 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 				</ToolbarButton>
 			</footer>
 			<SchedulePicker open={picking} onOpenChange={setPicking} onSchedule={(at) => void send(at)} />
+			<Dialog
+				open={!!reminder}
+				onOpenChange={(open) => {
+					if (!open) setReminder(null);
+				}}
+			>
+				<DialogContent className="sm:max-w-md">
+					<DialogHeader>
+						<DialogTitle>Send without an attachment?</DialogTitle>
+						<DialogDescription>Your message mentions an attachment, but nothing is attached.</DialogDescription>
+					</DialogHeader>
+					<DialogFooter>
+						<Button variant="ghost" onClick={() => setReminder(null)}>
+							Keep editing
+						</Button>
+						<Button
+							variant="outline"
+							onClick={() => {
+								setReminder(null);
+								fileRef.current?.click();
+							}}
+						>
+							Attach a file
+						</Button>
+						<Button
+							onClick={() => {
+								const pending = reminder;
+								setReminder(null);
+								if (pending) void send(pending.at, { archive: pending.archive, skipReminder: true });
+							}}
+						>
+							Send anyway
+						</Button>
+					</DialogFooter>
+				</DialogContent>
+			</Dialog>
 		</div>
 	);
 }

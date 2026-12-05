@@ -9,6 +9,21 @@ put `<!-- cfw-mailbox:security -->` anywhere in the release body. The dot beside
 Advanced turns red and the panel calls it a security update. Use it sparingly:
 an advisory is the reason someone updates on a Sunday.
 
+## [0.11.0] - 2026-12-05
+
+Small safeguards around writing and sending.
+
+### Added
+
+- **Missing-attachment reminder.** If the subject or the text you wrote says
+  there is an attachment ("please find attached", "the enclosure") but the
+  message has none, Send asks first. You can attach a file, send anyway, or
+  keep editing. Quoted text doesn't count.
+- **Send and archive.** The arrow beside Send now offers it: the reply goes
+  out and the conversation leaves the Inbox in one step, with the usual
+  "Message sent and archived" toast. Scheduled messages are not archived
+  early.
+
 ## [0.10.0] - 2026-12-05
 
 Meeting invitations now arrive as events, not as a file to download and

@@ -61,6 +61,14 @@ export function invalidAddresses(list: EmailAddress[]): EmailAddress[] {
 	return list.filter((a) => !isValidAddress(a.address));
 }
 
+/** Words that promise a file, used to ask before sending a message with nothing attached. */
+const ATTACHMENT_WORDS = /\b(?:attach(?:ed|ing|ment|ments)?|enclos(?:ed|ing|ure|ures))\b/i;
+
+/** Whether the message says it has an attachment. Quoted text is not passed in. */
+export function mentionsAttachment(text: string): boolean {
+	return ATTACHMENT_WORDS.test(text);
+}
+
 function dedupe(list: EmailAddress[], exclude: Set<string>): EmailAddress[] {
 	const seen = new Set(exclude);
 	return list.filter((a) => {

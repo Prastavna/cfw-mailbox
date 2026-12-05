@@ -56,3 +56,43 @@ test("reply in a conversation, then the recipient is suggested", async ({ page, 
 	await expect(page.getByRole("dialog", { name: "New Message" }).getByText("Dana Lee", { exact: true })).toBeVisible();
 	await page.getByRole("button", { name: "Discard draft" }).click();
 });
+
+test("asks before sending a message that mentions an attachment", async ({ page, mailbox }) => {
+	await openMailbox(page, mailbox);
+	await page.getByRole("button", { name: "Compose" }).click();
+	const compose = page.getByRole("dialog", { name: "New Message" });
+	await compose.getByLabel("To recipients").fill("Bob <bob@example.net>");
+	await compose.getByLabel("Subject").fill("Report");
+	const window = page.getByRole("dialog", { name: "Report" });
+	await window.getByRole("textbox", { name: "Message body" }).click();
+	await page.keyboard.type("Please find the report attached.");
+	await window.getByRole("button", { name: "Send", exact: true }).click();
+
+	const reminder = page.getByRole("dialog", { name: "Send without an attachment?" });
+	await expect(reminder).toBeVisible();
+	await reminder.getByRole("button", { name: "Keep editing" }).click();
+	await expect(reminder).toBeHidden();
+	await expect(window).toBeVisible();
+
+	await window.getByRole("button", { name: "Send", exact: true }).click();
+	await reminder.getByRole("button", { name: "Send anyway" }).click();
+	await expect(compose).toBeHidden({ timeout: 20_000 });
+	await expect(toast(page, "Message sent.")).toBeVisible();
+});
+
+test("send and archive a reply", async ({ page, request, mailbox }) => {
+	await deliver(request, mailbox, { from: "Dana Lee <dana@sender.test>", subject: "Archive me", messageId: "archive-me@sender.test", text: "Hello" });
+	await openMailbox(page, mailbox);
+	await row(page, "Archive me").getByRole("link").click();
+	await page.getByRole("button", { name: "Reply", exact: true }).last().click();
+	const reply = page.getByRole("dialog", { name: "Re: Archive me" });
+	await expect(reply).toBeVisible();
+	await page.keyboard.type("Thanks, noted.");
+	await reply.getByRole("button", { name: "Schedule send" }).click();
+	await page.getByRole("menuitem", { name: "Send and archive" }).click();
+
+	await expect(toast(page, "Message sent and archived.")).toBeVisible({ timeout: 20_000 });
+	await expect(row(page, "Archive me")).toHaveCount(0);
+	await sidebar(page).getByRole("link", { name: "Sent" }).click();
+	await expect(row(page, "Archive me")).toBeVisible({ timeout: 20_000 });
+});

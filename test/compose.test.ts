@@ -3,6 +3,7 @@ import {
 	defaultFromAddress,
 	escapeHtml,
 	initialBody,
+	mentionsAttachment,
 	parseAddressList,
 	prefixSubject,
 	QUOTE_MARKER,
@@ -118,5 +119,24 @@ describe("alias identity", () => {
 		expect(defaultFromAddress({ defaultFrom: "gone@example.test" }, mailbox)).toBe("me@example.test");
 		expect(defaultFromAddress({ defaultFrom: null }, mailbox)).toBe("me@example.test");
 		expect(defaultFromAddress(undefined, mailbox)).toBe("me@example.test");
+	});
+});
+
+describe("attachment reminder", () => {
+	it("notices the usual ways of saying a file is attached", () => {
+		expect(mentionsAttachment("Please find the report attached.")).toBe(true);
+		expect(mentionsAttachment("I've attached the invoice.")).toBe(true);
+		expect(mentionsAttachment("Attaching the photos now.")).toBe(true);
+		expect(mentionsAttachment("The enclosure has the details.")).toBe(true);
+		expect(mentionsAttachment("See the attachments.")).toBe(true);
+		expect(mentionsAttachment("ATTACHED is the signed copy")).toBe(true);
+	});
+
+	it("leaves ordinary text alone", () => {
+		expect(mentionsAttachment("Friday works for me.")).toBe(false);
+		expect(mentionsAttachment("The files are in the shared drive.")).toBe(false);
+		expect(mentionsAttachment("Not attached to any team.")).toBe(true);
+		expect(mentionsAttachment("The team feels detached from this.")).toBe(false);
+		expect(mentionsAttachment("")).toBe(false);
 	});
 });
