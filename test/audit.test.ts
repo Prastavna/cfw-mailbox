@@ -1,6 +1,8 @@
-import { exports } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import type { AuditEntry } from "../shared/api";
+import { getRegistry } from "../workers/registry/RegistryDO";
 import { makeMailbox } from "./helpers";
 
 const BASE = "http://localhost";
@@ -44,5 +46,34 @@ describe("audit coverage and filters", () => {
 		const json = await call(`/api/admin/audit/export?action=label.created&format=json`);
 		expect(json.status).toBe(200);
 		expect((await json.json<AuditEntry[]>()).every((entry) => entry.action === "label.created")).toBe(true);
+	});
+
+	it("always stores valid JSON and keeps reading past a malformed legacy row", async () => {
+		// A large detail is clipped into valid JSON rather than sliced mid-string.
+		await getRegistry(env).recordAudit({
+			action: "backup.settings",
+			actor: "admin@example.test",
+			actorKind: "user",
+			target: "big-detail",
+			detail: { big: "x".repeat(20_000), list: Array.from({ length: 200 }, (_, i) => i) },
+		});
+		const entries = await getRegistry(env).listAudit(200);
+		const big = entries.find((entry) => entry.target === "big-detail");
+		expect(typeof big?.detail?.big).toBe("string");
+		expect((big?.detail?.big as string).length).toBeLessThanOrEqual(513);
+		expect(big?.detail?.list).toHaveLength(20);
+
+		// A row written before the fix (or by another writer) with broken JSON must
+		// not take the whole log down.
+		await runInDurableObject(getRegistry(env), (_instance, state) => {
+			state.storage.sql.exec(
+				`INSERT INTO audit_log (id, action, actor, actor_kind, actor_token, target, detail, created_at)
+				 VALUES ('broken-row', 'admin.failed', 'admin@example.test', 'user', NULL, 'broken-target', '{"oops":', ?)`,
+				Date.now() + 1000,
+			);
+		});
+		const all = await get<AuditEntry[]>("/api/admin/audit?limit=200");
+		expect(all.some((entry) => entry.target === "broken-target")).toBe(true);
+		expect(all.find((entry) => entry.target === "broken-target")?.detail).toMatchObject({ unparsed: expect.any(String) });
 	});
 });

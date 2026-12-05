@@ -100,6 +100,46 @@ export class RegistryDO extends DurableObject<Env> {
 
 	// ---- Audit log -------------------------------------------------------
 
+	/**
+	 * Bounds a detail object before it is stored. Truncating the serialized
+	 * JSON would leave invalid JSON (and one such row breaks the whole log),
+	 * so clip the values first and only fall back to a wrapped preview, which
+	 * is always valid.
+	 */
+	private serializeAuditDetail(detail: Record<string, unknown>): string {
+		const seen = new WeakSet<object>();
+		const clip = (value: unknown, depth: number): unknown => {
+			if (value === null) return null;
+			if (typeof value === "string") return value.length > 512 ? `${value.slice(0, 512)}…` : value;
+			if (typeof value === "number" || typeof value === "boolean") return value;
+			if (typeof value === "bigint") return value.toString();
+			if (typeof value !== "object") return null;
+			if (depth >= 3) return "[…]";
+			if (seen.has(value)) return "[circular]";
+			seen.add(value);
+			if (Array.isArray(value)) return value.slice(0, 20).map((entry) => clip(entry, depth + 1));
+			return Object.fromEntries(
+				Object.entries(value as Record<string, unknown>)
+					.slice(0, 50)
+					.map(([key, entry]) => [key, clip(entry, depth + 1)]),
+			);
+		};
+		const text = JSON.stringify(clip(detail, 0)) ?? "null";
+		// Only a pathological shape can get here; the wrapper keeps it parseable.
+		return text.length > 4000 ? JSON.stringify({ truncated: true, preview: text.slice(0, 3900) }) : text;
+	}
+
+	/** A stored detail that cannot be parsed must not hide the rest of the log. */
+	private parseAuditDetail(raw: string | null): Record<string, unknown> | null {
+		if (!raw) return null;
+		try {
+			const parsed: unknown = JSON.parse(raw);
+			return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : { value: parsed };
+		} catch {
+			return { unparsed: raw.slice(0, 4000) };
+		}
+	}
+
 	/** Writes one administrative change and prunes the oldest past the cap. */
 	async recordAudit(input: {
 		action: AuditAction;
@@ -119,7 +159,7 @@ export class RegistryDO extends DurableObject<Env> {
 				actorKind: input.actorKind,
 				actorToken: input.actorToken ?? null,
 				target: input.target.slice(0, 320),
-				detail: input.detail && Object.keys(input.detail).length ? JSON.stringify(input.detail).slice(0, 4000) : null,
+				detail: input.detail && Object.keys(input.detail).length ? this.serializeAuditDetail(input.detail) : null,
 				createdAt: now,
 			})
 			.run();
@@ -164,7 +204,7 @@ export class RegistryDO extends DurableObject<Env> {
 			actorKind: row.actorKind as AuditEntry["actorKind"],
 			actorToken: row.actorToken,
 			target: row.target,
-			detail: row.detail ? (JSON.parse(row.detail) as Record<string, unknown>) : null,
+			detail: this.parseAuditDetail(row.detail),
 			createdAt: row.createdAt,
 		}));
 		return entries;
