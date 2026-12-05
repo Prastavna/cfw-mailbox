@@ -9,326 +9,101 @@ put `<!-- cfw-mailbox:security -->` anywhere in the release body. The dot beside
 Advanced turns red and the panel calls it a security update. Use it sparingly:
 an advisory is the reason someone updates on a Sunday.
 
-## [0.15.0] - 2026-12-06
+## [0.4.0] - 2026-12-06
 
-Filters become something you can manage, not just add and delete.
+The first release since 0.3.0 turns a single mailbox into a shared one, adds
+personal writing identities and meeting invitations, and closes the gaps around
+old mail, backups and bulk sending.
 
-### Added
+### Team mail
 
-- **Edit a filter** without recreating it: change its search, its actions, or
-  both. The same form is reused and says **Save filter**.
-- **Pause and resume** a rule. A paused filter keeps its place in the list and
-  in snapshots, but never matches new mail.
-- **Reorder** rules with up and down arrows. The list is numbered, and rules
-  run top to bottom; assignment still goes to the first matching rule that
-  names someone. A `POST /filters/reorder` with a stale list is refused rather
-  than guessing.
-- Filter changes are audited (`filter.updated`, `filter.reordered`).
+- **Triage.** A conversation has one owner. Assign it from its header; the
+  assignee's initial shows in the list, **Assigned to me** collects your work,
+  and `assigned:me`, `assigned:none`, `assigned:any` and `assigned:<address>`
+  search it. Viewers can't be assigned, and removing a member returns their
+  conversations to the pool.
+- **Internal notes.** Plain-text notes carry their author and time. Owners and
+  members can read and write them; viewers can't see them. Notes are not mail:
+  they are never searched, exported or snapshotted.
+- **Notifications and @mentions.** Assignment and mentions in notes reach only
+  the people named, with the note's first line in the push. Mention metadata is
+  stored separately, so editing the text can't change who was told.
+- **Filter routing.** A filter can assign matching mail, but only when nobody
+  owns the conversation yet. The first matching rule that names someone wins;
+  screened mail is assigned silently.
+- **Retention.** Settings → General → Storage can archive old conversations or
+  move them to Trash by age, with a preview of counts, bytes and sample
+  subjects and a **Clean up now** pass. Active threads, snoozed mail, drafts,
+  Trash, Spam and the Screener are left alone; starred conversations can be
+  exempt.
+
+### Writing and sending
+
+- **Per-alias identities.** Each alias can carry its own signature, an explicit
+  "no signature", and a Reply-To, plus a default From for new messages and
+  forwards. Replies still answer from the address they arrived at, and removing
+  an alias forgets its identity.
+- **Calendar invitations.** A `.ics` attachment shows an invitation card with
+  the local date and time, timezones and daylight saving, location, organizer
+  and note. **Add to Calendar** saves the event with its UID so it isn't
+  duplicated. **Accept**, **Maybe** and **Decline** open a normal reply with a
+  `METHOD:REPLY` iCalendar file attached.
+- **Compose safeguards.** Sending a message that mentions an attachment but has
+  none asks first. The Send arrow also offers **Send and archive**.
+- **Contact groups.** Contacts → Groups holds mailing lists that can be typed
+  into a recipient box or emailed in one click. Members become ordinary chips,
+  so the 50-recipient limit still applies. vCard `CATEGORIES` round-trips
+  groups.
+- **Mail merge.** Send the current subject and body to a group or pasted list,
+  personalized with `{{name}}`, `{{first}}`, `{{email}}` and `{{company}}`.
+  Five copies go out at once, then five about every 30 seconds; Scheduled shows
+  the running total and **Stop remaining** cancels what hasn't gone.
+- **Nested labels.** `Work/Clients` sits under `Work`, with rolled-up counts,
+  automatic parents, subtree rename and delete, and full-path `label:` search.
+- **Filter management.** Edit, pause and reorder saved filters. Rules run in the
+  order shown; a paused rule keeps its place but never matches, and assignment
+  still goes to the first matching rule that names someone.
+
+### Running the mailbox
+
+- **Mailbox snapshots and restore.** Each mailbox keeps scheduled point-in-time
+  snapshots (03:00 UTC by default), with **Back up now** on demand. A snapshot
+  is a manifest plus an mbox covering messages, labels, filters, blocked
+  senders, contacts, groups and settings. **Restore** merges missing mail back
+  without deleting newer mail, remaps filter labels, and runs as an import job
+  with the usual progress, pause, resume and cancel. It downloads as a ZIP for
+  off-site storage.
+- **Configurable schedule.** Advanced → Backups sets whether automatic snapshots
+  run, the UTC hour, and how many successful snapshots to keep. The Worker wakes
+  hourly and only the chosen hour takes snapshots.
+- **Complete audit log.** Settings, labels, filters, imports, exports,
+  downloads, webhook tests and retries, snapshot creation/download/deletion,
+  restores, and refused or failed admin actions are recorded, filtered and
+  exportable as CSV or JSON.
+- **Storage report.** Settings shows message, database and snapshot bytes, and
+  the HTTP API exposes mailbox usage and recent merges.
+
+### Deliberate limits
+
+- Triage appears only when more than one person can open the mailbox; assignment
+  and notes are live data and aren't part of an mbox export or snapshot.
+- Retention moves mail to Trash rather than erasing it, uses ages from 30 days to
+  10 years, and drains large mailboxes in batches.
+- Alias display names come from *Manage mailboxes*; signatures are applied by
+  the composer, so mail created directly through the API doesn't get one.
+- Only the first `VEVENT` in an invitation is read; recurring series and
+  exceptions aren't expanded, and nothing is sent until you press Send.
+- Nested labels stop at three levels.
+- Mail merge sends no attachments and has no start time; the composer draft is
+  discarded once it begins, and only running merges are shown in the app.
+- Snapshots omit unsent drafts and the outbox. Restore never deletes newer mail,
+  and Durable Object point-in-time recovery restores SQLite rows only, not the R2
+  objects that hold raw messages and attachments.
 
 ### Note
 
-- Migration v27 adds `filters.enabled` and `filters.position`, putting existing
-  rules in their previous creation order. Backup restore keeps paused rules
-  paused.
-
-## [0.14.0] - 2026-12-06
-
-One message, many people, still personal.
-
-### Added
-
-- **Mail merge** from the composer's Send menu. Pick a group or paste
-  addresses; the current subject and body become the template, with
-  `{{name}}`, `{{first}}`, `{{email}}` and `{{company}}` filled in per person.
-  The dialog previews the first recipient before anything goes out.
-- The first five copies go immediately, then five about every 30 seconds.
-  **Scheduled** shows the running merge with its sent total and **Stop
-  remaining** cancels what hasn't been handed to Email Service. Copies that
-  already went stay in Sent, each in its own conversation.
-- Recipient status is per person (pending, sending, sent, failed, cancelled)
-  through `GET /mail-merges/:id`; cancelling never removes a sent message.
-
-### Note
-
-- Migration v26 adds `mail_merges` and `mail_merge_recipients`. Each copy
-  reuses the ordinary send path, so alias Reply-To, retries and the delivery
-  ledger still apply.
-
-## [0.13.0] - 2026-12-06
-
-Labels can hold labels.
-
-### Added
-
-- **Nested labels.** Name one `Work/Clients` and it sits under `Work` in the
-  sidebar, indented, with the parent's count including everything beneath it.
-  Up to three levels; missing parents are created for you.
-- Renaming a parent moves its whole subtree. Removing one removes its nested
-  labels too, and the confirmation says how many; conversations are never
-  deleted.
-- `label:` search takes the full path (`label:Work/Clients`), and imported or
-  snapshotted label names with `/` keep their shape.
-
-### Note
-
-- No migration: a nested label is an ordinary row whose name contains `/`.
-  Counts gain optional `rollupTotal`/`rollupUnread`; `total`/`unread` stay the
-  direct counts.
-
-## [0.12.0] - 2026-12-05
-
-Addressing the same people no longer means typing the same addresses.
-
-### Added
-
-- **Mailing lists under Contacts → Groups.** Give a list a name, add saved
-  contacts or type addresses, then email everyone from its row or by typing
-  the list's name in To/Cc/Bcc and picking it. Members become ordinary
-  recipient chips, so anyone can be removed before sending.
-- Group names are remembered when imported as vCard `CATEGORIES`, and the
-  export writes them back, so lists move with contacts to and from Google
-  Contacts, Apple Contacts and Outlook.
-- Mailbox snapshots now include groups; older snapshots still restore.
-- A group holds up to 200 members; a message still stops at 50 recipients.
-
-### Note
-
-- Migration v25 adds `contact_groups` and `contact_group_members`. Deleting a
-  group removes only the list, never a contact or a message.
-
-## [0.11.0] - 2026-12-05
-
-Small safeguards around writing and sending.
-
-### Added
-
-- **Missing-attachment reminder.** If the subject or the text you wrote says
-  there is an attachment ("please find attached", "the enclosure") but the
-  message has none, Send asks first. You can attach a file, send anyway, or
-  keep editing. Quoted text doesn't count.
-- **Send and archive.** The arrow beside Send now offers it: the reply goes
-  out and the conversation leaves the Inbox in one step, with the usual
-  "Message sent and archived" toast. Scheduled messages are not archived
-  early.
-
-## [0.10.0] - 2026-12-05
-
-Meeting invitations now arrive as events, not as a file to download and
-import somewhere else.
-
-### Added
-
-- **Invitation cards.** A message carrying a `.ics` invitation shows the
-  event above its body: the local date and time (timezones and daylight
-  saving included), location, organizer and note. All-day events stay on
-  the right day, and recurring or cancelled invitations are marked.
-- **Add to Calendar.** One click saves the event to the personal Calendar
-  extension, with the invite's UID remembered so clicking again — or opening
-  the same invitation later — does not duplicate it. The card links back to
-  the calendar day.
-- **Accept / Maybe / Decline.** These open a reply to the organizer with a
-  proper `METHOD:REPLY` iCalendar file attached, and a short response in the
-  body. You can add a note and review it before sending, just like any reply.
-- Calendar events may now carry a `uid` from their invitation, and
-  `PATCH /api/extensions/calendar` accepts it.
-- Demo mail includes an invitation in the Q4 launch conversation.
-
-### Deliberate limits
-
-- Only the first `VEVENT` in a file is read. Recurring invitations add the
-  occurrence shown; series and exceptions are not expanded.
-- The response is sent from the address the invitation was delivered to
-  (or the mailbox's own address), not from an alias chosen afterwards.
-- Nothing is sent automatically: the response waits in the composer.
-
-## [0.9.0] - 2026-12-05
-
-Aliases now have their own writing identity, not just a display name.
-
-### Added
-
-- **Per-alias signatures.** Settings → General → Alias identities gives each
-  alias its own signature, an explicit "no signature", or the mailbox's
-  signature as a fallback. The compose window follows the identity as you
-  switch From before writing.
-- **Reply-To per alias.** An optional Reply-To address is added to mail sent
-  from the alias and shown on the Sent copy beside the recipients.
-- **Default From.** New messages and forwards start from the mailbox or one of
-  its aliases. Replies still follow the address the message arrived at, so a
-  reply to an alias answers from that alias.
-- Drafts created without a From use the default identity on the server too, and
-  the send path re-reads the alias's Reply-To when the message actually goes
-  out.
-- Removing an alias forgets its identity and clears it as the default if it was
-  one, so a later alias at the same address starts clean.
-- `PATCH /api/mailboxes/:id/settings` accepts `aliasIdentities` and
-  `defaultFrom`, validating them against the mailbox's real aliases.
-
-### Deliberate limits
-
-- The display name still comes from *Manage mailboxes* (the directory), so
-  renaming an alias updates later sends without touching saved drafts.
-- Signatures are applied by the composer, as the mailbox signature already was;
-  mail created directly through the API does not get one.
-- No migration: both settings live in the existing mailbox `settings` table.
-
-## [0.8.0] - 2026-12-05
-
-Mailboxes can now clean themselves up by age, and the Storage panel finally
-shows what the snapshots cost.
-
-### Added
-
-- **Retention rules.** Settings → General → Storage can move old conversations
-  out of the Inbox and, later, to Trash. The age follows the newest message in
-  the conversation, so an active thread is never cut in half; snoozed
-  conversations, drafts, Trash, Spam and the Screener are never touched, and
-  starred conversations can be exempt. Saving a policy takes effect on the next
-  daily pass; **Clean up now** runs one immediately.
-- **Preview before it runs.** See how many conversations and messages a policy
-  would archive or move to Trash, how much mail that is, and the oldest few
-  subjects, without changing anything.
-- **Snapshot storage.** The Storage panel now reports how many snapshots the
-  mailbox keeps and how many bytes they take in R2, next to the message and
-  database sizes.
-- Cleanup runs in bounded batches in the background and drains large mailboxes
-  over successive passes. Manual runs are recorded as `mailbox.retention` in the
-  activity log, and the policy itself is covered by `mailbox.settings`.
-- `POST /api/mailboxes/:id/retention/preview` and `/retention/run` expose the
-  preview and the manual pass to scripts.
-
-### Deliberate limits
-
-- Ages are 30 days to 10 years. A delete age must be at least as old as the
-  archive age.
-- Retention moves mail to Trash; it does not erase it. The existing 30-day Trash
-  purge does the actual deletion, so a mistaken rule is recoverable.
-- A single pass handles up to 2,500 conversations and then re-arms itself a
-  minute later for the rest.
-
-## [0.7.0] - 2026-12-05
-
-Filters can now route mail instead of only filing it: a rule can hand a
-conversation to the teammate who should answer it.
-
-### Added
-
-- **Assign to** on a filter. Matching mail fills the conversation's owner, but
-  only when nobody owns it yet, so a reply never takes work away from the person
-  already on it. The first matching rule in creation order wins. The new owner
-  gets the same notification as a manual assignment; the ordinary new-mail push
-  skips them so one message doesn't buzz twice. Screened mail is assigned
-  silently, because the Screener keeps first contact quiet.
-- **Test a filter** in Settings → Filters before saving it. It reports how many
-  conversations the rule matches now, with up to three subjects, without
-  changing anything.
-- Applying a new filter to existing mail now also fills unowned conversations;
-  it never reassigns an owned one, forwards old mail, or notifies anyone.
-- `POST /api/mailboxes/:id/filters/preview` answers the test count for scripts.
-
-### Deliberate limits
-
-- Rules run in the order they were created and can't be reordered yet.
-- A filter can route mail to a member, an owner, or the person creating it; a
-  read-only viewer can't be assigned conversations.
-
-## [0.6.0] - 2026-12-05
-
-Team triage stops being silent: handing a conversation to someone, or naming
-them in a note, now reaches that person.
-
-### Added
-
-- **Assignment notifications.** When a conversation is assigned to somebody
-  other than the person doing it, the new owner gets a push notification (and a
-  toast in an open tab) that opens the conversation. Re-assigning the same
-  person, clearing the assignee, or taking a conversation yourself stays quiet.
-- **@mentions in internal notes.** Type `@` in a note to pick a teammate; the
-  name is highlighted in the note and the people named are notified, with the
-  note's first line in the push. Only owners, members and administrators can be
-  mentioned. The mention list is stored with the note, so editing the text later
-  cannot change who was told.
-- The demo's seeded note now mentions a teammate, so the highlight can be seen
-  without an account.
-
-### Deliberate limits
-
-- Assignment and mention notifications follow the browser's existing
-  notifications setting for that mailbox; turning notifications off silences
-  them too.
-- Mentions are note metadata, like notes themselves: not searched, not audited,
-  and not part of an mbox export or a mailbox snapshot.
-
-## [0.5.0] - 2026-12-05
-
-A shared mailbox can now be worked as a team: a conversation has one owner, and
-the context that isn't mail has somewhere to live.
-
-### Added
-
-- **Team triage.** Assign a conversation to a member from its header. The
-  assignee's initial shows in the list, **Assigned to me** in the sidebar
-  collects your conversations (and appears in the All inboxes folder menu), and
-  `assigned:me`, `assigned:none`, `assigned:any` and `assigned:<address>` find
-  them in search. Assigning is refused for read-only viewers; removing a member,
-  or making them a viewer, returns their conversations to the unassigned pool.
-- **Internal notes.** A conversation can carry plain-text notes with their author
-  and time. Owners and members can read and write them; a viewer sees the
-  assignee but not the notes. A note can be deleted by its author or a mailbox
-  owner. Notes are not mail: they are never searched, exported or restored from a
-  snapshot.
-- The demo's shared support mailbox starts with one assigned conversation and a
-  note, so the whole flow can be tried without an account.
-
-### Deliberate limits
-
-- Team triage appears only when more than one person can open the mailbox.
-- Assignment and notes are live data. An mbox export, a `.eml` download or a
-  mailbox snapshot carries the mail but not the assignment or the notes.
-
-## [0.4.0] - 2026-12-05
-
-This release closes the operational gaps an administrator feels after an
-accident: a mailbox can be brought back to an earlier point in time, and the
-activity log now covers the work that changes or leaves a mailbox, not only the
-directory around it.
-
-### Added
-
-- **Mailbox snapshots and restore.** Every mailbox gets a scheduled point-in-time
-  snapshot (03:00 UTC by default), and **Back up now** in *Manage mailboxes*
-  queues one on demand. A snapshot is a manifest plus an mbox and is
-  self-contained: messages, labels, colours, filters, blocked senders, saved
-  contacts and mailbox settings. **Restore** merges missing mail back without
-  deleting newer mail, remaps filter labels and reapplies the manifest; it runs
-  as an import job, so progress, pause, resume and cancel work as usual. A
-  snapshot downloads as a ZIP for off-site storage, and the docs explain the
-  Durable Object point-in-time recovery path and its limits.
-- **Configurable backup schedule.** Advanced → Backups sets whether automatic
-  snapshots run, the UTC hour they run, and how many successful snapshots each
-  mailbox keeps. The Worker checks once an hour and only the selected hour takes
-  snapshots; manual backups ignore the schedule.
-- **Complete audit coverage.** The activity log now records mailbox settings,
-  labels, filters, imports and exports, downloaded messages and attachments,
-  webhook tests and delivery retries, snapshot creation/download/deletion,
-  mailbox restores, and refused or failed admin requests. The admin page filters
-  by action, person, target and date, and exports the filtered log as CSV or
-  JSON.
-
-### Changed
-
-- A mailbox snapshot's mbox carries `X-Mailbox-Received-At`, so a restore keeps
-  the original arrival time instead of approximating it from the `Date` header.
-- `wrangler.jsonc` now wakes the Worker once an hour (`0 * * * *`) so the
-  schedule chosen in Advanced can take effect without another deploy. Existing
-  installs get it on the next deploy; a manual backup works immediately.
-
-### Deliberate limits
-
-- Restoring merges; it never deletes mail that arrived after the snapshot.
-- Snapshots leave out unsent drafts and the outbox.
-- Durable Object PITR restores SQLite rows only, not the R2 objects that hold
-  raw messages, large bodies and attachments. Use mailbox snapshots for mail.
+- Mailbox migrations run through **v27**. Upgrading from 0.3.0 applies them on
+  first use; there is no manual step.
 
 ## [0.3.0] - 2026-12-05
 
