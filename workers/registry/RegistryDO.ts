@@ -190,31 +190,36 @@ export class RegistryDO extends DurableObject<Env> {
 	 * With `dryRun`, only the counts are returned.
 	 */
 	async restoreBackup(backup: BackupData, dryRun: boolean): Promise<Result<RestoreResult>> {
-		const summary = { domains: 0, mailboxes: 0, aliases: 0, members: 0, webhooks: 0, skipped: 0 };
 		const existingDomains = new Set(this.db.select({ domain: domains.domain }).from(domains).all().map((row) => row.domain));
 		const domainNames = new Set([...existingDomains, ...backup.domains.map((d) => d.domain)]);
 		const existingMailboxes = this.db.select({ id: mailboxes.id, address: mailboxes.address }).from(mailboxes).all();
-		const mailboxIds = new Set([...existingMailboxes.map((m) => m.id), ...backup.mailboxes.map((m) => m.id)]);
-		const mailboxAddresses = new Set([...existingMailboxes.map((m) => m.address), ...backup.mailboxes.map((m) => m.address)]);
+		const existingMailboxIds = new Set(existingMailboxes.map((m) => m.id));
+		const backupMailboxIds = new Set(backup.mailboxes.map((m) => m.id));
+		const allMailboxIds = new Set([...existingMailboxIds, ...backupMailboxIds]);
+		const existingAddresses = new Set(existingMailboxes.map((m) => m.address));
 		const aliasAddresses = new Set(this.db.select({ address: aliases.address }).from(aliases).all().map((row) => row.address));
+
 		for (const mailbox of backup.mailboxes) {
 			if (!domainNames.has(mailbox.domain)) {
 				return { ok: false, code: "invalid", message: `Mailbox ${mailbox.address} is on ${mailbox.domain}, which isn't in the backup or this directory` };
 			}
 		}
-		if (new Set(backup.mailboxes.map((m) => m.id)).size !== backup.mailboxes.length) {
+		if (new Set(backup.domains.map((d) => d.domain)).size !== backup.domains.length) {
+			return { ok: false, code: "invalid", message: "The backup names the same domain twice" };
+		}
+		if (backupMailboxIds.size !== backup.mailboxes.length) {
 			return { ok: false, code: "invalid", message: "The backup names the same mailbox ID twice" };
 		}
 		if (new Set(backup.mailboxes.map((m) => m.address)).size !== backup.mailboxes.length) {
 			return { ok: false, code: "invalid", message: "The backup names the same mailbox address twice" };
 		}
 		for (const domain of backup.domains) {
-			if (domain.catchAllMailboxId && !mailboxIds.has(domain.catchAllMailboxId)) {
+			if (domain.catchAllMailboxId && !allMailboxIds.has(domain.catchAllMailboxId)) {
 				return { ok: false, code: "invalid", message: `The catch-all for ${domain.domain} points at a mailbox that isn't in the backup or this directory` };
 			}
 		}
 		for (const alias of backup.aliases) {
-			if (!mailboxIds.has(alias.mailboxId)) {
+			if (!allMailboxIds.has(alias.mailboxId)) {
 				return { ok: false, code: "invalid", message: `Alias ${alias.address} points at a mailbox that isn't in the backup or this directory` };
 			}
 		}
@@ -222,92 +227,113 @@ export class RegistryDO extends DurableObject<Env> {
 			return { ok: false, code: "invalid", message: "The backup names the same alias twice" };
 		}
 		for (const member of backup.members) {
-			if (!mailboxIds.has(member.mailboxId)) {
+			if (!allMailboxIds.has(member.mailboxId)) {
 				return { ok: false, code: "invalid", message: `Member ${member.userEmail} points at a mailbox that isn't in the backup or this directory` };
 			}
 		}
 
+		/** Mailboxes that exist now or will be added by this restore. */
+		const availableMailboxIds = new Set(existingMailboxIds);
+		const skipped = { domains: 0, mailboxes: 0, aliases: 0, members: 0, webhooks: 0 };
+
+		const domainsToAdd = backup.domains.filter((domain) => {
+			if (existingDomains.has(domain.domain)) {
+				skipped.domains++;
+				return false;
+			}
+			return true;
+		});
+		const mailboxesToAdd = backup.mailboxes.filter((mailbox) => {
+			if (existingMailboxIds.has(mailbox.id) || existingAddresses.has(mailbox.address)) {
+				skipped.mailboxes++;
+				return false;
+			}
+			availableMailboxIds.add(mailbox.id);
+			existingAddresses.add(mailbox.address);
+			return true;
+		});
+		const aliasesToAdd = backup.aliases.filter((alias) => {
+			if (!availableMailboxIds.has(alias.mailboxId) || existingAddresses.has(alias.address) || aliasAddresses.has(alias.address)) {
+				skipped.aliases++;
+				return false;
+			}
+			aliasAddresses.add(alias.address);
+			return true;
+		});
+		const membersToAdd = backup.members.filter((member) => {
+			if (!availableMailboxIds.has(member.mailboxId)) {
+				skipped.members++;
+				return false;
+			}
+			const exists = this.db
+				.select({ userEmail: mailboxMembers.userEmail })
+				.from(mailboxMembers)
+				.where(and(eq(mailboxMembers.mailboxId, member.mailboxId), eq(mailboxMembers.userEmail, member.userEmail)))
+				.get();
+			if (exists) {
+				skipped.members++;
+				return false;
+			}
+			return true;
+		});
+
 		// Sealed secrets can only be checked outside the synchronous transaction.
 		const existingWebhookIds = new Set(this.db.select({ id: webhookEndpoints.id }).from(webhookEndpoints).all().map((row) => row.id));
-		const restorableWebhooks: BackupWebhook[] = [];
+		const webhooksToAdd: BackupWebhook[] = [];
 		for (const endpoint of backup.webhooks) {
-			if (existingWebhookIds.has(endpoint.id)) {
-				summary.skipped++;
+			if (existingWebhookIds.has(endpoint.id) || endpoint.mailboxIds.some((id) => !availableMailboxIds.has(id))) {
+				skipped.webhooks++;
 				continue;
 			}
-			// Only known event names and mailboxes in this backup/directory survive.
 			const events = endpoint.events.filter((event): event is WebhookEventType =>
 				(WEBHOOK_EVENT_TYPES as readonly string[]).includes(event),
 			);
-			if (!events.length || endpoint.mailboxIds.some((id) => !mailboxIds.has(id))) {
-				summary.skipped++;
+			if (!events.length) {
+				skipped.webhooks++;
 				continue;
 			}
 			try {
 				const secret = await openSecret(this.env, endpoint.secretSealed, `webhook:${endpoint.id}`);
 				if (!secret) throw new Error("secret can't be opened");
-				restorableWebhooks.push({ ...endpoint, events });
+				webhooksToAdd.push({ ...endpoint, events });
 			} catch {
 				console.warn("Backup webhook secret can't be opened; skipping", endpoint.id);
-				summary.skipped++;
+				skipped.webhooks++;
 			}
 		}
 
+		const summary = {
+			domains: domainsToAdd.length,
+			mailboxes: mailboxesToAdd.length,
+			aliases: aliasesToAdd.length,
+			members: membersToAdd.length,
+			webhooks: webhooksToAdd.length,
+			skipped: Object.values(skipped).reduce((total, count) => total + count, 0),
+		};
+		if (dryRun) return ok({ dryRun, summary });
+
 		this.ctx.storage.transactionSync(() => {
-			for (const domain of backup.domains) {
-				if (existingDomains.has(domain.domain)) {
-					summary.skipped++;
-					continue;
-				}
-				summary.domains++;
-				if (dryRun) continue;
+			for (const domain of domainsToAdd) {
 				this.db
 					.insert(domains)
 					.values({ domain: domain.domain, createdAt: domain.createdAt, catchAllMailboxId: domain.catchAllMailboxId })
 					.onConflictDoNothing()
 					.run();
 			}
-			for (const mailbox of backup.mailboxes) {
-				if (existingMailboxes.some((m) => m.id === mailbox.id || m.address === mailbox.address)) {
-					summary.skipped++;
-					continue;
-				}
-				summary.mailboxes++;
-				if (dryRun) continue;
+			for (const mailbox of mailboxesToAdd) {
 				this.db.insert(mailboxes).values(mailbox).onConflictDoNothing().run();
 				// A restored ID must not be erased by a purge tombstone left from its deletion.
 				this.db.delete(deletedMailboxes).where(eq(deletedMailboxes.id, mailbox.id)).run();
 			}
-			for (const alias of backup.aliases) {
-				if (mailboxAddresses.has(alias.address) || aliasAddresses.has(alias.address)) {
-					summary.skipped++;
-					continue;
-				}
-				summary.aliases++;
-				if (dryRun) continue;
+			for (const alias of aliasesToAdd) {
 				this.db
 					.insert(aliases)
 					.values({ address: alias.address, mailboxId: alias.mailboxId, displayName: alias.displayName || null, createdAt: alias.createdAt })
 					.onConflictDoNothing()
 					.run();
 			}
-			for (const member of backup.members) {
-				const exists = this.db
-					.select({ userEmail: mailboxMembers.userEmail })
-					.from(mailboxMembers)
-					.where(and(eq(mailboxMembers.mailboxId, member.mailboxId), eq(mailboxMembers.userEmail, member.userEmail)))
-					.get();
-				if (exists) {
-					summary.skipped++;
-					continue;
-				}
-				summary.members++;
-				if (dryRun) continue;
-				this.db.insert(mailboxMembers).values(member).onConflictDoNothing().run();
-			}
-			for (const endpoint of restorableWebhooks) {
-				summary.webhooks++;
-				if (dryRun) continue;
+			for (const member of membersToAdd) this.db.insert(mailboxMembers).values(member).onConflictDoNothing().run();
+			for (const endpoint of webhooksToAdd) {
 				this.db
 					.insert(webhookEndpoints)
 					.values({
