@@ -417,7 +417,8 @@ function Aliases({ mailbox }: { mailbox: Mailbox }) {
 				{aliases?.map((a) => (
 					<li key={a.address} className="flex flex-wrap items-center gap-2">
 						<span className="min-w-0 flex-1 truncate">
-							{a.displayName && <span className="font-medium">{a.displayName} </span>}&lt;{a.address}&gt;
+							{a.displayName && <span className="font-medium">{a.displayName} </span>}
+							<span>{a.address}</span>
 						</span>
 						<Input
 							defaultValue={a.displayName}
