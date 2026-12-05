@@ -86,9 +86,8 @@ function tagEnd(html: string, start: number): number {
 	return -1;
 }
 
-function isWordCode(code: number): boolean {
-	return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95;
-}
+/** Finds the next anchor start; `\b` keeps `<abbr` and friends out. */
+const ANCHOR_START = /<a\b/gi;
 
 /**
  * Wraps every absolute http(s) link in an `<a href>` with `wrap`. Inline styles
@@ -102,19 +101,15 @@ function isWordCode(code: number): boolean {
  */
 export async function withTrackedLinks(html: string, wrap: (url: string) => Promise<string>): Promise<string> {
 	if (!html.includes("href")) return html;
-	const lower = html.toLowerCase();
+	// Operate on the original string: lowercasing can change length for some
+	// non-ASCII characters, which would misalign the indices.
+	const finder = new RegExp(ANCHOR_START.source, "gi");
 	let out = "";
 	let last = 0;
-	let from = 0;
 	for (;;) {
-		const start = lower.indexOf("<a", from);
-		if (start < 0) break;
-		// `<a\b`: `<abbr` and friends are not anchors.
-		const next = lower.charCodeAt(start + 2);
-		if (next === next && isWordCode(next)) {
-			from = start + 2;
-			continue;
-		}
+		const found = finder.exec(html);
+		if (!found) break;
+		const start = found.index;
 		const end = tagEnd(html, start);
 		if (end < 0) break;
 		const tag = html.slice(start, end + 1);
@@ -129,7 +124,7 @@ export async function withTrackedLinks(html: string, wrap: (url: string) => Prom
 				last = end + 1;
 			}
 		}
-		from = end + 1;
+		finder.lastIndex = end + 1;
 	}
 	return out + html.slice(last);
 }
