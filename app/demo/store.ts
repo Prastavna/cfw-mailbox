@@ -89,6 +89,7 @@ export interface StoredMessage {
 	to: EmailAddress[];
 	cc: EmailAddress[];
 	bcc: EmailAddress[];
+	replyTo?: EmailAddress[];
 	subject: string;
 	text: string | null;
 	html: string | null;
@@ -174,6 +175,8 @@ export class DemoMailbox {
 		agentSend: "approve",
 		allowedRecipients: [],
 		retention: DEFAULT_RETENTION,
+		aliasIdentities: {},
+		defaultFrom: null,
 	};
 	blockedSenders: BlockedSender[] = [];
 	/** Verdicts from the Screener; blocked addresses also appear in blockedSenders. */
@@ -470,7 +473,7 @@ export class DemoMailbox {
 			to: m.to,
 			cc: m.cc,
 			bcc: m.bcc,
-			replyTo: [],
+			replyTo: m.replyTo ?? [],
 			subject: m.subject,
 			snippet: makeSnippet(m.text, m.html),
 			sentAt: m.sentAt,
@@ -760,6 +763,18 @@ export class DemoMailbox {
 			retention: { ...this.settings.retention, ...patch.retention },
 		};
 		return this.settings;
+	}
+
+	/** Drops an alias's writing identity after the demo directory removes it. */
+	forgetAlias(address: string): void {
+		const normalized = normalizeAddress(address);
+		const identities = { ...this.settings.aliasIdentities };
+		delete identities[normalized];
+		this.settings = {
+			...this.settings,
+			aliasIdentities: identities,
+			defaultFrom: this.settings.defaultFrom === normalized ? null : this.settings.defaultFrom,
+		};
 	}
 
 	usage(): MailboxUsage {
@@ -1343,7 +1358,11 @@ export class DemoMailbox {
 		const id = uid();
 		// A reply goes from the address it was delivered to when that is an alias.
 		const replyFrom = parent?.deliveredTo && this.aliases.includes(parent.deliveredTo) ? parent.deliveredTo : this.address;
-		const from = this.assertFrom(request.from ?? replyFrom);
+		const configuredFrom =
+			this.settings.defaultFrom && (this.settings.defaultFrom === this.address || this.aliases.includes(this.settings.defaultFrom))
+				? this.settings.defaultFrom
+				: this.address;
+		const from = this.assertFrom(request.from ?? (request.parent?.kind === "reply" ? replyFrom : configuredFrom));
 		this.messages.set(id, {
 			id,
 			threadId,
@@ -1505,7 +1524,10 @@ export class DemoMailbox {
 		const now = Date.now();
 		m.labels.delete("OUTBOX");
 		m.labels.add("SENT");
-		Object.assign(m, { messageId: `${uid()}@${this.address.split("@")[1]}`, sentAt: now, receivedAt: now, sendAt: null });
+		const fromAddress = normalizeAddress(m.from.address);
+		const identity = this.aliases.includes(fromAddress) ? this.settings.aliasIdentities[fromAddress] : undefined;
+		const replyTo = identity?.replyTo ? [{ name: "", address: normalizeAddress(identity.replyTo) }] : [];
+		Object.assign(m, { messageId: `${uid()}@${this.address.split("@")[1]}`, sentAt: now, receivedAt: now, sendAt: null, replyTo });
 		this.recordDelivery({ messageId: id, type: "sent", source: "send", metadata: { messageId: m.messageId } });
 		// A believable follow-up: most mail is accepted a moment later. Clicks need a
 		// server to redirect through, so the demo doesn't record new ones.

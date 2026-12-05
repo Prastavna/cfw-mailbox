@@ -423,6 +423,8 @@ const DEFAULT_SETTINGS: MailboxSettings = {
 	agentSend: "approve",
 	allowedRecipients: [],
 	retention: DEFAULT_RETENTION,
+	aliasIdentities: {},
+	defaultFrom: null,
 };
 /** Trash and Spam are emptied of messages that have been there this long. */
 export const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -2955,6 +2957,9 @@ export class MailboxDO extends DurableObject<Env> {
 			vacation: { ...DEFAULT_VACATION, ...stored.vacation },
 			retention: { ...DEFAULT_RETENTION, ...stored.retention },
 			allowedRecipients: Array.isArray(stored.allowedRecipients) ? stored.allowedRecipients : DEFAULT_SETTINGS.allowedRecipients,
+			aliasIdentities:
+				stored.aliasIdentities && typeof stored.aliasIdentities === "object" ? stored.aliasIdentities : DEFAULT_SETTINGS.aliasIdentities,
+			defaultFrom: typeof stored.defaultFrom === "string" ? stored.defaultFrom : null,
 		};
 	}
 
@@ -2974,6 +2979,31 @@ export class MailboxDO extends DurableObject<Env> {
 			await this.scheduleAlarm();
 		}
 		return this.getSettings();
+	}
+
+	/** Drops an alias's writing identity after the directory removes that alias. */
+	async forgetAlias(rawAddress: string): Promise<void> {
+		const address = normalizeAddress(rawAddress);
+		this.ctx.storage.transactionSync(() => {
+			const rows = this.sql
+				.exec<{ key: string; value: string }>("SELECT key, value FROM settings WHERE key IN ('aliasIdentities', 'defaultFrom')")
+				.toArray();
+			for (const row of rows) {
+				let value: unknown;
+				try {
+					value = JSON.parse(row.value);
+				} catch {
+					continue;
+				}
+				if (row.key === "aliasIdentities") {
+					if (!value || typeof value !== "object" || !(address in (value as Record<string, unknown>))) continue;
+					delete (value as Record<string, unknown>)[address];
+					this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('aliasIdentities', ?)", JSON.stringify(value));
+				} else if (typeof value === "string" && normalizeAddress(value) === address) {
+					this.sql.exec("DELETE FROM settings WHERE key = 'defaultFrom'");
+				}
+			}
+		});
 	}
 
 	// ---- Idempotent sends -----------------------------------------------------
@@ -3068,10 +3098,17 @@ export class MailboxDO extends DurableObject<Env> {
 		}
 
 		// A reply goes out from the address it was delivered to when that is one of
-		// this mailbox's aliases; otherwise, and for new mail, from the mailbox itself.
+		// this mailbox's aliases; otherwise new mail and forwards use the default
+		// identity, and a reply falls back to the mailbox itself.
 		const own = await this.ownAddresses();
+		const { defaultFrom } = await this.getSettings();
+		const composeFrom =
+			defaultFrom && (!own || normalizeAddress(defaultFrom) === own.address || own.aliases.includes(normalizeAddress(defaultFrom)))
+				? normalizeAddress(defaultFrom)
+				: undefined;
 		const replyFrom = parent?.delivered_to && own?.aliases.includes(parent.delivered_to) ? parent.delivered_to : undefined;
-		const chosenFrom = await this.chosenFrom(request.from ?? replyFrom);
+		const fallbackFrom = request.parent?.kind === "reply" ? replyFrom : composeFrom;
+		const chosenFrom = await this.chosenFrom(request.from ?? fallbackFrom);
 		if (!chosenFrom.ok) return chosenFrom;
 
 		const id = crypto.randomUUID();
@@ -3784,12 +3821,17 @@ export class MailboxDO extends DurableObject<Env> {
 					return clickTrackingUrl(origin, mailboxId, id, signature, url);
 				};
 			}
+			const settings = await this.getSettings();
+			const fromAddress = normalizeAddress(row.from_address);
+			const aliasIdentity = entry.aliases.includes(fromAddress) ? settings.aliasIdentities[fromAddress] : undefined;
+			const replyTo = aliasIdentity?.replyTo ? { name: "", address: normalizeAddress(aliasIdentity.replyTo) } : null;
 			const outgoing: OutgoingMessage = {
 				// The directory is authoritative: a renamed alias changes a saved draft's name too.
 				from: {
 					name: entry.aliasNames?.[row.from_address] || entry.displayName || row.from_name || "",
 					address: row.from_address,
 				},
+				replyTo,
 				to: JSON.parse(row.to),
 				cc: JSON.parse(row.cc),
 				bcc: JSON.parse(row.bcc),
@@ -3813,12 +3855,14 @@ export class MailboxDO extends DurableObject<Env> {
 				this.sql.exec("DELETE FROM message_labels WHERE message_id = ? AND label_id = 'OUTBOX'", id);
 				this.sql.exec("INSERT OR IGNORE INTO message_labels (message_id, label_id) VALUES (?, 'SENT')", id);
 				this.sql.exec(
-					`UPDATE messages SET message_id = ?, sent_at = ?, received_at = ?, send_at = NULL, send_error = NULL, tracking_origin = ?, queued_by = NULL
+					`UPDATE messages SET message_id = ?, sent_at = ?, received_at = ?, send_at = NULL, send_error = NULL, tracking_origin = ?, queued_by = NULL,
+					 reply_to = ?
 					 WHERE id = ?`,
 					providerMessageId,
 					now,
 					now,
 					trackingUrl ? row.tracking_origin : null,
+					JSON.stringify(replyTo ? [replyTo] : []),
 					id,
 				);
 				this.recordDeliveryEvent({

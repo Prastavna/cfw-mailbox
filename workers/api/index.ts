@@ -229,6 +229,21 @@ const SettingsBody = z.object({
 		.optional()
 		.transform((values) => (values ? [...new Set(values)] : values)),
 	retention: RetentionBody.optional(),
+	aliasIdentities: z
+		.record(
+			addressSchema,
+			z.object({
+				signature: z.string().max(10_000).optional(),
+				replyTo: z
+					.union([addressSchema, z.literal("")])
+					.nullable()
+					.default(null)
+					.transform((value) => (value ? normalizeAddress(value) : null)),
+			}),
+		)
+		.refine((value) => Object.keys(value).length <= 1000, "Too many alias identities")
+		.optional(),
+	defaultFrom: z.union([addressSchema, z.null()]).optional(),
 });
 const SnoozeBody = z.object({
 	threadIds: z.array(Id).min(1).max(500),
@@ -760,8 +775,13 @@ admin.patch("/aliases/:address", async (c) => {
 });
 admin.delete("/aliases/:address", async (c) => {
 	const address = c.req.param("address");
-	unwrap(await getRegistry(c.env).deleteAlias(address));
-	await audit(c, "alias.removed", address);
+	const registry = getRegistry(c.env);
+	// Remember where it went, so the mailbox can drop the writing identity we
+	// stored for it. A stale setting would otherwise attach to a later alias.
+	const alias = (await registry.listAliases()).find((entry) => entry.address === normalizeAddress(address));
+	unwrap(await registry.deleteAlias(address));
+	if (alias) await getMailbox(c.env, alias.mailboxId).forgetAlias(alias.address);
+	await audit(c, "alias.removed", address, alias ? { mailboxId: alias.mailboxId } : null);
 	return c.body(null, 204);
 });
 
@@ -1590,9 +1610,31 @@ mailbox.patch("/settings", async (c) => {
 	const stub = mailboxStub(c);
 	const before = await stub.getSettings();
 	const patch = await parseBody(c.req.raw, SettingsBody);
+	const mailboxId = c.req.param("mailboxId")!;
+	// Alias identities and the default From are keyed by address, so normalise
+	// them and refuse addresses this mailbox doesn't actually own.
+	if (patch.aliasIdentities) {
+		const entry = await getRegistry(c.env).getMailbox(mailboxId);
+		const aliases = new Set(entry?.aliases ?? []);
+		const identities: NonNullable<typeof patch.aliasIdentities> = {};
+		for (const [address, identity] of Object.entries(patch.aliasIdentities)) {
+			const normalized = normalizeAddress(address);
+			if (!aliases.has(normalized)) throw new HttpError(400, `${normalized} is not an alias of this mailbox`);
+			identities[normalized] = identity;
+		}
+		patch.aliasIdentities = identities;
+	}
+	if (patch.defaultFrom) {
+		const entry = await getRegistry(c.env).getMailbox(mailboxId);
+		const normalized = normalizeAddress(patch.defaultFrom);
+		if (normalized !== entry?.address && !entry?.aliases.includes(normalized)) {
+			throw new HttpError(400, "New messages can only start from this mailbox or one of its aliases");
+		}
+		patch.defaultFrom = normalized;
+	}
 	const after = await stub.updateSettings(patch);
 	const changed = Object.keys(patch).filter((key) => JSON.stringify(before[key as keyof MailboxSettings]) !== JSON.stringify(after[key as keyof MailboxSettings]));
-	if (changed.length) await audit(c, "mailbox.settings", c.req.param("mailboxId")!, { changed });
+	if (changed.length) await audit(c, "mailbox.settings", mailboxId, { changed });
 	return c.json<MailboxSettings>(after);
 });
 

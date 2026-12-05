@@ -9,6 +9,37 @@ put `<!-- cfw-mailbox:security -->` anywhere in the release body. The dot beside
 Advanced turns red and the panel calls it a security update. Use it sparingly:
 an advisory is the reason someone updates on a Sunday.
 
+## [0.9.0] - 2026-12-05
+
+Aliases now have their own writing identity, not just a display name.
+
+### Added
+
+- **Per-alias signatures.** Settings → General → Alias identities gives each
+  alias its own signature, an explicit "no signature", or the mailbox's
+  signature as a fallback. The compose window follows the identity as you
+  switch From before writing.
+- **Reply-To per alias.** An optional Reply-To address is added to mail sent
+  from the alias and shown on the Sent copy beside the recipients.
+- **Default From.** New messages and forwards start from the mailbox or one of
+  its aliases. Replies still follow the address the message arrived at, so a
+  reply to an alias answers from that alias.
+- Drafts created without a From use the default identity on the server too, and
+  the send path re-reads the alias's Reply-To when the message actually goes
+  out.
+- Removing an alias forgets its identity and clears it as the default if it was
+  one, so a later alias at the same address starts clean.
+- `PATCH /api/mailboxes/:id/settings` accepts `aliasIdentities` and
+  `defaultFrom`, validating them against the mailbox's real aliases.
+
+### Deliberate limits
+
+- The display name still comes from *Manage mailboxes* (the directory), so
+  renaming an alias updates later sends without touching saved drafts.
+- Signatures are applied by the composer, as the mailbox signature already was;
+  mail created directly through the API does not get one.
+- No migration: both settings live in the existing mailbox `settings` table.
+
 ## [0.8.0] - 2026-12-05
 
 Mailboxes can now clean themselves up by age, and the Storage panel finally

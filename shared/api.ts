@@ -663,6 +663,21 @@ export interface MailboxSettings {
 	allowedRecipients: string[];
 	/** Age-based cleanup of the mailbox. Off by default. */
 	retention: RetentionSettings;
+	/** Per-alias writing identity, keyed by the alias's own address. */
+	aliasIdentities: Record<string, AliasIdentity>;
+	/** Where new messages start from; null means the mailbox's own address. */
+	defaultFrom: string | null;
+}
+
+/** How mail sent from one alias presents itself, beyond its display name. */
+export interface AliasIdentity {
+	/**
+	 * A signature for this alias. Missing means "use the mailbox signature";
+	 * an empty string means "no signature for this alias".
+	 */
+	signature?: string;
+	/** An optional Reply-To address; null sends replies to the From address as usual. */
+	replyTo: string | null;
 }
 
 /** Move old conversations out of the Inbox or to Trash, in the background. */

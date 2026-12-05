@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+	defaultFromAddress,
 	escapeHtml,
 	initialBody,
 	parseAddressList,
@@ -7,6 +8,7 @@ import {
 	QUOTE_MARKER,
 	quoteBlock,
 	replyRecipients,
+	signatureForAddress,
 	splitDraftHtml,
 	textToHtml,
 } from "../app/lib/compose";
@@ -88,5 +90,33 @@ describe("bodies", () => {
 	it("starts with an empty line and the signature", () => {
 		expect(initialBody("")).toBe("<p></p>");
 		expect(initialBody("Jane\nACME <3")).toBe("<p></p><p>-- <br>Jane<br>ACME &lt;3</p>");
+	});
+});
+
+describe("alias identity", () => {
+	const settings = {
+		signature: "Mailbox signature",
+		aliasIdentities: {
+			"billing@example.test": { signature: "Billing signature", replyTo: "accounts@example.test" },
+			"support@example.test": { replyTo: null },
+			"quiet@example.test": { signature: "", replyTo: null },
+		},
+		defaultFrom: "billing@example.test",
+	};
+	const mailbox = { address: "me@example.test", aliases: Object.keys(settings.aliasIdentities) };
+
+	it("uses an alias's signature, or the mailbox's when it has none", () => {
+		expect(signatureForAddress(settings, "billing@example.test")).toBe("Billing signature");
+		expect(signatureForAddress(settings, "support@example.test")).toBe("Mailbox signature");
+		expect(signatureForAddress(settings, "me@example.test")).toBe("Mailbox signature");
+		expect(signatureForAddress(settings, "QUIET@example.test")).toBe("");
+		expect(signatureForAddress(undefined, "billing@example.test")).toBe("");
+	});
+
+	it("honours the default From only while the address is still an alias", () => {
+		expect(defaultFromAddress(settings, mailbox)).toBe("billing@example.test");
+		expect(defaultFromAddress({ defaultFrom: "gone@example.test" }, mailbox)).toBe("me@example.test");
+		expect(defaultFromAddress({ defaultFrom: null }, mailbox)).toBe("me@example.test");
+		expect(defaultFromAddress(undefined, mailbox)).toBe("me@example.test");
 	});
 });

@@ -1,6 +1,6 @@
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { Alias, Domain, DraftDetail, Mailbox, Me, ThreadDetail, ThreadPage } from "../shared/api";
+import type { Alias, Domain, DraftDetail, Mailbox, MailboxSettings, Me, ThreadDetail, ThreadPage } from "../shared/api";
 import { handleInbound } from "../workers/email/inbound";
 import { transport } from "../workers/email/outbound";
 import { getRegistry } from "../workers/registry/RegistryDO";
@@ -260,6 +260,79 @@ describe("sending from an alias", () => {
 		expect((await send(`/api/admin/aliases/${encodeURIComponent(alias)}`, { displayName: "Accounts" }, "PATCH")).status).toBe(200);
 		expect((await send(`/api/mailboxes/${mailbox.id}/drafts/${saved.id}/send`, {})).status).toBe(200);
 		expect(outbox[1]!.from).toEqual({ name: "Accounts", email: alias });
+	});
+
+	it("starts new mail from the chosen alias and sends its Reply-To", async () => {
+		const mailbox = await makeMailbox();
+		const registry = getRegistry(env);
+		const alias = `billing-${crypto.randomUUID().slice(0, 6)}@${mailbox.domain}`;
+		await registry.createAlias(alias, mailbox.id, "Billing Team");
+		const saved = await send(
+			`/api/mailboxes/${mailbox.id}/settings`,
+			{
+				undoSendSeconds: 0,
+				defaultFrom: alias,
+				aliasIdentities: { [alias]: { replyTo: "accounts@else.test" } },
+			},
+			"PATCH",
+		);
+		expect(saved.status).toBe(200);
+		const settings = await saved.json<MailboxSettings>();
+		expect(settings.defaultFrom).toBe(alias);
+		expect(settings.aliasIdentities[alias]).toEqual({ replyTo: "accounts@else.test" });
+
+		// No `from` is sent: the server follows the mailbox's default identity.
+		const draft = await (
+			await send(`/api/mailboxes/${mailbox.id}/drafts`, {
+				to: [{ name: "Bob", address: "bob@else.test" }],
+				subject: "Default identity",
+				html: "<p>Hi</p>",
+			})
+		).json<DraftDetail>();
+		expect(draft.from).toBe(alias);
+		expect((await send(`/api/mailboxes/${mailbox.id}/drafts/${draft.id}/send`, {})).status).toBe(200);
+		expect(outbox[0]!.replyTo).toBe("accounts@else.test");
+
+		// The Sent copy keeps the Reply-To, so the reader's header shows it.
+		const sent = await get<ThreadDetail>(`/api/mailboxes/${mailbox.id}/threads/${draft.threadId}`);
+		expect(sent.messages.at(-1)?.replyTo).toEqual([{ name: "", address: "accounts@else.test" }]);
+	});
+
+	it("refuses an identity or a default From for an address it does not own", async () => {
+		const mailbox = await makeMailbox();
+		const alias = `owned-${crypto.randomUUID().slice(0, 6)}@${mailbox.domain}`;
+		await getRegistry(env).createAlias(alias, mailbox.id);
+
+		const unknown = await send(
+			`/api/mailboxes/${mailbox.id}/settings`,
+			{ aliasIdentities: { "other@else.test": { replyTo: null } } },
+			"PATCH",
+		);
+		expect(unknown.status).toBe(400);
+		expect((await send(`/api/mailboxes/${mailbox.id}/settings`, { defaultFrom: "other@else.test" }, "PATCH")).status).toBe(400);
+		expect(
+			(await send(`/api/mailboxes/${mailbox.id}/settings`, { aliasIdentities: { [alias]: { replyTo: "not-an-address" } } }, "PATCH")).status,
+		).toBe(400);
+	});
+
+	it("forgets an alias's identity when the alias is removed", async () => {
+		const mailbox = await makeMailbox();
+		const alias = `temporary-${crypto.randomUUID().slice(0, 6)}@${mailbox.domain}`;
+		await getRegistry(env).createAlias(alias, mailbox.id);
+		expect(
+			(
+				await send(
+					`/api/mailboxes/${mailbox.id}/settings`,
+					{ aliasIdentities: { [alias]: { signature: "Old", replyTo: "old@else.test" } }, defaultFrom: alias },
+					"PATCH",
+				)
+			).status,
+		).toBe(200);
+
+		expect((await call(`/api/admin/aliases/${encodeURIComponent(alias)}`, { method: "DELETE" })).status).toBe(204);
+		const settings = await get<MailboxSettings>(`/api/mailboxes/${mailbox.id}/settings`);
+		expect(settings.aliasIdentities).toEqual({});
+		expect(settings.defaultFrom).toBeNull();
 	});
 });
 

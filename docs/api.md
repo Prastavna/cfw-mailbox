@@ -55,7 +55,7 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | POST | `/api/mailboxes/:id/messages/modify` `{changes: [{messageId, addLabelIds, removeLabelIds}]}` | mailbox member (per-message changes and undo) |
 | POST | `/api/mailboxes/:id/threads/delete` `{threadIds}` or `{labelId: "TRASH"\|"SPAM"}` | mailbox member (Trash/Spam only, permanent; `labelId` empties the folder) |
 | POST/PATCH/DELETE | `/api/mailboxes/:id/labels[/:labelId]` | mailbox member (user labels) |
-| GET/PATCH | `/api/mailboxes/:id/settings` `{signature, undoSendSeconds, spamFilter, screener, vacation, agentSend, allowedRecipients, retention}` | mailbox member (`retention` is `{enabled, archiveAfterDays, trashAfterDays, keepStarred}`; ages are 30–3650 days or `null`) |
+| GET/PATCH | `/api/mailboxes/:id/settings` `{signature, undoSendSeconds, spamFilter, screener, vacation, agentSend, allowedRecipients, retention, aliasIdentities, defaultFrom}` | mailbox member (`retention` is `{enabled, archiveAfterDays, trashAfterDays, keepStarred}`; ages are 30–3650 days or `null`; `aliasIdentities` maps an existing alias to `{signature?, replyTo}`; `defaultFrom` is an address this mailbox owns or `null`) |
 | GET | `/api/mailboxes/:id/usage` | mailbox member (message count and sizes, plus `snapshotCount` and `snapshotBytes` from the kept snapshots) |
 | POST | `/api/mailboxes/:id/retention/preview` `{archiveAfterDays, trashAfterDays, keepStarred}` | mailbox member: counts and sample subjects, changes nothing |
 | POST | `/api/mailboxes/:id/retention/run` | mailbox member: runs one cleanup pass now and returns `{archived, trashed, more}`; audited as `mailbox.retention` |

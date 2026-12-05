@@ -39,3 +39,56 @@ test("aliases, catch-all, and sending from an alias", async ({ page, request, ma
 	const detail = await (await request.get(`/api/mailboxes/${mailbox.id}/threads/${thread.id}`)).json();
 	expect(detail.messages.at(-1).from.address).toBe(alias);
 });
+
+/** An alias's own signature and Reply-To, and the default identity for new mail. */
+test("gives an alias its own signature, Reply-To and default From", async ({ page, request, mailbox }) => {
+	const alias = `identity-${crypto.randomUUID().slice(0, 6)}@${mailbox.domain}`;
+	expect(
+		(
+			await request.post("/api/admin/aliases", {
+				data: { address: alias, mailboxId: mailbox.id, displayName: "Billing Team" },
+			})
+		).status(),
+	).toBe(201);
+
+	await page.goto(`/mail/${mailbox.id}/settings`);
+	const main = page.getByRole("main");
+	await expect(main.getByRole("heading", { name: "Alias identities" })).toBeVisible();
+	await main.getByLabel("Signature", { exact: true }).fill("Mailbox signature");
+	await main.getByLabel("New messages start from").selectOption(alias);
+	await main.getByLabel(`Signature for ${alias}`).selectOption("custom");
+	await main.getByLabel(`Custom signature for ${alias}`).fill("Billing signature");
+	await main.getByLabel(`Reply-To for ${alias}`).fill("accounts@example.test");
+	await main.getByRole("button", { name: "Save changes" }).click();
+	await expect(toast(page, "Settings saved.")).toBeVisible();
+	const saved = await (await request.get(`/api/mailboxes/${mailbox.id}/settings`)).json();
+	expect(saved.defaultFrom).toBe(alias);
+	expect(saved.aliasIdentities[alias]).toEqual({ signature: "Billing signature", replyTo: "accounts@example.test" });
+
+	await page.goto(`/mail/${mailbox.id}/inbox`);
+	await page.getByRole("button", { name: "Compose" }).click();
+	const compose = page.getByRole("dialog", { name: "New Message" });
+	await expect(compose.getByLabel("From address")).toHaveValue(alias);
+	const body = compose.getByRole("textbox", { name: "Message body" });
+	await expect(body).toContainText("Billing signature");
+
+	// Switching From before writing follows the other identity's signature.
+	await compose.getByLabel("From address").selectOption(mailbox.address);
+	await expect(body).toContainText("Mailbox signature");
+	await compose.getByLabel("From address").selectOption(alias);
+	await expect(body).toContainText("Billing signature");
+
+	await compose.getByLabel("To recipients").fill("Bob <bob@example.test>");
+	await compose.getByLabel("Subject").fill("Alias identity");
+	const window = page.getByRole("dialog", { name: "Alias identity" });
+	await window.getByRole("button", { name: "Send", exact: true }).click();
+	await expect(window).toBeHidden({ timeout: 20_000 });
+
+	const sent = await (await request.get(`/api/mailboxes/${mailbox.id}/threads?label=SENT`)).json();
+	const thread = sent.threads.find((t: { subject: string }) => t.subject === "Alias identity");
+	expect(thread, "the message is in Sent").toBeTruthy();
+	const detail = await (await request.get(`/api/mailboxes/${mailbox.id}/threads/${thread.id}`)).json();
+	expect(detail.messages.at(-1).from.address).toBe(alias);
+	expect(detail.messages.at(-1).replyTo).toEqual([{ name: "", address: "accounts@example.test" }]);
+	expect(detail.messages.at(-1).html).toContain("Billing signature");
+});

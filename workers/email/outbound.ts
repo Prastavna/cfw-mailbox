@@ -4,6 +4,8 @@ import { isTrackableLink } from "../../extensions/tracking/click";
 /** A draft ready to go out, as MailboxDO hands it over. Attachment bodies are still in R2. */
 export interface OutgoingMessage {
 	from: EmailAddress;
+	/** Optional Reply-To, usually an alias's own identity. */
+	replyTo?: EmailAddress | null;
 	to: EmailAddress[];
 	cc: EmailAddress[];
 	bcc: EmailAddress[];
@@ -127,6 +129,7 @@ export async function buildEmail(env: Env, msg: OutgoingMessage): Promise<EmailM
 
 	return {
 		from: addressField(msg.from),
+		...(msg.replyTo ? { replyTo: addressField(msg.replyTo) } : {}),
 		...(msg.to.length ? { to: msg.to.map(addressField) } : {}),
 		...(msg.cc.length ? { cc: msg.cc.map(addressField) } : {}),
 		...(msg.bcc.length ? { bcc: msg.bcc.map(addressField) } : {}),

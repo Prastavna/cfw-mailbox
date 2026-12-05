@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { create } from "zustand";
 import type {
@@ -13,7 +13,16 @@ import type {
 } from "../../shared/api";
 import { normalizeAddress } from "../../shared/address";
 import { apiFetch, ApiRequestError, apiUrl, queryKeys } from "./api";
-import { initialBody, prefixSubject, quoteBlock, quoteDate, replyRecipients, textToHtml } from "./compose";
+import {
+	defaultFromAddress,
+	initialBody,
+	prefixSubject,
+	quoteBlock,
+	quoteDate,
+	replyRecipients,
+	signatureForAddress,
+	textToHtml,
+} from "./compose";
 import { API_REDIRECT, handleExpiredSession, isSessionExpired, setUnsavedWorkCheck } from "./session";
 
 /** What a new compose window starts with. */
@@ -28,6 +37,8 @@ export interface ComposeSeed {
 	quote: string | null;
 	/** The address to send from: the mailbox's own or one of its aliases. */
 	from?: string;
+	/** Signatures by address, so switching From in the window can follow. */
+	signatures?: Record<string, string>;
 	parent?: CreateDraftRequest["parent"];
 	/** A forward's attachments, copied into the draft when it's first saved. */
 	inheritedAttachments: AttachmentInfo[];
@@ -142,21 +153,52 @@ async function quotableHtml(message: MessageDetail, keepInlineImages: boolean): 
 /** Opens compose windows for this mailbox: new message, reply, reply all, forward, or an existing draft. */
 export function useComposer(mailbox: { id: string; address: string; aliases: string[] }) {
 	const { data: settings } = useSettings(mailbox.id);
+	const queryClient = useQueryClient();
 	const open = useComposeStore((s) => s.open);
-	const signature = settings?.signature ?? "";
 
 	return useMemo(() => {
-		const body = initialBody(signature);
+		/** Settings may still be in flight when Compose is clicked; wait for them. */
+		const loadSettings = async (): Promise<MailboxSettings | undefined> => {
+			if (settings) return settings;
+			try {
+				return await queryClient.ensureQueryData({
+					queryKey: settingsKey(mailbox.id),
+					queryFn: () => apiFetch<MailboxSettings>(`/mailboxes/${mailbox.id}/settings`),
+				});
+			} catch {
+				return undefined;
+			}
+		};
+		const signaturesFor = (active: MailboxSettings | undefined) =>
+			Object.fromEntries([mailbox.address, ...mailbox.aliases].map((address) => [address, signatureForAddress(active, address)]));
+		const bodyFor = (active: MailboxSettings | undefined, from: string) => initialBody(signatureForAddress(active, from));
+		const openNew = (active: MailboxSettings | undefined, seed: Partial<ComposeSeed>) => {
+			const from = seed.from ?? defaultFromAddress(active, mailbox);
+			open({
+				mailboxId: mailbox.id,
+				draftId: null,
+				title: "New Message",
+				seed: {
+					to: [],
+					cc: [],
+					bcc: [],
+					subject: "",
+					body: bodyFor(active, from),
+					quote: null,
+					from,
+					signatures: signaturesFor(active),
+					inheritedAttachments: [],
+					...seed,
+				},
+			});
+		};
 		return {
 			compose(seed: Partial<ComposeSeed> = {}) {
-				open({
-					mailboxId: mailbox.id,
-					draftId: null,
-					title: "New Message",
-					seed: { to: [], cc: [], bcc: [], subject: "", body, quote: null, from: mailbox.address, inheritedAttachments: [], ...seed },
-				});
+				if (settings) return openNew(settings, seed);
+				void loadSettings().then((active) => openNew(active, seed));
 			},
 			async reply(message: MessageDetail, all = false) {
+				const active = await loadSettings();
 				const { to, cc } = replyRecipients(message, mailbox.address, all);
 				const quote = quoteBlock(message, await quotableHtml(message, false), "reply", quoteDate);
 				const subject = prefixSubject(message.subject, "Re");
@@ -167,12 +209,25 @@ export function useComposer(mailbox: { id: string; address: string; aliases: str
 					mailboxId: mailbox.id,
 					draftId: null,
 					title: subject,
-					seed: { to, cc, bcc: [], subject, body, quote, from, parent: { messageId: message.id, kind: "reply" }, inheritedAttachments: [] },
+					seed: {
+						to,
+						cc,
+						bcc: [],
+						subject,
+						body: bodyFor(active, from),
+						quote,
+						from,
+						signatures: signaturesFor(active),
+						parent: { messageId: message.id, kind: "reply" },
+						inheritedAttachments: [],
+					},
 				});
 			},
 			async forward(message: MessageDetail) {
+				const active = await loadSettings();
 				const quote = quoteBlock(message, await quotableHtml(message, true), "forward", quoteDate);
 				const subject = prefixSubject(message.subject, "Fwd");
+				const from = defaultFromAddress(active, mailbox);
 				open({
 					mailboxId: mailbox.id,
 					draftId: null,
@@ -182,9 +237,10 @@ export function useComposer(mailbox: { id: string; address: string; aliases: str
 						cc: [],
 						bcc: [],
 						subject,
-						body,
+						body: bodyFor(active, from),
 						quote,
-						from: mailbox.address,
+						from,
+						signatures: signaturesFor(active),
 						parent: { messageId: message.id, kind: "forward" },
 						inheritedAttachments: message.attachments,
 					},
@@ -194,7 +250,7 @@ export function useComposer(mailbox: { id: string; address: string; aliases: str
 				open({ mailboxId: mailbox.id, draftId, title, seed: null });
 			},
 		};
-	}, [open, mailbox.id, mailbox.address, mailbox.aliases, signature]);
+	}, [open, mailbox.id, mailbox.address, mailbox.aliases, settings, queryClient]);
 }
 
 export type Composer = ReturnType<typeof useComposer>;

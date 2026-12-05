@@ -452,6 +452,8 @@ describe("settings", () => {
 			agentSend: "approve",
 			allowedRecipients: [],
 			retention: DEFAULT_RETENTION,
+			aliasIdentities: {},
+			defaultFrom: null,
 		};
 		expect(await get<MailboxSettings>(`${api}/settings`)).toEqual(defaults);
 		const res = await send(`${api}/settings`, { signature: "Me\nCEO" }, "PATCH");

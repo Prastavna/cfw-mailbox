@@ -41,6 +41,8 @@ A mailbox can answer at more than one address. An admin adds **aliases** under *
 
 When a mailbox has aliases, the composer shows a small **From** menu above the recipients. It lists the mailbox's own address and its aliases; the choice is saved with the draft and used when the message goes out, with the mailbox's display name. Replying to mail that arrived at an alias starts with that alias selected; new messages start from the mailbox address. An alias can be removed at any time, but a draft still holding it as its From can't be sent until you pick another address.
 
+**Settings → General → Alias identities** gives each alias its own writing identity. Choose **New messages start from** one of the mailbox's addresses; replies still follow the address a message arrived at. An alias can keep its own signature (or use the mailbox's, or none at all) and an optional **Reply-To** address, which is added to mail sent from it and shown in the Sent copy. The alias's display name still comes from *Manage mailboxes*. Removing an alias forgets its identity and clears it as the default if it was one.
+
 Attachments open in a preview first: images, PDFs and plain text (HTML, SVG and anything scriptable is never rendered, only downloaded). **Download all** puts every attachment of a message in one ZIP.
 
 The printer button in a conversation's toolbar prints the loaded conversation: headers, sanitised bodies and the attachment names. A thread longer than 50 messages prints what is on screen unless you load its earlier pages first.

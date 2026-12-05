@@ -12,7 +12,7 @@ import { Skeleton } from "~/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
 import { useMediaQuery } from "~/hooks/use-media-query";
 import { ApiRequestError, attachmentUrl } from "~/lib/api";
-import { invalidAddresses, splitDraftHtml } from "~/lib/compose";
+import { invalidAddresses, initialBody, splitDraftHtml } from "~/lib/compose";
 import { type ComposeWindow, draftsApi, useComposer, useComposeStore } from "~/lib/compose-store";
 import { renderEmailHtml } from "~/lib/email-html";
 import { useExtensionReady, useReadyExtensions, useTrackingSettings } from "~/lib/extensions";
@@ -53,6 +53,8 @@ interface Initial {
 	quote: string | null;
 	/** The address the message goes out from. */
 	from: string;
+	/** Signatures by address, for a window opened on a new message. */
+	signatures?: Record<string, string>;
 	parent?: CreateDraftRequest["parent"];
 	attachments: AttachmentInfo[];
 	/** The attachments are a forward's originals, not yet copied into a draft. */
@@ -237,6 +239,8 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 	// draftId later, which must not turn it into "keep the saved choice" mid-compose.
 	const openedAsDraft = useRef(Boolean(win.draftId));
 	const dirty = useRef(false);
+	const bodyTouched = useRef(false);
+	const swappingSignature = useRef(false);
 	const inherited = useRef(initial.inherited);
 	const queue = useRef<Promise<unknown>>(Promise.resolve());
 	const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -337,6 +341,18 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 		latest.current = { ...latest.current, [key]: v };
 		setter(v);
 		changed();
+	};
+
+	// Switching From in an untouched new message follows that alias's signature,
+	// as in Gmail. Once there is text to protect, the body is left alone.
+	const changeFrom = (next: string) => {
+		const swap = !openedAsDraft.current && !bodyTouched.current && initial.signatures?.[next] !== undefined;
+		setField("from", setFrom)(next);
+		if (!swap || !editorRef.current) return;
+		swappingSignature.current = true;
+		editorRef.current.commands.setContent(initialBody(initial.signatures![next]!));
+		swappingSignature.current = false;
+		bodyTouched.current = false;
 	};
 
 	// Closing the window (or it being pushed out by a newer one) saves pending edits.
@@ -538,7 +554,7 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 						aria-label="From address"
 						className="h-8 min-w-0 max-w-full flex-1 truncate rounded-md border bg-transparent px-1 text-sm outline-none"
 						value={from}
-						onChange={(e) => setField("from", setFrom)(e.target.value)}
+						onChange={(e) => changeFrom(e.target.value)}
 					>
 						{[mailbox.address, ...mailbox.aliases].map((address) => (
 							<option key={address} value={address}>
@@ -596,7 +612,10 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 						editorRef.current = e;
 						setEditor(e);
 					}}
-					onChange={changed}
+					onChange={() => {
+						if (!swappingSignature.current) bodyTouched.current = true;
+						changed();
+					}}
 					onSubmit={() => void send()}
 					className="min-h-24 flex-none overflow-visible"
 				/>

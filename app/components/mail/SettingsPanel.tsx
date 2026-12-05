@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router";
 import { toast } from "sonner";
 import {
+	type AliasIdentity,
 	type BlockedSender,
 	type FilterActions,
 	type FilterPreview,
@@ -18,6 +19,7 @@ import {
 	UNDO_SEND_CHOICES,
 	type VacationSettings,
 } from "../../../shared/api";
+import { normalizeAddress } from "../../../shared/address";
 import { Button } from "~/components/ui/button";
 import { Checkbox } from "~/components/ui/checkbox";
 import { Input } from "~/components/ui/input";
@@ -37,6 +39,9 @@ const showDevice = !import.meta.env.VITE_DEMO;
 interface SettingsPanelProps {
 	mailboxId: string;
 	address: string;
+	/** The mailbox's aliases, for per-alias writing identities. */
+	aliases?: string[];
+	aliasNames?: Record<string, string>;
 	labels: Label[] | undefined;
 	/** A read-only delegate sees only their own device settings. */
 	readOnly?: boolean;
@@ -58,7 +63,7 @@ const dayEnd = (day: string) => (day ? new Date(`${day}T23:59:59.999`).getTime()
 const filtersKey = (mailboxId: string) => [...queryKeys.mailbox(mailboxId), "filters"] as const;
 
 /** Per-mailbox settings as a page: writing, the vacation responder and filters. */
-export function SettingsPanel({ mailboxId, address, labels, readOnly = false }: SettingsPanelProps) {
+export function SettingsPanel({ mailboxId, address, aliases = [], aliasNames, labels, readOnly = false }: SettingsPanelProps) {
 	const { data } = useSettings(mailboxId);
 	const queryClient = useQueryClient();
 	const [params, setParams] = useSearchParams();
@@ -78,6 +83,8 @@ export function SettingsPanel({ mailboxId, address, labels, readOnly = false }: 
 	const [screener, setScreener] = useState(false);
 	const [agentSend, setAgentSend] = useState<MailboxSettings["agentSend"]>("approve");
 	const [allowedRecipients, setAllowedRecipients] = useState<string[]>([]);
+	const [aliasIdentities, setAliasIdentities] = useState<Record<string, AliasIdentity>>({});
+	const [defaultFrom, setDefaultFrom] = useState("");
 	const [vacation, setVacation] = useState<VacationSettings | null>(null);
 	const [firstDay, setFirstDay] = useState("");
 	const [lastDay, setLastDay] = useState("");
@@ -100,6 +107,8 @@ export function SettingsPanel({ mailboxId, address, labels, readOnly = false }: 
 		setScreener(data.screener ?? false);
 		setAgentSend(data.agentSend ?? "approve");
 		setAllowedRecipients(data.allowedRecipients ?? []);
+		setAliasIdentities(data.aliasIdentities ?? {});
+		setDefaultFrom(data.defaultFrom ?? "");
 		setVacation(data.vacation);
 		setFirstDay(toDay(data.vacation.startAt));
 		setLastDay(toDay(data.vacation.endAt));
@@ -117,6 +126,13 @@ export function SettingsPanel({ mailboxId, address, labels, readOnly = false }: 
 		if (!vacation || vacationError) return;
 		setSaving(true);
 		try {
+			const identities = Object.fromEntries(
+				Object.entries(aliasIdentities).flatMap(([address, identity]) => {
+					const replyTo = identity.replyTo?.trim() ? normalizeAddress(identity.replyTo.trim()) : null;
+					if (identity.signature === undefined && !replyTo) return [];
+					return [[normalizeAddress(address), { ...(identity.signature === undefined ? {} : { signature: identity.signature }), replyTo }]];
+				}),
+			) as Record<string, AliasIdentity>;
 			const saved = await apiFetch<MailboxSettings>(`/mailboxes/${mailboxId}/settings`, {
 				method: "PATCH",
 				body: JSON.stringify({
@@ -127,6 +143,8 @@ export function SettingsPanel({ mailboxId, address, labels, readOnly = false }: 
 					agentSend,
 					allowedRecipients,
 					vacation: { ...vacation, startAt: dayStart(firstDay), endAt: dayEnd(lastDay) },
+					aliasIdentities: identities,
+					defaultFrom: defaultFrom ? normalizeAddress(defaultFrom) : null,
 				}),
 			});
 			queryClient.setQueryData(settingsKey(mailboxId), saved);
@@ -139,6 +157,12 @@ export function SettingsPanel({ mailboxId, address, labels, readOnly = false }: 
 	};
 
 	const setVac = <K extends keyof VacationSettings>(key: K, value: VacationSettings[K]) => setVacation((v) => (v ? { ...v, [key]: value } : v));
+	const setAliasIdentity = (alias: string, patch: Partial<AliasIdentity>) =>
+		setAliasIdentities((all) => {
+			const key = normalizeAddress(alias);
+			const next: AliasIdentity = { ...(all[key] ?? { replyTo: null }), ...patch };
+			return { ...all, [key]: next };
+		});
 
 	return (
 		<Tabs value={current} onValueChange={selectTab} className="flex min-h-0 flex-1 flex-col">
@@ -161,6 +185,7 @@ export function SettingsPanel({ mailboxId, address, labels, readOnly = false }: 
 				</p>
 
 				{current !== "filters" && current !== "device" && (
+					data ? (
 					<form id="settings-form" onSubmit={submit} className="contents">
 						<TabsContent value="general" className="grid gap-5 pt-3">
 							<div className="grid gap-2">
@@ -174,8 +199,88 @@ export function SettingsPanel({ mailboxId, address, labels, readOnly = false }: 
 									placeholder={"Jane Doe\nExample Inc."}
 									className={textareaClass}
 								/>
-								<p className="text-xs text-muted-foreground">Added below new messages and replies, after a "-- " line.</p>
+								<p className="text-xs text-muted-foreground">
+									Added below new messages and replies, after a "-- " line. Aliases can have their own signature below.
+								</p>
 							</div>
+							{aliases.length > 0 && (
+								<section className="grid gap-3 rounded-lg border p-3" aria-labelledby="alias-identity-heading">
+									<div>
+										<h3 id="alias-identity-heading" className="text-sm font-medium">
+											Alias identities
+										</h3>
+										<p className="mt-0.5 text-xs text-muted-foreground">
+											Each alias can write with its own signature and Reply-To. Replies still go from the address the message was sent to.
+										</p>
+									</div>
+									<div className="grid gap-2">
+										<FieldLabel htmlFor="default-from">New messages start from</FieldLabel>
+										<select
+											id="default-from"
+											value={defaultFrom}
+											onChange={(e) => setDefaultFrom(e.target.value)}
+											className="h-8 max-w-md rounded-md border bg-transparent px-2 text-sm"
+										>
+											<option value="">{`Mailbox address <${address}>`}</option>
+											{aliases.map((alias) => (
+												<option key={alias} value={alias}>
+													{`${aliasNames?.[alias] || address} <${alias}>`}
+												</option>
+											))}
+										</select>
+									</div>
+									<div className="grid gap-3">
+										{aliases.map((alias) => {
+											const identity = aliasIdentities[normalizeAddress(alias)] ?? { replyTo: null };
+											const custom = identity.signature !== undefined;
+											return (
+												<div key={alias} className="grid gap-2 rounded-md border p-2.5">
+													<div className="truncate text-sm font-medium" title={alias}>
+														{alias}
+														{aliasNames?.[alias] ? <span className="text-muted-foreground"> · {aliasNames[alias]}</span> : null}
+													</div>
+													<div className="grid gap-1.5">
+														<FieldLabel htmlFor={`alias-signature-${alias}`}>Signature</FieldLabel>
+														<select
+															id={`alias-signature-${alias}`}
+															aria-label={`Signature for ${alias}`}
+															value={custom ? "custom" : "inherit"}
+															onChange={(e) =>
+																setAliasIdentity(alias, { signature: e.target.value === "custom" ? (identity.signature ?? "") : undefined })
+															}
+															className="h-8 max-w-md rounded-md border bg-transparent px-2 text-sm"
+														>
+															<option value="inherit">Same as the mailbox</option>
+															<option value="custom">Custom</option>
+														</select>
+														{custom && (
+															<textarea
+																aria-label={`Custom signature for ${alias}`}
+																rows={3}
+																maxLength={10_000}
+																value={identity.signature ?? ""}
+																onChange={(e) => setAliasIdentity(alias, { signature: e.target.value })}
+																placeholder="Leave empty for no signature from this alias"
+																className={textareaClass}
+															/>
+														)}
+													</div>
+													<div className="grid gap-1.5">
+														<FieldLabel htmlFor={`alias-reply-to-${alias}`}>Reply-To</FieldLabel>
+														<Input
+															id={`alias-reply-to-${alias}`}
+															aria-label={`Reply-To for ${alias}`}
+															value={identity.replyTo ?? ""}
+															onChange={(e) => setAliasIdentity(alias, { replyTo: e.target.value || null })}
+															placeholder="Leave empty to reply from the alias itself"
+														/>
+													</div>
+												</div>
+											);
+										})}
+									</div>
+								</section>
+							)}
 							<div className="grid gap-2">
 								<FieldLabel htmlFor="undo-send">Undo send</FieldLabel>
 								<div className="flex items-center gap-2 text-sm">
@@ -283,6 +388,9 @@ export function SettingsPanel({ mailboxId, address, labels, readOnly = false }: 
 							)}
 						</TabsContent>
 					</form>
+					) : (
+						<p className="pt-3 text-sm text-muted-foreground">Loading…</p>
+					)
 					)}
 
 					<TabsContent value="filters" className="pt-3">

@@ -193,6 +193,7 @@ export class DemoWorld {
 		if (mailbox) {
 			mailbox.store.aliases = this.aliasesFor(alias.mailboxId);
 			mailbox.store.aliasNames = this.aliasNamesFor(alias.mailboxId);
+			mailbox.store.forgetAlias(address);
 		}
 	}
 

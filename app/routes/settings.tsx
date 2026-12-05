@@ -18,7 +18,14 @@ export default function SettingsRoute() {
 					<p className="text-muted-foreground text-xs">{mailbox.address}</p>
 				</div>
 			</header>
-			<SettingsPanel mailboxId={mailbox.id} address={mailbox.address} labels={labels} readOnly={readOnly} />
+			<SettingsPanel
+				mailboxId={mailbox.id}
+				address={mailbox.address}
+				aliases={mailbox.aliases}
+				aliasNames={mailbox.aliasNames}
+				labels={labels}
+				readOnly={readOnly}
+			/>
 		</div>
 	);
 }

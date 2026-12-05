@@ -1,5 +1,5 @@
 import { isValidAddress, normalizeAddress } from "../../shared/address";
-import type { EmailAddress, MessageDetail } from "../../shared/api";
+import type { EmailAddress, MailboxSettings, MessageDetail } from "../../shared/api";
 
 /**
  * Pure helpers for writing mail: recipients and subjects for replies, the
@@ -107,6 +107,23 @@ export function signatureHtml(signature: string): string {
 /** The editor's initial content: a blank line to type on, then the signature. */
 export function initialBody(signature: string): string {
 	return `<p></p>${signatureHtml(signature)}`;
+}
+
+/** The signature to use when a message goes out from `from`, honouring an alias's own. */
+export function signatureForAddress(settings: Pick<MailboxSettings, "signature" | "aliasIdentities"> | undefined, from: string): string {
+	const identity = settings?.aliasIdentities?.[normalizeAddress(from)];
+	return identity?.signature ?? settings?.signature ?? "";
+}
+
+/** The address a new message or forward should start from. */
+export function defaultFromAddress(
+	settings: Pick<MailboxSettings, "defaultFrom"> | undefined,
+	mailbox: { address: string; aliases: string[] },
+): string {
+	const address = normalizeAddress(mailbox.address);
+	const wanted = settings?.defaultFrom ? normalizeAddress(settings.defaultFrom) : null;
+	if (!wanted || (wanted !== address && !mailbox.aliases.includes(wanted))) return address;
+	return wanted;
 }
 
 /**
