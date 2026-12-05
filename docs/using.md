@@ -42,7 +42,7 @@ When a mailbox has aliases, the composer shows a small **From** menu above the r
 
 Attachments open in a preview first: images, PDFs and plain text (HTML, SVG and anything scriptable is never rendered, only downloaded). **Download all** puts every attachment of a message in one ZIP.
 
-The printer button in a conversation's toolbar prints the whole thread: headers, sanitised bodies and the attachment names.
+The printer button in a conversation's toolbar prints the loaded conversation: headers, sanitised bodies and the attachment names. A thread longer than 50 messages prints what is on screen unless you load its earlier pages first.
 
 ## Delivery status in Sent
 
