@@ -558,4 +558,16 @@ export const MAILBOX_MIGRATIONS: readonly Migration[] = [
 			ALTER TABLE messages ADD COLUMN version INTEGER NOT NULL DEFAULT 0;
 		`,
 	},
+	{
+		version: 22,
+		name: "mailbox restores",
+		sql: `
+			-- A restore is an import whose file is the snapshot's mbox. The manifest
+			-- restores settings, labels, filters, blocked senders and contacts once
+			-- its messages are in; restore_id is the snapshot the directory listed.
+			ALTER TABLE imports ADD COLUMN restore_id TEXT;
+			ALTER TABLE imports ADD COLUMN restore_manifest_key TEXT;
+			ALTER TABLE imports ADD COLUMN restore_metadata INTEGER NOT NULL DEFAULT 0;
+		`,
+	},
 ];

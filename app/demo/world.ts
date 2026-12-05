@@ -476,6 +476,7 @@ export class DemoWorld {
 			skipped: 0,
 			failed: 0,
 			error: null,
+			restoreId: null,
 			createdAt: Date.now(),
 			updatedAt: Date.now(),
 		};

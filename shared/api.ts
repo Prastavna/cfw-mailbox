@@ -76,24 +76,47 @@ export interface Domain {
 	catchAllMailboxId: string | null;
 }
 
-/** A change made in the directory, for administrators to look back on. */export type AuditAction =
-	| "domain.added"
-	| "domain.removed"
-	| "domain.catch_all"
-	| "mailbox.created"
-	| "mailbox.deleted"
-	| "alias.created"
-	| "alias.removed"
-	| "alias.renamed"
-	| "member.added"
-	| "member.removed"
-	| "token.created"
-	| "token.revoked"
-	| "webhook.created"
-	| "webhook.updated"
-	| "webhook.removed"
-	| "webhook.secret_rotated"
-	| "backup.restored";
+/** A change made in the directory, for administrators to look back on. */
+export const AUDIT_ACTIONS = [
+	"domain.added",
+	"domain.removed",
+	"domain.catch_all",
+	"mailbox.created",
+	"mailbox.deleted",
+	"mailbox.settings",
+	"mailbox.restored",
+	"alias.created",
+	"alias.removed",
+	"alias.renamed",
+	"member.added",
+	"member.removed",
+	"token.created",
+	"token.revoked",
+	"webhook.created",
+	"webhook.updated",
+	"webhook.removed",
+	"webhook.secret_rotated",
+	"webhook.tested",
+	"webhook.delivery_retried",
+	"backup.created",
+	"backup.deleted",
+	"backup.downloaded",
+	"backup.restored",
+	"label.created",
+	"label.updated",
+	"label.deleted",
+	"filter.created",
+	"filter.deleted",
+	"import.created",
+	"import.started",
+	"import.cancelled",
+	"mail.exported",
+	"mail.downloaded",
+	"admin.denied",
+	"admin.failed",
+] as const;
+
+export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 
 export interface AuditEntry {
 	id: string;
@@ -179,6 +202,68 @@ export interface RestoreSummary {
 export interface RestoreResult {
 	dryRun: boolean;
 	summary: RestoreSummary;
+}
+
+// ---- Mailbox backups ---------------------------------------------------------
+
+/**
+ * A mailbox snapshot: the messages as one mbox file (their labels ride along in
+ * `X-Mailbox-Labels`) plus this manifest. It is self-contained, so a snapshot
+ * restores even after the mailbox's rows or R2 objects are gone.
+ */
+export const MAILBOX_BACKUP_FORMAT = "cfw-mailbox-backup-mailbox";
+
+export interface MailboxBackupLabel {
+	/** The old label ID, so filter actions can be remapped to the new one. */
+	id: string;
+	name: string;
+	color: string | null;
+}
+
+export interface MailboxBackupManifest {
+	format: typeof MAILBOX_BACKUP_FORMAT;
+	version: 1;
+	backupId: string;
+	mailbox: { id: string; address: string; displayName: string; domain: string };
+	createdAt: number;
+	/** Messages written to the mbox. */
+	messages: number;
+	settings: MailboxSettings;
+	/** User labels only; system labels are fixed. */
+	labels: MailboxBackupLabel[];
+	filters: MailFilter[];
+	blockedSenders: BlockedSender[];
+	contacts: SavedContactInput[];
+}
+
+export type MailboxBackupStatus = "queued" | "running" | "done" | "failed";
+export type MailboxBackupTrigger = "manual" | "scheduled";
+
+/** One point-in-time snapshot of a mailbox, kept in R2 and listed in the directory. */
+export interface MailboxBackup {
+	id: string;
+	mailboxId: string;
+	createdAt: number;
+	startedAt: number | null;
+	completedAt: number | null;
+	status: MailboxBackupStatus;
+	trigger: MailboxBackupTrigger;
+	/** The administrator who asked, or "schedule" for an automatic snapshot. */
+	createdBy: string;
+	messageCount: number;
+	sizeBytes: number;
+	error: string | null;
+}
+
+/** POST /api/admin/mailboxes/:id/backups */
+export interface StartMailboxBackupResponse {
+	backup: MailboxBackup;
+}
+
+/** POST /api/admin/mailboxes/:id/backups/:backupId/restore */
+export interface RestoreMailboxRequest {
+	/** Restore settings, labels, filters, blocked senders and contacts too (default true). */
+	metadata?: boolean;
 }
 
 export interface Member {
@@ -855,6 +940,8 @@ export interface ImportJob {
 	/** Messages that couldn't be parsed. */
 	failed: number;
 	error: string | null;
+	/** Set when this job restores a mailbox backup rather than importing a user's file. */
+	restoreId: string | null;
 	createdAt: number;
 	updatedAt: number;
 }

@@ -20,7 +20,8 @@ workers/
   index.ts           Dispatch: /api, /t/ (open pixel), /c/ (click redirect), /internal/import, /mcp
   api/               HTTP API
   auth/access.ts     Cloudflare Access JWT verification (+ local dev mode)
-  registry/          RegistryDO: domains, mailboxes, members (one global instance)
+  registry/          RegistryDO: domains, mailboxes, members (one global instance), snapshot queue
+  backup/            Snapshot keys, a streaming ZIP writer and an R2 multipart stream writer
   mailbox/           MailboxDO: one per mailbox; threads, messages, labels, drafts, outbox,
                      search, snooze, contacts and address book, filters, vacation replies, Trash purge
   email/inbound.ts   Email Routing handler

@@ -3,6 +3,7 @@ import {
 	ALL_MAIL,
 	MANAGED_LABELS,
 	MAX_SCHEDULE_MS,
+	MAILBOX_BACKUP_FORMAT,
 	SCHEDULE_MARGIN_MS,
 	SEND_LIMITS,
 	type ApprovalDetail,
@@ -27,6 +28,7 @@ import {
 	type ImportJob,
 	type ImportKind,
 	type ImportStatus,
+	type MailboxBackupManifest,
 	type MailboxSettings,
 	type MailboxUsage,
 	type MessageLabelChange,
@@ -63,6 +65,8 @@ import { runMigrations } from "../lib/migrate";
 import { getRegistry } from "../registry/RegistryDO";
 import { fail, ok, type Result } from "../lib/result";
 import { importKey, messageKeys, TEXT_LIMIT, INLINE_HTML_LIMIT } from "./keys";
+import { exportMbox } from "../email/export";
+import { putStream } from "../backup/r2";
 import { parseSearch } from "../../shared/search";
 import { MAILBOX_MIGRATIONS, reindexFilenames, SystemLabel } from "./schema";
 import { compileSearch } from "./search";
@@ -487,6 +491,10 @@ type ImportRow = {
 	skipped: number;
 	failed: number;
 	error: string | null;
+	/** Set when this import is a mailbox restore. */
+	restore_id: string | null;
+	restore_manifest_key: string | null;
+	restore_metadata: number;
 	created_at: number;
 	updated_at: number;
 };
@@ -503,6 +511,7 @@ function toImportJob(row: ImportRow): ImportJob {
 		skipped: row.skipped,
 		failed: row.failed,
 		error: row.error,
+		restoreId: row.restore_id ?? null,
 		createdAt: row.created_at,
 		updatedAt: row.updated_at,
 	};
@@ -820,7 +829,7 @@ export class MailboxDO extends DurableObject<Env> {
 		if (row.status !== "cancelled") {
 			this.sql.exec("UPDATE imports SET status = 'cancelled', updated_at = ? WHERE id = ?", Date.now(), id);
 			await this.abortImportUpload(row);
-			await this.env.BUCKET.delete(row.r2_key).catch(() => {});
+			if (!row.restore_id) await this.env.BUCKET.delete(row.r2_key).catch(() => {});
 			await this.scheduleAlarm();
 		}
 		return ok(toImportJob(this.importRow(id)!));
@@ -905,7 +914,7 @@ export class MailboxDO extends DurableObject<Env> {
 			counters[outcome]++;
 			this.writeImportProgress(row.id, cursor, counters);
 		}
-		if (cursor >= reader.size) await this.finishImport(row, "done");
+		if (cursor >= reader.size) await this.finishMboxJob(row);
 	}
 
 	private async importEml(row: ImportRow, counters: { imported: number; skipped: number; failed: number }): Promise<void> {
@@ -1042,6 +1051,11 @@ export class MailboxDO extends DurableObject<Env> {
 			// Keep the message's own date, clamped the way inbound mail is; it sorts the list.
 			const sentAt =
 				parsed.sentAt !== null && parsed.sentAt >= 0 && parsed.sentAt <= now + IMPORT_CLOCK_SKEW_MS ? parsed.sentAt : now;
+			// A backup carries the original received time; ordinary imports use the Date header.
+			const receivedAt =
+				parsed.receivedAt !== null && parsed.receivedAt >= 0 && parsed.receivedAt <= now + IMPORT_CLOCK_SKEW_MS
+					? parsed.receivedAt
+					: sentAt;
 			const input: ImportInput = {
 				id,
 				messageId: parsed.messageId,
@@ -1054,7 +1068,7 @@ export class MailboxDO extends DurableObject<Env> {
 				replyTo: parsed.replyTo,
 				subject: parsed.subject,
 				sentAt,
-				receivedAt: sentAt,
+				receivedAt,
 				text: (parsed.text ?? (parsed.html ? htmlToText(parsed.html) : null))?.slice(0, TEXT_LIMIT) || null,
 				html: htmlInR2 ? null : parsed.html,
 				htmlKey: htmlInR2 ? keys.html : null,
@@ -1120,7 +1134,8 @@ export class MailboxDO extends DurableObject<Env> {
 			Date.now(),
 			row.id,
 		);
-		await this.env.BUCKET.delete(row.r2_key).catch((err) => console.warn("Import source cleanup failed", String(err)));
+		// A restore's source is the snapshot itself; deleting it would destroy the backup.
+		if (!row.restore_id) await this.env.BUCKET.delete(row.r2_key).catch((err) => console.warn("Import source cleanup failed", String(err)));
 	}
 
 	private ensureThread(id: string, subject: string): string {
@@ -1340,6 +1355,171 @@ export class MailboxDO extends DurableObject<Env> {
 			 WHERE m.thread_id = ?`,
 			threadId,
 		);
+	}
+
+	// ---- Snapshots and restores --------------------------------------------
+
+	/**
+	 * Writes one self-contained snapshot: the messages as an mbox (labels ride in
+	 * `X-Mailbox-Labels`) and a manifest with the settings and organising rules.
+	 * The registry alarm supplies the R2 keys and records the result.
+	 */
+	async createBackup(input: {
+		backupId: string;
+		createdAt: number;
+		manifestKey: string;
+		mboxKey: string;
+	}): Promise<{ messageCount: number; sizeBytes: number }> {
+		const own = await this.ownAddresses();
+		if (!own) throw new Error("Mailbox not found");
+		const messageCount = this.sql
+			.exec<{ n: number }>(
+				`SELECT COUNT(*) AS n FROM messages m
+				 WHERE NOT EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label_id IN ('DRAFT', 'OUTBOX'))`,
+			)
+			.one().n;
+		const labels = this.sql
+			.exec<{ id: string; name: string; color: string | null }>(
+				"SELECT id, name, color FROM labels WHERE type = 'user' ORDER BY name COLLATE NOCASE",
+			)
+			.toArray()
+			.map((row) => ({ id: row.id, name: row.name, color: row.color }));
+		const contacts = (await this.listSavedContacts()).map((contact) => ({
+			name: contact.name,
+			emails: contact.emails,
+			phone: contact.phone,
+			company: contact.company,
+			notes: contact.notes,
+		}));
+		const manifest: MailboxBackupManifest = {
+			format: MAILBOX_BACKUP_FORMAT,
+			version: 1,
+			backupId: input.backupId,
+			mailbox: { id: this.ctx.id.name ?? "", address: own.address, displayName: own.displayName, domain: domainOf(own.address) },
+			createdAt: input.createdAt,
+			messages: messageCount,
+			settings: await this.getSettings(),
+			labels,
+			filters: await this.listFilters(),
+			blockedSenders: await this.listBlockedSenders(),
+			contacts,
+		};
+		const manifestBytes = new TextEncoder().encode(JSON.stringify(manifest));
+		await this.env.BUCKET.put(input.manifestKey, manifestBytes, {
+			httpMetadata: { contentType: "application/json; charset=utf-8" },
+		});
+		await putStream(this.env.BUCKET, input.mboxKey, exportMbox(this.env.BUCKET, this), {
+			httpMetadata: { contentType: "application/mbox" },
+		});
+		const head = await this.env.BUCKET.head(input.mboxKey);
+		return { messageCount, sizeBytes: head?.size ?? 0 };
+	}
+
+	/**
+	 * Starts a restore as an ordinary mbox import whose source is the snapshot.
+	 * The mbox is never deleted when the job finishes; only its manifest is
+	 * applied after the last message lands.
+	 */
+	async startRestore(input: {
+		backupId: string;
+		manifestKey: string;
+		mboxKey: string;
+		size: number;
+		metadata: boolean;
+		createdAt: number;
+	}): Promise<Result<ImportJob>> {
+		const running = this.sql
+			.exec("SELECT 1 FROM imports WHERE restore_id IS NOT NULL AND status IN ('queued', 'running') LIMIT 1")
+			.toArray()[0];
+		if (running) return fail("conflict", "A restore is already running for this mailbox");
+		const id = crypto.randomUUID();
+		const now = Date.now();
+		this.sql.exec(
+			`INSERT INTO imports (id, kind, filename, r2_key, size, status, cursor, imported, skipped, failed, error,
+				restore_id, restore_manifest_key, restore_metadata, created_at, updated_at)
+			 VALUES (?, 'mbox', ?, ?, ?, 'queued', NULL, 0, 0, 0, NULL, ?, ?, ?, ?, ?)`,
+			id,
+			`backup-${new Date(input.createdAt).toISOString().slice(0, 10)}.mbox`,
+			input.mboxKey,
+			input.size,
+			input.backupId,
+			input.manifestKey,
+			input.metadata ? 1 : 0,
+			now,
+			now,
+		);
+		await this.scheduleAlarm();
+		return ok(toImportJob(this.importRow(id)!));
+	}
+
+	/** The restore manifest, or null when it is missing or for another snapshot. */
+	private async readRestoreManifest(key: string, backupId: string): Promise<MailboxBackupManifest | null> {
+		const object = await this.env.BUCKET.get(key);
+		if (!object) return null;
+		const manifest = (await object.json()) as MailboxBackupManifest;
+		if (manifest?.format !== MAILBOX_BACKUP_FORMAT || manifest.version !== 1 || manifest.backupId !== backupId) return null;
+		return manifest;
+	}
+
+	/**
+	 * Puts a snapshot's settings and organising rules back: user labels (with
+	 * their colours), filters (with label IDs remapped), blocked senders, saved
+	 * contacts and mailbox settings. Existing entries are kept; duplicates are
+	 * skipped, so running a restore twice changes nothing extra.
+	 */
+	private async applyRestoreMetadata(manifest: MailboxBackupManifest): Promise<void> {
+		const oldToNew = new Map<string, string>();
+		for (const label of manifest.labels ?? []) {
+			const id = this.ensureImportLabel(label.name);
+			if (!id) continue;
+			oldToNew.set(label.id, id);
+			this.sql.exec("UPDATE labels SET color = ? WHERE id = ?", label.color, id);
+		}
+
+		const existing = await this.listFilters();
+		const signature = (query: string, actions: FilterActions) => {
+			const sorted = Object.entries(actions).sort(([a], [b]) => a.localeCompare(b));
+			return `${query.trim()}\u0000${JSON.stringify(sorted)}`;
+		};
+		const seen = new Set(existing.map((filter) => signature(filter.query, filter.actions)));
+		for (const filter of manifest.filters ?? []) {
+			const actions: FilterActions = {
+				...filter.actions,
+				labelId: filter.actions.labelId ? (oldToNew.get(filter.actions.labelId) ?? null) : null,
+			};
+			const key = signature(filter.query, actions);
+			if (seen.has(key)) continue;
+			const created = await this.createFilter(filter.query, actions, false);
+			if (created.ok) seen.add(key);
+		}
+
+		for (const sender of manifest.blockedSenders ?? []) await this.blockSender(sender.value);
+		const cards: VCardContact[] = (manifest.contacts ?? []).map((contact) => ({
+			name: contact.name ?? "",
+			emails: contact.emails ?? [],
+			phone: contact.phone ?? "",
+			company: contact.company ?? "",
+			notes: contact.notes ?? "",
+		}));
+		if (cards.length) await this.importContacts(cards);
+		if (manifest.settings) await this.updateSettings(manifest.settings);
+	}
+
+	/** Finishes an mbox job, applying a restore manifest first when there is one. */
+	private async finishMboxJob(row: ImportRow): Promise<void> {
+		if (!row.restore_manifest_key) {
+			await this.finishImport(row, "done");
+			return;
+		}
+		try {
+			const manifest = await this.readRestoreManifest(row.restore_manifest_key, row.restore_id ?? "");
+			if (!manifest) throw new Error("The backup manifest is missing or damaged");
+			if (row.restore_metadata) await this.applyRestoreMetadata(manifest);
+			await this.finishImport(row, "done");
+		} catch (err) {
+			console.warn("Restore metadata failed", row.id, String(err));
+			await this.finishImport(row, "failed", `The messages were restored, but the rest failed: ${errorText(err)}`);
+		}
 	}
 
 	// ---- Reading -----------------------------------------------------------
@@ -4361,7 +4541,7 @@ export class MailboxDO extends DurableObject<Env> {
 			}
 		}
 
-		for (const prefix of [`mailboxes/${mailboxId}/`, `imports/${mailboxId}/`]) {
+		for (const prefix of [`mailboxes/${mailboxId}/`, `imports/${mailboxId}/`, `backups/${mailboxId}/`]) {
 			let cursor: string | undefined;
 			do {
 				const page = await this.env.BUCKET.list({ prefix, cursor, limit: 1000 });

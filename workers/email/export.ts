@@ -61,7 +61,8 @@ export function exportMbox(bucket: R2Bucket, mailbox: ExportSource): ReadableStr
 					const item = queue.shift()!;
 					const header =
 						fromLine(item.source.from.address, item.receivedAt) +
-						(item.labels.length ? `X-Mailbox-Labels: ${item.labels.join(",").replace(/[\r\n]/g, " ")}\r\n` : "");
+						(item.labels.length ? `X-Mailbox-Labels: ${item.labels.join(",").replace(/[\r\n]/g, " ")}\r\n` : "") +
+						`X-Mailbox-Received-At: ${item.receivedAt}\r\n`;
 					const body = (await exportMessageBytes(bucket, item)).pipeThrough(mboxrdEscaper());
 					controller.enqueue(encoder.encode(header));
 					current = body.getReader();

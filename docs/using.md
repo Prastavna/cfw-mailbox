@@ -130,7 +130,9 @@ Six optional features are off until you turn them on from the 9-dot menu at the 
 
 An admin can give someone access to a mailbox as **Owner**, **Member** or **Viewer**. Owners and members can send, change labels and edit the mailbox's settings. A **Viewer** is a read-only delegate: they can open and search mail, preview attachments, use the read-only AI assistant and change their own device settings (notifications, offline mail), but every change to the mailbox itself — sending, archiving, starring, labels, filters, contacts, settings — is refused by the server, not just hidden in the interface.
 
-**Manage mailboxes** also shows each domain's health, the newest administrative changes in the activity log, and **Backup and restore**. A backup is one JSON file of the directory — domains, mailboxes, aliases, members and webhooks — not the mail itself. Restoring merges: anything already there is skipped, and a dry run first says what would be added. Keep a mailbox's mail with **Download all mail** or an mbox export.
+**Manage mailboxes** also shows each domain's health, **Backup and restore**, and the activity log. A directory backup is one JSON file of domains, mailboxes, aliases, members and webhooks, not the mail itself; restoring merges, and a dry run first says what would be added.
+
+Each mailbox in the list has its own **Back up now** and a list of point-in-time snapshots. A snapshot holds its messages plus settings, labels, filters, blocked senders and contacts, and one is taken automatically every day (the newest 14 are kept). **Restore** puts missing mail back without deleting anything newer, and reapplies those rules; **Download** gives you a self-contained ZIP you can keep off-site. The activity log records who changed what, filters by action, person, target and date, and downloads as CSV or JSON.
 
 ## On your phone and desktop
 

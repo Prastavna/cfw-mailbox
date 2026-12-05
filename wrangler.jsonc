@@ -15,6 +15,10 @@
 	"workers_dev": false,
 	"preview_urls": false,
 
+	// One snapshot of every mailbox a day. The registry alarm writes them one at a
+	// time and keeps the newest 14; a manual "Back up now" uses the same path.
+	"triggers": { "crons": ["0 3 * * *"] },
+
 	"vars": {
 		// "access" (production) or "dev" (local only). `pnpm dev` switches to "dev" automatically.
 		"AUTH_MODE": "access",

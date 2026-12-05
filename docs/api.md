@@ -26,7 +26,13 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | GET/PUT/DELETE | `/api/admin/mailboxes/:id/members[/:email]` | admin |
 | GET | `/api/admin/update[?fresh=1]` | admin: the running version, the latest GitHub release, and the newest release this person has opened Advanced for; the GitHub answer is cached for six hours unless `fresh=1` |
 | POST | `/api/admin/update/seen` `{version}` | admin: clears the Advanced dot for that release |
-| GET | `/api/admin/audit?limit=100` | admin: the newest administrative changes (actor, action, target, non-secret detail), at most 200 |
+| GET | `/api/admin/audit?limit=100&action=&actor=&target=&q=&since=&until=&before=` | admin: the newest administrative changes (actor, action, target, non-secret detail), filtered and at most 5000 |
+| GET | `/api/admin/audit/export?format=csv\|json&…` | admin: the same filtered log as a downloadable file |
+| GET | `/api/admin/mailboxes/:id/backups` | admin: point-in-time snapshots for one mailbox, newest first |
+| POST | `/api/admin/mailboxes/:id/backups` | admin: queues a manual snapshot; answers `202 {backup}` (an active snapshot is returned instead of starting a second) |
+| GET | `/api/admin/mailboxes/:id/backups/:backupId/download` | admin: the snapshot as a ZIP of `manifest.json` and `messages.mbox` |
+| POST | `/api/admin/mailboxes/:id/backups/:backupId/restore` `{metadata?}` | admin: starts a merge restore as an import job; `metadata` defaults to true and also restores settings, labels, filters, blocked senders and contacts |
+| DELETE | `/api/admin/mailboxes/:id/backups/:backupId` | admin: deletes one snapshot and its R2 objects |
 | GET | `/api/admin/backup` | admin: the directory as a JSON file (domains, mailboxes, aliases, members, webhook endpoints), attachment named `cfw-mailbox-backup-YYYY-MM-DD.json` |
 | POST | `/api/admin/backup/restore` `{dryRun?, backup}` | admin: merges a backup without overwriting anything; `dryRun` answers what would be added; a restore is audited |
 | GET | `/api/mailboxes/:id/labels` | mailbox member (with total/unread counts) |
@@ -214,6 +220,18 @@ Analytics is computed from this mailbox's own SQLite data only. Cloudflare's del
 
 Limits: 2 GB per file, 100 MB per ZIP, 10,000 parts. A ZIP is read whole, so the smaller cap keeps it inside a Worker's memory. A message over 25 MB is skipped and counted; a `ZIP` entry that isn't a `.eml` file, has an unsafe path or is encrypted is skipped too.
 
-`GET /api/mailboxes/:id/imports` lists jobs newest first and `GET …/imports/:importId` returns one, both as `{id, kind, filename, size, status, cursor, imported, skipped, failed, error, createdAt, updatedAt}`. Status is `uploading`, `queued`, `running`, `paused`, `done`, `failed` or `cancelled`. `POST …/pause` stops after the current message, `resume` queues it again and `cancel` stops it, aborts a still-uploading multipart upload and deletes the uploaded file. Jobs belong to their mailbox: an ID from another mailbox answers `404`.
+`GET /api/mailboxes/:id/imports` lists jobs newest first and `GET …/imports/:importId` returns one, both as `{id, kind, filename, size, status, cursor, imported, skipped, failed, error, restoreId, createdAt, updatedAt}`. `restoreId` is set when the job restores a snapshot rather than importing a user's file. Status is `uploading`, `queued`, `running`, `paused`, `done`, `failed` or `cancelled`. `POST …/pause` stops after the current message, `resume` queues it again and `cancel` stops it, aborts a still-uploading multipart upload and deletes the uploaded file. Jobs belong to their mailbox: an ID from another mailbox answers `404`.
 
 Imported mail keeps its original `Date` and Message-ID, threads by `In-Reply-To`/`References` only (no `Re:` subject guessing), and maps `X-Gmail-Labels` or `X-Mailbox-Labels` (`Inbox`, `Sent`, `Drafts`, `Spam`, `Trash`, `Starred`, `Important`, Gmail's `Category …` categories and ordinary label names, creating user labels as needed). `Opened`/`\Seen` and `\Flagged`/`Starred` set read and starred state. Each message gets a deterministic ID derived from its Message-ID (or a content hash when it has none), and an existing Message-ID is never stored twice, so running the same import again adds nothing. Filters, the Screener, the vacation responder, notifications, push and webhooks are never run for imported mail, and it never emits a `message.received` event.
+
+## Mailbox snapshots and restore
+
+A snapshot is self-contained: `manifest.json` (settings, user labels, filters, blocked senders, saved contacts and counts) plus `messages.mbox` (every message except drafts and the outbox, with `X-Mailbox-Labels` and `X-Mailbox-Received-At` headers). It is stored in R2 under `backups/<mailbox>/<backup>/`. The Worker queues one automatic snapshot per mailbox a day at 03:00 UTC and keeps the newest 14; **Back up now** on the admin page queues one manually. A mailbox never has two queued or running snapshots.
+
+`POST /api/admin/mailboxes/:id/backups/:backupId/restore` merges rather than replaces: messages are imported through the ordinary job path and de-duplicated by Message-ID, so mail that arrived after the snapshot stays, and a second restore adds nothing. With `metadata: true` (the default) it also puts back the manifest's mailbox settings, user labels and colours, filters (old label IDs are mapped to the restored ones), blocked senders and saved contacts. The restore is an import job, so its progress is at `GET /api/mailboxes/:id/imports/:importId` and it can be paused or cancelled; cancelling never deletes the snapshot. The mbox is not deleted when the job finishes.
+
+## Audit log
+
+`GET /api/admin/audit` returns newest first and accepts `action`, `actor` (person or token), `target`, `q` (matches actor, target, detail or action), `since`/`until` (ms since epoch, `until` exclusive), `before` (for paging) and `limit` (default 100, at most 5000). `GET /api/admin/audit/export` takes the same filters and `format=csv` or `format=json`, and answers a downloadable file.
+
+Actions cover the directory (domains, mailboxes, aliases, members, tokens, webhooks), mailbox settings, labels, filters, imports and exports, downloaded mail, webhook tests and delivery retries, mailbox snapshots and restores, and refused or failed admin requests (`admin.denied` / `admin.failed`). Rows carry the actor and, for a token, its ID; details are small and never include mail bodies or secrets. The newest 5000 rows are kept; older rows are pruned on write.

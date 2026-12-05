@@ -177,6 +177,7 @@ function unparseable(message: InboundMessage): ParsedMessage {
 		replyTo: [],
 		subject: "(message could not be displayed)",
 		sentAt: null,
+		receivedAt: null,
 		text: "This message couldn't be read. Use “Show original” to see it as received.",
 		html: null,
 		attachments: [],

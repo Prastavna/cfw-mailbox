@@ -9,6 +9,45 @@ put `<!-- cfw-mailbox:security -->` anywhere in the release body. The dot beside
 Advanced turns red and the panel calls it a security update. Use it sparingly:
 an advisory is the reason someone updates on a Sunday.
 
+## [0.4.0] - 2026-12-05
+
+This release closes the operational gaps an administrator feels after an
+accident: a mailbox can be brought back to an earlier point in time, and the
+activity log now covers the work that changes or leaves a mailbox, not only the
+directory around it.
+
+### Added
+
+- **Mailbox snapshots and restore.** Every mailbox gets a daily point-in-time
+  snapshot (03:00 UTC), and **Back up now** in *Manage mailboxes* queues one on
+  demand. A snapshot is a manifest plus an mbox and is self-contained: messages,
+  labels, colours, filters, blocked senders, saved contacts and mailbox
+  settings. The newest 14 are kept. **Restore** merges missing mail back without
+  deleting newer mail, remaps filter labels and reapplies the manifest; it runs
+  as an import job, so progress, pause, resume and cancel work as usual. A
+  snapshot downloads as a ZIP for off-site storage, and the docs explain the
+  Durable Object point-in-time recovery path and its limits.
+- **Complete audit coverage.** The activity log now records mailbox settings,
+  labels, filters, imports and exports, downloaded messages and attachments,
+  webhook tests and delivery retries, snapshot creation/download/deletion,
+  mailbox restores, and refused or failed admin requests. The admin page filters
+  by action, person, target and date, and exports the filtered log as CSV or
+  JSON.
+
+### Changed
+
+- A mailbox snapshot's mbox carries `X-Mailbox-Received-At`, so a restore keeps
+  the original arrival time instead of approximating it from the `Date` header.
+- `wrangler.jsonc` adds the daily snapshot cron. Existing installs get it on the
+  next deploy; a manual backup works immediately.
+
+### Deliberate limits
+
+- Restoring merges; it never deletes mail that arrived after the snapshot.
+- Snapshots leave out unsent drafts and the outbox.
+- Durable Object PITR restores SQLite rows only, not the R2 objects that hold
+  raw messages, large bodies and attachments. Use mailbox snapshots for mail.
+
 ## [0.3.0] - 2026-12-05
 
 This release closes the gaps that mattered in daily use and in administration:

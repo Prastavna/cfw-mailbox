@@ -171,6 +171,11 @@ webhookRoutes.post("/:id/rotate-secret", async (c) => {
 webhookRoutes.post("/:id/test", async (c) => {
 	const result = await getRegistry(c.env).testWebhookEndpoint(c.req.param("id"));
 	if (!result) throw new HttpError(404, "Webhook not found");
+	await audit(c, "webhook.tested", c.req.param("id"), {
+		ok: result.result.ok,
+		status: result.result.status,
+		error: result.result.error,
+	});
 	return c.json({
 		ok: result.result.ok,
 		status: result.result.status,
@@ -192,5 +197,6 @@ webhookRoutes.post("/deliveries/:deliveryId/retry", async (c) => {
 	const deliveryId = c.req.param("deliveryId");
 	const result = await registry.retryWebhookDelivery(deliveryId);
 	if (!result) throw new HttpError(404, "Delivery not found");
+	await audit(c, "webhook.delivery_retried", deliveryId, { ok: result.ok, status: result.status });
 	return c.json<WebhookDelivery>((await registry.getWebhookDelivery(deliveryId))!);
 });

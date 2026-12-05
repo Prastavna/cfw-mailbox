@@ -111,7 +111,39 @@ function fileUrl(world: DemoWorld, path: string): string {
 	const [route, query = ""] = path.split("?");
 	const params = new URLSearchParams(query);
 	const parts = route!.split("/").filter(Boolean); // mailboxes, :id, …
-	const box = world.mailboxes.get(parts[1] ?? "")?.store;
+	if (parts[0] === "admin" && parts[1] === "audit" && parts[2] === "export") {
+		const format = params.get("format") === "csv" ? "csv" : "json";
+		const body =
+			format === "csv"
+				? '"createdAt","action","actor","actorKind","actorToken","target","detail"\r\n'
+				: "[]";
+		return blobUrl(exportUrls, `audit:${format}`, new Blob([body]), format === "csv" ? "text/csv" : "application/json");
+	}
+	const box = world.mailboxes.get((parts[0] === "admin" ? parts[2] : parts[1]) ?? "")?.store;
+	if (parts[0] === "admin" && parts[1] === "mailboxes" && parts[3] === "backups" && parts[5] === "download") {
+		if (!box) return "about:blank";
+		const messages = exportMessages(box, null)
+			.map((m) => `From ${m.from.address} ${new Date(m.receivedAt).toUTCString()}\n${rawMessage(m).replace(/^From /gm, ">From ")}\n`)
+			.join("\n");
+		const manifest = JSON.stringify({
+			format: "cfw-mailbox-backup-mailbox",
+			version: 1,
+			backupId: parts[4],
+			mailbox: { id: box.id, address: box.address, displayName: box.displayName, domain: box.address.split("@")[1] ?? "" },
+			createdAt: Date.now(),
+			messages: exportMessages(box, null).length,
+			settings: {},
+			labels: [],
+			filters: [],
+			blockedSenders: [],
+			contacts: [],
+		});
+		const zip = createZip([
+			{ name: "manifest.json", data: encoder.encode(manifest) },
+			{ name: "messages.mbox", data: encoder.encode(messages) },
+		]);
+		return blobUrl(exportUrls, `backup:${parts[4]}`, new Blob([new Uint8Array(zip)]), "application/zip");
+	}
 	if (!box) return "about:blank";
 
 	if (parts[2] === "export.mbox") {

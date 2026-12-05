@@ -228,6 +228,29 @@ export const auditLog = sqliteTable(
 	(t) => [index("idx_audit_created").on(t.createdAt)],
 );
 
+/**
+ * A point-in-time snapshot of one mailbox. The directory owns the queue and the
+ * record; the mailbox Durable Object writes the two R2 objects (an mbox and a
+ * manifest) when the registry alarm asks it to.
+ */
+export const mailboxBackups = sqliteTable(
+	"mailbox_backups",
+	{
+		id: text("id").primaryKey(),
+		mailboxId: text("mailbox_id").notNull(),
+		createdAt: integer("created_at").notNull(),
+		startedAt: integer("started_at"),
+		completedAt: integer("completed_at"),
+		status: text("status", { enum: ["queued", "running", "done", "failed"] }).notNull(),
+		trigger: text("trigger", { enum: ["manual", "scheduled"] }).notNull(),
+		createdBy: text("created_by").notNull(),
+		messageCount: integer("message_count").notNull().default(0),
+		sizeBytes: integer("size_bytes").notNull().default(0),
+		error: text("error"),
+	},
+	(t) => [index("idx_mailbox_backups_mailbox").on(t.mailboxId, t.createdAt), index("idx_mailbox_backups_status").on(t.status)],
+);
+
 export const REGISTRY_MIGRATIONS: readonly Migration[] = [
 	{
 		version: 1,
@@ -451,6 +474,29 @@ export const REGISTRY_MIGRATIONS: readonly Migration[] = [
 		sql: `
 			-- An alias can send under its own name; empty means the mailbox's name.
 			ALTER TABLE aliases ADD COLUMN display_name TEXT;
+		`,
+	},
+	{
+		version: 12,
+		name: "mailbox backups",
+		sql: `
+			-- Scheduled and manual point-in-time snapshots. The two objects (a
+			-- manifest and an mbox) live in R2 under backups/<mailbox>/<id>/.
+			CREATE TABLE mailbox_backups (
+				id TEXT PRIMARY KEY,
+				mailbox_id TEXT NOT NULL,
+				created_at INTEGER NOT NULL,
+				started_at INTEGER,
+				completed_at INTEGER,
+				status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'done', 'failed')),
+				trigger TEXT NOT NULL CHECK (trigger IN ('manual', 'scheduled')),
+				created_by TEXT NOT NULL,
+				message_count INTEGER NOT NULL DEFAULT 0,
+				size_bytes INTEGER NOT NULL DEFAULT 0,
+				error TEXT
+			);
+			CREATE INDEX idx_mailbox_backups_mailbox ON mailbox_backups(mailbox_id, created_at);
+			CREATE INDEX idx_mailbox_backups_status ON mailbox_backups(status);
 		`,
 	},
 ];

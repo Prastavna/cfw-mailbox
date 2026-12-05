@@ -3,6 +3,7 @@ import { importApi } from "./api/import";
 import { handleInbound } from "./email/inbound";
 import { withSecurityHeaders } from "./lib/security-headers";
 import { handleMcp } from "./mcp";
+import { getRegistry } from "./registry/RegistryDO";
 import { handleClick, handleTracking } from "../extensions/tracking/route";
 
 export { MailboxDO } from "./mailbox/MailboxDO";
@@ -34,6 +35,12 @@ export function createWorker(fallback: Fallback) {
 		},
 		async email(message, env, ctx) {
 			await handleInbound(message, env, ctx);
+		},
+		async scheduled(_controller, env, _ctx) {
+			// Queue today's snapshots; the registry alarm writes them one at a time so
+			// a large mailbox cannot hold up the rest of the cron run.
+			const queued = await getRegistry(env).enqueueScheduledBackups();
+			if (queued) console.log(`Queued ${queued} mailbox backup${queued === 1 ? "" : "s"}.`);
 		},
 	} satisfies ExportedHandler<Env>;
 }

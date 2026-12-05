@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { and, asc, desc, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm";
 import { drizzle, type DrizzleSqliteDODatabase } from "drizzle-orm/durable-sqlite";
 import type {
 	Alias,
@@ -11,6 +11,8 @@ import type {
 	Domain,
 	Mailbox,
 	MailboxAccess,
+	MailboxBackup,
+	MailboxBackupTrigger,
 	MailboxRole,
 	Member,
 	RestoreResult,
@@ -41,12 +43,14 @@ import {
 	webhookHeaders,
 } from "../webhooks/delivery";
 import { webhookTransport } from "../webhooks/transport";
+import { MAILBOX_BACKUP_INTERVAL_MS, MAILBOX_BACKUP_KEEP, mailboxBackupKeys } from "../backup/keys";
 import {
 	aliases,
 	apiTokens,
 	auditLog,
 	deletedMailboxes,
 	domains,
+	mailboxBackups,
 	mailboxes,
 	mailboxMembers,
 	pushSubscriptions,
@@ -62,6 +66,20 @@ import { splitSubaddress } from "../email/subaddress";
 
 /** How many audit entries are kept; older rows are pruned on write. */
 const AUDIT_LOG_LIMIT = 5000;
+
+/** Filters for the admin page and the exported audit file. */
+export interface AuditQuery {
+	limit?: number;
+	action?: AuditAction;
+	actor?: string;
+	target?: string;
+	/** Matches actor, target, detail or action. */
+	q?: string;
+	since?: number;
+	until?: number;
+	/** Only entries older than this (ms since epoch), for paging. */
+	before?: number;
+}
 
 /**
  * The single, global directory: which domains this install serves, which
@@ -113,23 +131,232 @@ export class RegistryDO extends DurableObject<Env> {
 		}
 	}
 
-	async listAudit(limit = 100): Promise<AuditEntry[]> {
-		return this.db
+	async listAudit(input: number | AuditQuery = 100): Promise<AuditEntry[]> {
+		const query: AuditQuery = typeof input === "number" ? { limit: input } : input;
+		const conditions: SQL[] = [];
+		if (query.action) conditions.push(eq(auditLog.action, query.action));
+		if (query.since !== undefined) conditions.push(gte(auditLog.createdAt, query.since));
+		if (query.until !== undefined) conditions.push(lt(auditLog.createdAt, query.until));
+		if (query.before !== undefined) conditions.push(lt(auditLog.createdAt, query.before));
+		const contains = (needle: string | undefined) => {
+			const term = needle?.trim().toLowerCase();
+			return term ? sql`instr(lower(${auditLog.actor} || ' ' || ${auditLog.target} || ' ' || coalesce(${auditLog.detail}, '') || ' ' || ${auditLog.action}), ${term}) > 0` : null;
+		};
+		const actor = contains(query.actor);
+		if (actor) conditions.push(actor);
+		const target = contains(query.target);
+		if (target) conditions.push(target);
+		const q = contains(query.q);
+		if (q) conditions.push(q);
+
+		const rows = this.db
 			.select()
 			.from(auditLog)
+			.where(conditions.length ? and(...conditions) : undefined)
 			.orderBy(desc(auditLog.createdAt), desc(auditLog.id))
-			.limit(limit)
+			.limit(Math.min(Math.max(query.limit ?? 100, 1), AUDIT_LOG_LIMIT))
+			.all();
+		const entries: AuditEntry[] = rows.map((row) => ({
+			id: row.id,
+			action: row.action as AuditAction,
+			actor: row.actor,
+			actorKind: row.actorKind as AuditEntry["actorKind"],
+			actorToken: row.actorToken,
+			target: row.target,
+			detail: row.detail ? (JSON.parse(row.detail) as Record<string, unknown>) : null,
+			createdAt: row.createdAt,
+		}));
+		return entries;
+	}
+
+	// ---- Mailbox snapshots -----------------------------------------------
+
+	/** Snapshots for one mailbox, newest first. */
+	async listMailboxBackups(mailboxId: string): Promise<MailboxBackup[]> {
+		return this.db
+			.select()
+			.from(mailboxBackups)
+			.where(eq(mailboxBackups.mailboxId, mailboxId))
+			.orderBy(desc(mailboxBackups.createdAt), desc(mailboxBackups.id))
 			.all()
-			.map((row) => ({
-				id: row.id,
-				action: row.action as AuditAction,
-				actor: row.actor,
-				actorKind: row.actorKind as AuditEntry["actorKind"],
-				actorToken: row.actorToken,
-				target: row.target,
-				detail: row.detail ? (JSON.parse(row.detail) as Record<string, unknown>) : null,
-				createdAt: row.createdAt,
-			}));
+			.map(toMailboxBackup);
+	}
+
+	async getMailboxBackup(id: string): Promise<MailboxBackup | null> {
+		const row = this.db.select().from(mailboxBackups).where(eq(mailboxBackups.id, id)).get();
+		return row ? toMailboxBackup(row) : null;
+	}
+
+	/** A run interrupted by a crash would otherwise block this mailbox forever. */
+	private expireStaleBackups(now = Date.now()): void {
+		this.db
+			.update(mailboxBackups)
+			.set({ status: "failed", completedAt: now, error: "The snapshot stopped before it finished" })
+			.where(
+				and(
+					eq(mailboxBackups.status, "running"),
+					sql`coalesce(${mailboxBackups.startedAt}, ${mailboxBackups.createdAt}) < ${now - 60 * 60_000}`,
+				),
+			)
+			.run();
+	}
+
+	/**
+	 * Queues one snapshot. A mailbox never has two queued or running backups:
+	 * asking again returns the one already waiting, so a double click is harmless.
+	 */
+	async enqueueMailboxBackup(input: {
+		mailboxId: string;
+		trigger: MailboxBackupTrigger;
+		createdBy: string;
+	}): Promise<MailboxBackup> {
+		this.expireStaleBackups();
+		const active = this.db
+			.select()
+			.from(mailboxBackups)
+			.where(and(eq(mailboxBackups.mailboxId, input.mailboxId), inArray(mailboxBackups.status, ["queued", "running"])))
+			.orderBy(desc(mailboxBackups.createdAt))
+			.get();
+		if (active) return toMailboxBackup(active);
+		const row = this.db
+			.insert(mailboxBackups)
+			.values({
+				id: crypto.randomUUID(),
+				mailboxId: input.mailboxId,
+				createdAt: Date.now(),
+				status: "queued",
+				trigger: input.trigger,
+				createdBy: input.createdBy,
+			})
+			.returning()
+			.get();
+		await this.scheduleAlarm();
+		return toMailboxBackup(row);
+	}
+
+	/**
+	 * The cron path: one queued snapshot per mailbox whose newest successful one
+	 * is a day old. Returns how many were queued.
+	 */
+	async enqueueScheduledBackups(): Promise<number> {
+		const now = Date.now();
+		this.expireStaleBackups(now);
+		let queued = 0;
+		for (const mailbox of this.db.select({ id: mailboxes.id }).from(mailboxes).all()) {
+			const active = this.db
+				.select({ id: mailboxBackups.id })
+				.from(mailboxBackups)
+				.where(and(eq(mailboxBackups.mailboxId, mailbox.id), inArray(mailboxBackups.status, ["queued", "running"])))
+				.get();
+			if (active) continue;
+			const latest = this.db
+				.select({ createdAt: mailboxBackups.createdAt })
+				.from(mailboxBackups)
+				.where(and(eq(mailboxBackups.mailboxId, mailbox.id), eq(mailboxBackups.status, "done")))
+				.orderBy(desc(mailboxBackups.createdAt))
+				.get();
+			if (latest && now - latest.createdAt < MAILBOX_BACKUP_INTERVAL_MS) continue;
+			this.db
+				.insert(mailboxBackups)
+				.values({
+					id: crypto.randomUUID(),
+					mailboxId: mailbox.id,
+					createdAt: now,
+					status: "queued",
+					trigger: "scheduled",
+					createdBy: "schedule",
+				})
+				.run();
+			queued++;
+		}
+		if (queued) await this.scheduleAlarm();
+		return queued;
+	}
+
+	/** Deletes a snapshot's row and its two R2 objects. */
+	async deleteMailboxBackup(id: string): Promise<MailboxBackup | null> {
+		const row = this.db.delete(mailboxBackups).where(eq(mailboxBackups.id, id)).returning().get();
+		if (!row) return null;
+		const keys = mailboxBackupKeys(row.mailboxId, row.id);
+		await this.env.BUCKET.delete([keys.manifest, keys.mbox]).catch((err) => console.warn("Backup object delete failed", String(err)));
+		return toMailboxBackup(row);
+	}
+
+	/** Runs one queued snapshot, then prunes older ones. Called by the alarm. */
+	async runBackupQueue(): Promise<void> {
+		this.expireStaleBackups();
+		const job = this.db
+			.select()
+			.from(mailboxBackups)
+			.where(eq(mailboxBackups.status, "queued"))
+			.orderBy(asc(mailboxBackups.createdAt), asc(mailboxBackups.id))
+			.get();
+		if (!job) return;
+
+		const startedAt = Date.now();
+		this.db.update(mailboxBackups).set({ status: "running", startedAt }).where(eq(mailboxBackups.id, job.id)).run();
+		const mailbox = this.mailboxRow(job.mailboxId);
+		if (!mailbox) {
+			this.db
+				.update(mailboxBackups)
+				.set({ status: "failed", completedAt: Date.now(), error: "The mailbox no longer exists" })
+				.where(eq(mailboxBackups.id, job.id))
+				.run();
+			return;
+		}
+
+		const keys = mailboxBackupKeys(job.mailboxId, job.id);
+		try {
+			const result = await this.env.MAILBOX.get(this.env.MAILBOX.idFromName(job.mailboxId)).createBackup({
+				backupId: job.id,
+				createdAt: job.createdAt,
+				manifestKey: keys.manifest,
+				mboxKey: keys.mbox,
+			});
+			this.db
+				.update(mailboxBackups)
+				.set({
+					status: "done",
+					completedAt: Date.now(),
+					messageCount: result.messageCount,
+					sizeBytes: result.sizeBytes,
+					error: null,
+				})
+				.where(eq(mailboxBackups.id, job.id))
+				.run();
+		} catch (err) {
+			const message = err instanceof Error ? err.message : String(err);
+			console.warn("Mailbox backup failed", job.mailboxId, message);
+			this.db
+				.update(mailboxBackups)
+				.set({ status: "failed", completedAt: Date.now(), error: message.slice(0, 500) })
+				.where(eq(mailboxBackups.id, job.id))
+				.run();
+			await this.env.BUCKET.delete([keys.manifest, keys.mbox]).catch(() => {});
+		}
+		await this.pruneMailboxBackups(job.mailboxId);
+	}
+
+	/** Keeps the newest successful snapshots; older finished ones are removed with their objects. */
+	private async pruneMailboxBackups(mailboxId: string): Promise<void> {
+		const rows = this.db
+			.select()
+			.from(mailboxBackups)
+			.where(eq(mailboxBackups.mailboxId, mailboxId))
+			.orderBy(desc(mailboxBackups.createdAt), desc(mailboxBackups.id))
+			.all();
+		const keep = new Set<string>();
+		for (const row of rows) if (row.status === "queued" || row.status === "running") keep.add(row.id);
+		let done = 0;
+		let failed = 0;
+		for (const row of rows) {
+			if (row.status === "done" && done++ < MAILBOX_BACKUP_KEEP) keep.add(row.id);
+			// Keep a few recent failures so an operator can see why, without letting them crowd out good snapshots.
+			else if (row.status === "failed" && failed++ < 5) keep.add(row.id);
+		}
+		for (const row of rows) {
+			if (!keep.has(row.id)) await this.deleteMailboxBackup(row.id);
+		}
 	}
 
 	// ---- Backup and restore ----------------------------------------------
@@ -501,6 +728,7 @@ export class RegistryDO extends DurableObject<Env> {
 		const deleted = this.ctx.storage.transactionSync(() => {
 			// Foreign keys may not be enforced, so the dependants go explicitly.
 			this.db.delete(aliases).where(eq(aliases.mailboxId, id)).run();
+			this.db.delete(mailboxBackups).where(eq(mailboxBackups.mailboxId, id)).run();
 			this.db.update(domains).set({ catchAllMailboxId: null }).where(eq(domains.catchAllMailboxId, id)).run();
 			const row = this.db.delete(mailboxes).where(eq(mailboxes.id, id)).returning().get();
 			// The mail and its R2 objects are erased by the alarm. The tombstone
@@ -1407,6 +1635,7 @@ export class RegistryDO extends DurableObject<Env> {
 				}
 			}
 		}
+		await this.runBackupQueue().catch((err) => console.warn("Mailbox backup run failed", String(err)));
 		await this.scheduleAlarm();
 	}
 
@@ -1436,7 +1665,13 @@ export class RegistryDO extends DurableObject<Env> {
 				.select({ at: sql<number | null>`MIN(${deletedMailboxes.nextAttemptAt})` })
 				.from(deletedMailboxes)
 				.get()?.at ?? null;
-		const next = [nextWebhook, nextPurge].filter((t): t is number => t !== null && t !== undefined);
+		const nextBackup =
+			this.db
+				.select({ at: sql<number | null>`MIN(${mailboxBackups.createdAt})` })
+				.from(mailboxBackups)
+				.where(eq(mailboxBackups.status, "queued"))
+				.get()?.at ?? null;
+		const next = [nextWebhook, nextPurge, nextBackup].filter((t): t is number => t !== null && t !== undefined);
 		if (!next.length) {
 			await this.ctx.storage.deleteAlarm();
 			return;
@@ -1481,6 +1716,22 @@ function failedAttempt(deliveryId: string, error: string): WebhookAttemptResult 
 		final: true,
 		nextAttemptAt: null,
 		endpointDisabled: false,
+	};
+}
+
+function toMailboxBackup(row: typeof mailboxBackups.$inferSelect): MailboxBackup {
+	return {
+		id: row.id,
+		mailboxId: row.mailboxId,
+		createdAt: row.createdAt,
+		startedAt: row.startedAt,
+		completedAt: row.completedAt,
+		status: row.status,
+		trigger: row.trigger,
+		createdBy: row.createdBy,
+		messageCount: row.messageCount,
+		sizeBytes: row.sizeBytes,
+		error: row.error,
 	};
 }
 

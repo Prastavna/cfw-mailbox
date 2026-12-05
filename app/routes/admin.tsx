@@ -3,14 +3,15 @@ import { ArrowLeft, AtSign, ChevronDown, ChevronRight, Download, Globe, History,
 import { useState } from "react";
 import { Link } from "react-router";
 import { toast } from "sonner";
-import type { Alias, AuditEntry, BackupData, Domain, DomainHealth, Mailbox, MailboxRole, Member, RestoreResult } from "../../shared/api";
+import type { Alias, AuditEntry, BackupData, Domain, DomainHealth, ImportJob, Mailbox, MailboxBackup, MailboxRole, Member, RestoreResult } from "../../shared/api";
+import { AUDIT_ACTIONS } from "../../shared/api";
 import { ConfirmDialog } from "~/components/mail/LabelDialog";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { Label } from "~/components/ui/label";
 import { TooltipProvider } from "~/components/ui/tooltip";
-import { apiFetch, queryKeys, useMe } from "~/lib/api";
-import { formatRelativeShort } from "~/lib/format";
+import { apiFetch, apiFileUrl, queryKeys, useMe } from "~/lib/api";
+import { formatFullDate, formatRelativeShort, formatSize } from "~/lib/format";
 import { cn } from "~/lib/utils";
 import type { Route } from "./+types/admin";
 
@@ -23,7 +24,8 @@ const adminKeys = {
 	mailboxes: ["admin", "mailboxes"] as const,
 	members: (id: string) => ["admin", "members", id] as const,
 	aliases: (id: string) => ["admin", "aliases", id] as const,
-	audit: ["admin", "audit"] as const,
+	backups: (id: string) => ["admin", "backups", id] as const,
+	audit: (query: string) => ["admin", "audit", query] as const,
 	health: ["admin", "health"] as const,
 };
 
@@ -287,6 +289,7 @@ function MailboxesSection() {
 							<>
 								<Aliases mailbox={m} />
 								<Members mailbox={m} />
+								<MailboxBackups mailbox={m} />
 							</>
 						)}
 					</li>
@@ -569,6 +572,153 @@ function Members({ mailbox }: { mailbox: Mailbox }) {
 	);
 }
 
+// ---- Mailbox snapshots -------------------------------------------------------
+
+const BACKUP_STATUS: Record<MailboxBackup["status"], string> = {
+	queued: "Queued",
+	running: "Running",
+	done: "Done",
+	failed: "Failed",
+};
+
+function MailboxBackups({ mailbox }: { mailbox: Mailbox }) {
+	const queryClient = useQueryClient();
+	const key = adminKeys.backups(mailbox.id);
+	const { data: backups } = useQuery<MailboxBackup[]>({
+		queryKey: key,
+		queryFn: () => apiFetch<MailboxBackup[]>(`/admin/mailboxes/${mailbox.id}/backups`),
+		refetchInterval: (query) =>
+			query.state.data?.some((backup) => backup.status === "queued" || backup.status === "running") ? 3000 : false,
+	});
+	const [deleting, setDeleting] = useState<MailboxBackup | null>(null);
+	const [restoring, setRestoring] = useState<MailboxBackup | null>(null);
+	const [restore, setRestore] = useState<ImportJob | null>(null);
+	const refresh = () => {
+		queryClient.invalidateQueries({ queryKey: key });
+		queryClient.invalidateQueries({ queryKey: ["admin", "audit"] });
+	};
+
+	const create = useMutation({
+		mutationFn: () => apiFetch<{ backup: MailboxBackup }>(`/admin/mailboxes/${mailbox.id}/backups`, { method: "POST" }),
+		onSuccess: (result) => {
+			toast(result.backup.status === "queued" ? "Snapshot queued." : "A snapshot is already running.");
+			refresh();
+		},
+		onError: (err) => toast.error(err.message),
+	});
+	const startRestore = useMutation({
+		mutationFn: (backup: MailboxBackup) =>
+			apiFetch<ImportJob>(`/admin/mailboxes/${mailbox.id}/backups/${backup.id}/restore`, {
+				method: "POST",
+				body: JSON.stringify({ metadata: true }),
+			}),
+		onSuccess: (job) => {
+			setRestore(job);
+			refresh();
+			toast("Restore started. Missing mail is added; existing mail is kept.");
+		},
+		onError: (err) => toast.error(`Couldn't restore: ${err.message}`),
+	});
+	const remove = useMutation({
+		mutationFn: (backup: MailboxBackup) => apiFetch(`/admin/mailboxes/${mailbox.id}/backups/${backup.id}`, { method: "DELETE" }),
+		onSuccess: () => {
+			toast("Backup deleted.");
+			refresh();
+		},
+		onError: (err) => toast.error(err.message),
+	});
+
+	// Restores are ordinary import jobs, so their progress is already exposed.
+	const { data: restoreJob } = useQuery<ImportJob>({
+		queryKey: ["admin", "restore", mailbox.id, restore?.id],
+		queryFn: () => apiFetch<ImportJob>(`/mailboxes/${mailbox.id}/imports/${restore!.id}`),
+		enabled: !!restore,
+		refetchInterval: (query) =>
+			query.state.data && (query.state.data.status === "queued" || query.state.data.status === "running") ? 2000 : false,
+	});
+
+	return (
+		<div className="border-t bg-mail-canvas/50 px-9 py-3">
+			<p className="text-muted-foreground mb-2 flex items-center gap-1.5 text-xs">
+				<Download className="size-3.5" aria-hidden /> Point-in-time snapshots: messages as mbox plus settings, labels, filters,
+				blocked senders and contacts. One runs daily; the newest 14 are kept. Restores add missing mail and never delete newer
+				mail.
+			</p>
+			<ul className="mb-3 flex flex-col gap-1">
+				{backups?.length === 0 && <li className="text-muted-foreground text-sm">No snapshots yet.</li>}
+				{backups?.map((backup) => (
+					<li key={backup.id} className="flex flex-wrap items-center gap-2 text-sm">
+						<span className="min-w-0 flex-1">
+							<span className="font-medium">{formatFullDate(backup.createdAt)}</span>
+							<span className="text-muted-foreground">
+								{" "}
+								· {backup.trigger === "scheduled" ? "automatic" : "manual"} · {BACKUP_STATUS[backup.status]}
+								{backup.status === "done"
+									? ` · ${backup.messageCount} message${backup.messageCount === 1 ? "" : "s"} · ${formatSize(backup.sizeBytes)}`
+									: ""}
+							</span>
+							{backup.error && <span className="block text-xs text-red-700 dark:text-red-300">{backup.error}</span>}
+						</span>
+						{backup.status === "done" && (
+							<>
+								<Button variant="ghost" size="sm" asChild>
+									<a href={apiFileUrl(`/admin/mailboxes/${mailbox.id}/backups/${backup.id}/download`)} download>
+										<Download className="size-3.5" /> Download
+									</a>
+								</Button>
+								<Button variant="ghost" size="sm" onClick={() => setRestoring(backup)}>
+									Restore
+								</Button>
+							</>
+						)}
+						<Button
+							variant="ghost"
+							size="icon-xs"
+							onClick={() => setDeleting(backup)}
+							aria-label={`Delete snapshot from ${formatFullDate(backup.createdAt)}`}
+						>
+							<Trash2 className="size-3.5" />
+						</Button>
+					</li>
+				))}
+			</ul>
+			<Button size="sm" variant="outline" onClick={() => create.mutate()} disabled={create.isPending}>
+				<Plus className="size-3.5" /> {create.isPending ? "Queuing…" : "Back up now"}
+			</Button>
+			{restoreJob && restore && (
+				<p className="text-muted-foreground mt-2 text-xs">
+					Restoring the snapshot from {formatFullDate(restore.createdAt)}: {restoreJob.status}
+					{restoreJob.imported ? ` · ${restoreJob.imported} message${restoreJob.imported === 1 ? "" : "s"} added` : ""}
+					{restoreJob.skipped ? ` · ${restoreJob.skipped} already present` : ""}
+					{restoreJob.error ? ` · ${restoreJob.error}` : ""}
+				</p>
+			)}
+			<ConfirmDialog
+				open={deleting !== null}
+				onOpenChange={(open) => !open && setDeleting(null)}
+				title="Delete this snapshot?"
+				description="Its manifest and mbox are removed from R2. Messages already in the mailbox are not touched."
+				confirmLabel="Delete snapshot"
+				onConfirm={() => {
+					remove.mutate(deleting!);
+					setDeleting(null);
+				}}
+			/>
+			<ConfirmDialog
+				open={restoring !== null}
+				onOpenChange={(open) => !open && setRestoring(null)}
+				title={`Restore ${mailbox.address} from this snapshot?`}
+				description="Messages already in the mailbox are kept; missing ones are added. Settings, labels, filters, blocked senders and contacts from the snapshot are applied too."
+				confirmLabel="Restore"
+				onConfirm={() => {
+					startRestore.mutate(restoring!);
+					setRestoring(null);
+				}}
+			/>
+		</div>
+	);
+}
+
 // ---- Backup and restore ------------------------------------------------------
 
 function BackupSection() {
@@ -691,6 +841,8 @@ const AUDIT_LABELS: Record<AuditEntry["action"], string> = {
 	"domain.catch_all": "Changed a domain's catch-all",
 	"mailbox.created": "Created a mailbox",
 	"mailbox.deleted": "Deleted a mailbox",
+	"mailbox.settings": "Changed mailbox settings",
+	"mailbox.restored": "Restored a mailbox",
 	"alias.created": "Added an alias",
 	"alias.removed": "Removed an alias",
 	"alias.renamed": "Renamed an alias",
@@ -702,22 +854,148 @@ const AUDIT_LABELS: Record<AuditEntry["action"], string> = {
 	"webhook.updated": "Changed a webhook",
 	"webhook.removed": "Removed a webhook",
 	"webhook.secret_rotated": "Rotated a webhook secret",
+	"webhook.tested": "Tested a webhook",
+	"webhook.delivery_retried": "Retried a webhook delivery",
+	"backup.created": "Created a snapshot",
+	"backup.deleted": "Deleted a snapshot",
+	"backup.downloaded": "Downloaded a backup",
 	"backup.restored": "Restored a backup",
+	"label.created": "Created a label",
+	"label.updated": "Changed a label",
+	"label.deleted": "Deleted a label",
+	"filter.created": "Created a filter",
+	"filter.deleted": "Deleted a filter",
+	"import.created": "Started an import upload",
+	"import.started": "Began importing mail",
+	"import.cancelled": "Cancelled an import",
+	"mail.exported": "Exported mail",
+	"mail.downloaded": "Downloaded a message",
+	"admin.denied": "Refused an admin request",
+	"admin.failed": "An admin request failed",
 };
 
+interface AuditFilters {
+	action: string;
+	actor: string;
+	q: string;
+	since: string;
+	until: string;
+}
+
+const EMPTY_AUDIT_FILTERS: AuditFilters = { action: "", actor: "", q: "", since: "", until: "" };
+
+function auditParams(filters: AuditFilters): URLSearchParams {
+	const params = new URLSearchParams({ limit: "250" });
+	if (filters.action) params.set("action", filters.action);
+	if (filters.actor.trim()) params.set("actor", filters.actor.trim());
+	if (filters.q.trim()) params.set("q", filters.q.trim());
+	const start = filters.since ? new Date(`${filters.since}T00:00:00`).getTime() : NaN;
+	if (Number.isFinite(start)) params.set("since", String(start));
+	const end = filters.until ? new Date(`${filters.until}T00:00:00`) : null;
+	if (end && Number.isFinite(end.getTime())) params.set("until", String(end.getTime() + 86_400_000));
+	return params;
+}
+
 function AuditSection() {
+	const [draft, setDraft] = useState<AuditFilters>(EMPTY_AUDIT_FILTERS);
+	const [applied, setApplied] = useState<AuditFilters>(EMPTY_AUDIT_FILTERS);
+	const query = auditParams(applied).toString();
 	const { data: entries } = useQuery({
-		queryKey: adminKeys.audit,
-		queryFn: () => apiFetch<AuditEntry[]>("/admin/audit?limit=100"),
+		queryKey: adminKeys.audit(query),
+		queryFn: () => apiFetch<AuditEntry[]>(`/admin/audit?${query}`),
 	});
+	const filtered = query !== auditParams(EMPTY_AUDIT_FILTERS).toString();
+
 	return (
 		<Section title="Activity log" icon={History}>
 			<p className="text-muted-foreground mb-4 text-sm">
-				The newest {entries?.length ?? 0} administrative changes. Tokens act for the person they belong to, and their ID is shown
-				too. Mail itself is never recorded here.
+				Administrative changes, mailbox settings, labels, filters, imports and exports, downloads, webhook tests and failed admin
+				requests. Tokens act for the person they belong to, and their ID is shown too. Mail bodies and secrets are never recorded.
 			</p>
+			<form
+				className="mb-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3"
+				onSubmit={(event) => {
+					event.preventDefault();
+					setApplied(draft);
+				}}
+			>
+				<label className="flex flex-col gap-1 text-xs">
+					Action
+					<select
+						value={draft.action}
+						onChange={(event) => setDraft({ ...draft, action: event.target.value })}
+						className="h-8 rounded-lg border bg-transparent px-2 text-sm"
+						aria-label="Audit action"
+					>
+						<option value="">Any action</option>
+						{AUDIT_ACTIONS.map((action) => (
+							<option key={action} value={action}>
+								{AUDIT_LABELS[action]}
+							</option>
+						))}
+					</select>
+				</label>
+				<label className="flex flex-col gap-1 text-xs">
+					Person or token
+					<Input
+						value={draft.actor}
+						onChange={(event) => setDraft({ ...draft, actor: event.target.value })}
+						placeholder="person@example.com"
+						aria-label="Audit actor"
+					/>
+				</label>
+				<label className="flex flex-col gap-1 text-xs">
+					Target or detail
+					<Input
+						value={draft.q}
+						onChange={(event) => setDraft({ ...draft, q: event.target.value })}
+						placeholder="mailbox ID, address, filter…"
+						aria-label="Audit search"
+					/>
+				</label>
+				<label className="flex flex-col gap-1 text-xs">
+					From
+					<Input type="date" value={draft.since} onChange={(event) => setDraft({ ...draft, since: event.target.value })} />
+				</label>
+				<label className="flex flex-col gap-1 text-xs">
+					To
+					<Input type="date" value={draft.until} onChange={(event) => setDraft({ ...draft, until: event.target.value })} />
+				</label>
+				<div className="flex items-end gap-2">
+					<Button type="submit" size="sm">
+						Apply
+					</Button>
+					<Button
+						type="button"
+						size="sm"
+						variant="ghost"
+						onClick={() => {
+							setDraft(EMPTY_AUDIT_FILTERS);
+							setApplied(EMPTY_AUDIT_FILTERS);
+						}}
+					>
+						Clear
+					</Button>
+				</div>
+			</form>
+			<div className="mb-3 flex flex-wrap items-center gap-2">
+				<span className="text-muted-foreground text-xs">
+					{entries?.length ?? 0} entr{entries?.length === 1 ? "y" : "ies"}
+					{filtered ? " matching" : " (newest)"}
+				</span>
+				<Button variant="outline" size="sm" asChild>
+					<a href={apiFileUrl(`/admin/audit/export?${query}&format=csv`)} download>
+						<Download className="size-3.5" /> CSV
+					</a>
+				</Button>
+				<Button variant="outline" size="sm" asChild>
+					<a href={apiFileUrl(`/admin/audit/export?${query}&format=json`)} download>
+						<Download className="size-3.5" /> JSON
+					</a>
+				</Button>
+			</div>
 			{entries?.length === 0 ? (
-				<p className="text-muted-foreground text-sm">Nothing yet.</p>
+				<p className="text-muted-foreground text-sm">Nothing matches.</p>
 			) : (
 				<ul className="divide-y rounded-lg border">
 					{entries?.map((entry) => (

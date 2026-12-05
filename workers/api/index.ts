@@ -12,6 +12,7 @@ import {
 	type DomainHealth,
 	type DraftDetail,
 	type ImportContactsResult,
+	type MailboxBackup,
 	type OtherContact,
 	type SavedContact,
 	type MailFilter,
@@ -26,7 +27,9 @@ import {
 	type ImportPartResponse,
 	type ScreenerActionResult,
 	type ScreenerSender,
+	type StartMailboxBackupResponse,
 	ALL_SCOPES,
+	AUDIT_ACTIONS,
 	BACKUP_FORMAT,
 	IMPORT_LIMITS,
 	SEND_LIMITS,
@@ -63,6 +66,8 @@ import { updateRoutes } from "./update";
 import { MAX_QUERY_LENGTH } from "../../shared/search";
 import { isSafeImportFilename, messageKeys } from "../mailbox/keys";
 import { getMailbox, SOCKET_MAILBOX_HEADER, SOCKET_USER_HEADER } from "../mailbox/MailboxDO";
+import { mailboxBackupKeys } from "../backup/keys";
+import { zipStreams } from "../backup/archive";
 import { readIdempotencyKey, runIdempotent } from "../mailbox/idempotency";
 import { sendDraftAs } from "../mailbox/agent-send";
 import { getRegistry, type Result } from "../registry/RegistryDO";
@@ -419,7 +424,24 @@ function unwrap<T>(result: Result<T>): T {
 
 export const api = new Hono<AppEnv>().basePath("/api");
 
-api.onError((err, c) => {
+api.onError(async (err, c) => {
+	const status = err instanceof HttpError ? err.status : 500;
+	// A refused or failed administrative action is part of the trail too. It is
+	// recorded here because Hono turns a route error into a response before the
+	// admin router's own middleware sees it again.
+	const path = c.req.path;
+	const administrative = /^\/api\/(admin|tokens|webhooks)(\/|$)/.test(path);
+	if (administrative) {
+		const identity = c.get("identity");
+		const mutating = c.req.method !== "GET" && c.req.method !== "HEAD";
+		if (identity && (mutating || status === 403)) {
+			await audit(c, status === 403 ? "admin.denied" : "admin.failed", path, {
+				method: c.req.method,
+				status,
+				error: err instanceof Error ? err.message.slice(0, 300) : String(err).slice(0, 300),
+			});
+		}
+	}
 	if (err instanceof HttpError) {
 		if (err.status === 429) c.header("Retry-After", "60");
 		return c.json({ error: err.message }, err.status);
@@ -743,17 +765,150 @@ admin.delete("/mailboxes/:id/members/:email", async (c) => {
 	return c.body(null, 204);
 });
 
-// What administrators changed, newest first.
-admin.get("/audit", async (c) => {
-	const query = z.object({ limit: z.coerce.number().int().min(1).max(200).default(100) }).safeParse(c.req.query());
+// ---- Admin: mailbox snapshots ---------------------------------------------
+
+const RestoreMailboxBody = z.object({ metadata: z.boolean().default(true) });
+
+admin.get("/mailboxes/:id/backups", async (c) => {
+	const id = c.req.param("id");
+	if (!(await getRegistry(c.env).getMailbox(id))) throw new HttpError(404, "Mailbox not found");
+	return c.json<MailboxBackup[]>(await getRegistry(c.env).listMailboxBackups(id));
+});
+
+// Queues a snapshot; the registry alarm does the writing in the background.
+admin.post("/mailboxes/:id/backups", async (c) => {
+	const id = c.req.param("id");
+	if (!(await getRegistry(c.env).getMailbox(id))) throw new HttpError(404, "Mailbox not found");
+	const backup = await getRegistry(c.env).enqueueMailboxBackup({ mailboxId: id, trigger: "manual", createdBy: c.get("identity").email });
+	await audit(c, "backup.created", backup.id, { mailboxId: id, trigger: "manual", status: backup.status });
+	return c.json<StartMailboxBackupResponse>({ backup }, 202);
+});
+
+/** One self-contained artifact: `manifest.json` plus the mailbox's `messages.mbox`. */
+admin.get("/mailboxes/:id/backups/:backupId/download", async (c) => {
+	await heavy(c);
+	const id = c.req.param("id");
+	const registry = getRegistry(c.env);
+	const backup = await registry.getMailboxBackup(c.req.param("backupId"));
+	if (!backup || backup.mailboxId !== id) throw new HttpError(404, "Backup not found");
+	const keys = mailboxBackupKeys(id, backup.id);
+	const [manifest, mbox] = await Promise.all([c.env.BUCKET.get(keys.manifest), c.env.BUCKET.get(keys.mbox)]);
+	if (!manifest || !mbox) throw new HttpError(404, "The backup's files are missing");
+	const mailbox = await registry.getMailbox(id);
+	const base = (mailbox?.address ?? "mailbox").replace(/[^a-z0-9@._-]/gi, "_");
+	const day = new Date(backup.createdAt).toISOString().slice(0, 10);
+	await audit(c, "backup.downloaded", backup.id, { mailboxId: id });
+	return new Response(zipStreams([{ name: "manifest.json", body: manifest.body }, { name: "messages.mbox", body: mbox.body }]), {
+		headers: {
+			"Content-Type": "application/zip",
+			"Content-Disposition": contentDisposition("attachment", `${base}-backup-${day}.zip`),
+			"Cache-Control": "no-store",
+		},
+	});
+});
+
+// Merges the snapshot back in: messages are deduplicated by Message-ID, and the
+// manifest's settings, labels, filters, blocked senders and contacts are applied.
+admin.post("/mailboxes/:id/backups/:backupId/restore", async (c) => {
+	const id = c.req.param("id");
+	const body = (await parseOptionalBody(c.req.raw, RestoreMailboxBody)) ?? { metadata: true };
+	const registry = getRegistry(c.env);
+	if (!(await registry.getMailbox(id))) throw new HttpError(404, "Mailbox not found");
+	const backup = await registry.getMailboxBackup(c.req.param("backupId"));
+	if (!backup || backup.mailboxId !== id) throw new HttpError(404, "Backup not found");
+	if (backup.status !== "done") throw new HttpError(409, "This backup hasn't finished yet");
+	const keys = mailboxBackupKeys(id, backup.id);
+	const mbox = await c.env.BUCKET.head(keys.mbox);
+	if (!mbox) throw new HttpError(404, "The backup's files are missing");
+	const job = unwrap(
+		await getMailbox(c.env, id).startRestore({
+			backupId: backup.id,
+			manifestKey: keys.manifest,
+			mboxKey: keys.mbox,
+			size: mbox.size,
+			metadata: body.metadata,
+			createdAt: backup.createdAt,
+		}),
+	);
+	await audit(c, "mailbox.restored", id, { backupId: backup.id, metadata: body.metadata });
+	return c.json<ImportJob>(job, 202);
+});
+
+admin.delete("/mailboxes/:id/backups/:backupId", async (c) => {
+	const id = c.req.param("id");
+	const registry = getRegistry(c.env);
+	const backup = await registry.getMailboxBackup(c.req.param("backupId"));
+	if (!backup || backup.mailboxId !== id) throw new HttpError(404, "Backup not found");
+	await registry.deleteMailboxBackup(backup.id);
+	await audit(c, "backup.deleted", backup.id, { mailboxId: id });
+	return c.body(null, 204);
+});
+
+// What administrators changed, newest first, with optional filters.
+const AuditQuery = z.object({
+	limit: z.coerce.number().int().min(1).max(5000).default(100),
+	action: z.enum(AUDIT_ACTIONS).optional(),
+	actor: z.string().trim().max(200).optional(),
+	target: z.string().trim().max(200).optional(),
+	/** Matches actor, target, detail or action. */
+	q: z.string().trim().max(200).optional(),
+	since: z.coerce.number().int().optional(),
+	until: z.coerce.number().int().optional(),
+	before: z.coerce.number().int().optional(),
+});
+
+function auditQuery(c: Context<AppEnv>) {
+	const query = AuditQuery.safeParse(c.req.query());
 	if (!query.success) throw new HttpError(400, query.error.issues.map((i) => i.message).join("; "));
-	return c.json<AuditEntry[]>(await getRegistry(c.env).listAudit(query.data.limit));
+	return query.data;
+}
+
+admin.get("/audit", async (c) => {
+	return c.json<AuditEntry[]>(await getRegistry(c.env).listAudit(auditQuery(c)));
+});
+
+// The filtered log as a file, for an offline review or a compliance record.
+admin.get("/audit/export", async (c) => {
+	const { limit: _limit, ...filters } = auditQuery(c);
+	const format = c.req.query("format") === "csv" ? "csv" : "json";
+	const entries: AuditEntry[] = await getRegistry(c.env).listAudit({ ...filters, limit: 5000 });
+	const day = new Date().toISOString().slice(0, 10);
+	if (format === "json") {
+		return c.body(JSON.stringify(entries, null, 2), 200, {
+			"Content-Type": "application/json; charset=utf-8",
+			"Content-Disposition": contentDisposition("attachment", `cfw-mailbox-audit-${day}.json`),
+			"Cache-Control": "no-store",
+		});
+	}
+	const quote = (value: unknown) => `"${String(value ?? "").replace(/"/g, '""')}"`;
+	const rows = [
+		["createdAt", "action", "actor", "actorKind", "actorToken", "target", "detail"].map(quote).join(","),
+		...entries.map((entry) =>
+			[
+				new Date(entry.createdAt).toISOString(),
+				entry.action,
+				entry.actor,
+				entry.actorKind,
+				entry.actorToken ?? "",
+				entry.target,
+				entry.detail ? JSON.stringify(entry.detail) : "",
+			]
+				.map(quote)
+				.join(","),
+		),
+	];
+	return c.body(`${rows.join("\r\n")}\r\n`, 200, {
+		"Content-Type": "text/csv; charset=utf-8",
+		"Content-Disposition": contentDisposition("attachment", `cfw-mailbox-audit-${day}.csv`),
+		"Cache-Control": "no-store",
+	});
 });
 
 // The directory as a JSON file: domains, mailboxes, aliases, members and webhooks.
 admin.get("/backup", async (c) => {
 	const backup = await getRegistry(c.env).exportBackup();
 	const name = `cfw-mailbox-backup-${new Date().toISOString().slice(0, 10)}.json`;
+	await audit(c, "backup.downloaded", "directory");
 	return c.body(JSON.stringify(backup, null, 2), 200, {
 		"Content-Type": "application/json; charset=utf-8",
 		"Content-Disposition": contentDisposition("attachment", name),
@@ -888,14 +1043,19 @@ mailbox.get("/labels", async (c) => c.json(await mailboxStub(c).listLabels()));
 
 mailbox.post("/labels", async (c) => {
 	const { name, color } = await parseBody(c.req.raw, CreateLabelBody);
-	return c.json<Label>(unwrap(await mailboxStub(c).createLabel(name, color)), 201);
+	const created = unwrap(await mailboxStub(c).createLabel(name, color));
+	await audit(c, "label.created", created.id, { mailboxId: c.req.param("mailboxId"), name: created.name, color: created.color });
+	return c.json<Label>(created, 201);
 });
 mailbox.patch("/labels/:labelId", async (c) => {
-	unwrap(await mailboxStub(c).updateLabel(c.req.param("labelId"), await parseBody(c.req.raw, UpdateLabelBody)));
+	const patch = await parseBody(c.req.raw, UpdateLabelBody);
+	unwrap(await mailboxStub(c).updateLabel(c.req.param("labelId"), patch));
+	await audit(c, "label.updated", c.req.param("labelId"), { mailboxId: c.req.param("mailboxId"), ...patch });
 	return c.body(null, 204);
 });
 mailbox.delete("/labels/:labelId", async (c) => {
 	unwrap(await mailboxStub(c).deleteLabel(c.req.param("labelId")));
+	await audit(c, "label.deleted", c.req.param("labelId"), { mailboxId: c.req.param("mailboxId") });
 	return c.body(null, 204);
 });
 
@@ -948,6 +1108,14 @@ mailbox.get("/messages/:messageId/attachments/:attachmentId", async (c) => {
 	// `preview=1` lets the attachment viewer show images, PDFs and text without downloading first.
 	const preview = c.req.query("preview") === "1" ? previewType(meta.mimeType) : null;
 	const inline = inlineImage || preview !== null;
+	// Rendering an inline image or a preview is not a download; a real save is.
+	if (!inline) {
+		await audit(c, "mail.downloaded", c.req.param("messageId"), {
+			mailboxId: c.req.param("mailboxId"),
+			kind: "attachment",
+			filename: meta.filename,
+		});
+	}
 	return new Response(object.body, {
 		headers: {
 			// The attachment preview loads PDFs in a same-origin iframe.
@@ -965,6 +1133,11 @@ mailbox.get("/messages/:messageId/attachments.zip", async (c) => {
 	await heavy(c);
 	const attachments = await mailboxStub(c).listAttachments(c.req.param("messageId"));
 	if (!attachments.length) throw new HttpError(404, "No attachments");
+	await audit(c, "mail.downloaded", c.req.param("messageId"), {
+		mailboxId: c.req.param("mailboxId"),
+		kind: "attachments",
+		count: attachments.length,
+	});
 	const names = uniqueNames(attachments.map((a) => zipSafeName(a.filename)));
 	const entries: ZipEntry[] = [];
 	for (let i = 0; i < attachments.length; i++) {
@@ -987,6 +1160,7 @@ mailbox.get("/messages/:messageId/raw", async (c) => {
 	const key = await mailboxStub(c).getRawKey(c.req.param("messageId"));
 	const object = key && (await c.env.BUCKET.get(key));
 	if (!object) throw new HttpError(404, "Message not found");
+	await audit(c, "mail.downloaded", c.req.param("messageId"), { mailboxId: c.req.param("mailboxId"), kind: "raw" });
 	return new Response(object.body, {
 		headers: { "Content-Type": "text/plain; charset=utf-8", ...UNTRUSTED_CONTENT_HEADERS },
 	});
@@ -997,6 +1171,11 @@ mailbox.get("/messages/:messageId/eml", async (c) => {
 	await heavy(c);
 	const item = await mailboxStub(c).exportMessage(c.req.param("messageId"));
 	if (!item) throw new HttpError(404, "Message not found");
+	await audit(c, "mail.downloaded", c.req.param("messageId"), {
+		mailboxId: c.req.param("mailboxId"),
+		kind: "eml",
+		filename: exportFilename(item),
+	});
 	return new Response(await exportMessageBytes(c.env.BUCKET, item), {
 		headers: {
 			"Content-Type": "message/rfc822",
@@ -1106,10 +1285,17 @@ mailbox.get("/address-book/other", async (c) => {
 mailbox.get("/filters", async (c) => c.json<MailFilter[]>(await mailboxStub(c).listFilters()));
 mailbox.post("/filters", async (c) => {
 	const { query, actions, applyToExisting } = await parseBody(c.req.raw, FilterBody);
-	return c.json(unwrap(await mailboxStub(c).createFilter(query, actions, applyToExisting)), 201);
+	const result = unwrap(await mailboxStub(c).createFilter(query, actions, applyToExisting));
+	await audit(c, "filter.created", result.filter.id, {
+		mailboxId: c.req.param("mailboxId"),
+		query: result.filter.query.slice(0, 300),
+		applied: result.applied,
+	});
+	return c.json(result, 201);
 });
 mailbox.delete("/filters/:filterId", async (c) => {
 	unwrap(await mailboxStub(c).deleteFilter(c.req.param("filterId")));
+	await audit(c, "filter.deleted", c.req.param("filterId"), { mailboxId: c.req.param("mailboxId") });
 	return c.body(null, 204);
 });
 
@@ -1147,6 +1333,7 @@ mailbox.post("/imports", async (c) => {
 		throw new HttpError(413, "ZIP files can be at most 100 MB. Import the .eml files one by one instead.");
 	}
 	const { job, uploadId } = await mailboxStub(c).createImport(body);
+	await audit(c, "import.created", job.id, { mailboxId: c.req.param("mailboxId"), kind: body.kind, filename: body.filename, size: body.size });
 	return c.json<CreateImportResponse>({ importId: job.id, uploadId, partSize: IMPORT_LIMITS.partSize }, 201);
 });
 
@@ -1187,14 +1374,20 @@ mailbox.post("/imports/:importId/complete", async (c) => {
 		await stub.cancelImport(upload.job.id);
 		throw new HttpError(400, "Couldn't finish the upload. Start the import again.");
 	}
-	return c.json<ImportJob>(unwrap(await stub.completeImport(upload.job.id)));
+	const job = unwrap(await stub.completeImport(upload.job.id));
+	await audit(c, "import.started", job.id, { mailboxId: c.req.param("mailboxId"), kind: job.kind, filename: job.filename });
+	return c.json<ImportJob>(job);
 });
 
 mailbox.post("/imports/:importId/pause", async (c) => c.json<ImportJob>(unwrap(await mailboxStub(c).pauseImport(c.req.param("importId")))));
 
 mailbox.post("/imports/:importId/resume", async (c) => c.json<ImportJob>(unwrap(await mailboxStub(c).resumeImport(c.req.param("importId")))));
 
-mailbox.post("/imports/:importId/cancel", async (c) => c.json<ImportJob>(unwrap(await mailboxStub(c).cancelImport(c.req.param("importId")))));
+mailbox.post("/imports/:importId/cancel", async (c) => {
+	const job = unwrap(await mailboxStub(c).cancelImport(c.req.param("importId")));
+	await audit(c, "import.cancelled", job.id, { mailboxId: c.req.param("mailboxId") });
+	return c.json<ImportJob>(job);
+});
 
 // Everything in the mailbox, or the chosen conversations, as one mbox file
 // (Thunderbird, Apple Mail, Gmail import tools…).
@@ -1206,6 +1399,7 @@ mailbox.get("/export.mbox", async (c) => {
 	const source = threadIds ? { exportPage: (cursor: number, limit?: number) => stub.exportPage(cursor, limit, threadIds) } : stub;
 	const base = (entry?.address ?? "mailbox").replace(/[^a-z0-9@._-]/gi, "_");
 	const name = `${base}${threadIds ? "-selected" : ""}-${new Date().toISOString().slice(0, 10)}.mbox`;
+	await audit(c, "mail.exported", c.req.param("mailboxId")!, { format: "mbox", threads: threadIds?.length ?? null });
 	return new Response(exportMbox(c.env.BUCKET, source), {
 		headers: {
 			"Content-Type": "application/mbox",
@@ -1224,6 +1418,7 @@ mailbox.get("/export.zip", async (c) => {
 	const stub = mailboxStub(c);
 	const base = (entry?.address ?? "mailbox").replace(/[^a-z0-9@._-]/gi, "_");
 	const name = `${base}-selected-${new Date().toISOString().slice(0, 10)}.zip`;
+	await audit(c, "mail.exported", c.req.param("mailboxId")!, { format: "zip", threads: threadIds.length });
 	return new Response(exportEmlZip(c.env.BUCKET, { exportPage: (cursor, limit) => stub.exportPage(cursor, limit, threadIds) }), {
 		headers: {
 			"Content-Type": "application/zip",
@@ -1233,7 +1428,13 @@ mailbox.get("/export.zip", async (c) => {
 	});
 });
 mailbox.patch("/settings", async (c) => {
-	return c.json<MailboxSettings>(await mailboxStub(c).updateSettings(await parseBody(c.req.raw, SettingsBody)));
+	const stub = mailboxStub(c);
+	const before = await stub.getSettings();
+	const patch = await parseBody(c.req.raw, SettingsBody);
+	const after = await stub.updateSettings(patch);
+	const changed = Object.keys(patch).filter((key) => JSON.stringify(before[key as keyof MailboxSettings]) !== JSON.stringify(after[key as keyof MailboxSettings]));
+	if (changed.length) await audit(c, "mailbox.settings", c.req.param("mailboxId")!, { changed });
+	return c.json<MailboxSettings>(after);
 });
 
 // ---- Agent send approvals ---------------------------------------------------

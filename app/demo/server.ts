@@ -1,5 +1,5 @@
 import type { UIMessage } from "ai";
-import type { ApprovalStatus, Me, UpdateInfo } from "../../shared/api";
+import type { ApprovalStatus, ImportJob, MailboxBackup, Me, UpdateInfo } from "../../shared/api";
 import { normalizeAddress } from "../../shared/address";
 import {
 	EXTENSIONS,
@@ -32,6 +32,33 @@ export function createDemoServer(world: DemoWorld) {
 	const on = (method: string, path: string, handler: Handler, status?: number) =>
 		routes.push([method, new RegExp(`^${path.replace(/:\w+/g, "([^/]+)")}$`), handler, status]);
 	const mb = (id: string | undefined) => world.mailbox(id!);
+
+	// Demo snapshots and restores (the real ones stream to R2 and import in the
+	// background; here a snapshot is finished immediately).
+	const demoBackups = new Map<string, MailboxBackup[]>();
+	const demoRestores = new Map<string, ImportJob>();
+	const demoBackupList = (id: string): MailboxBackup[] => {
+		let list = demoBackups.get(id);
+		if (!list) {
+			list = [
+				{
+					id: `demo-backup-${id.slice(0, 6)}`,
+					mailboxId: id,
+					createdAt: Date.now() - 6 * 60 * 60_000,
+					startedAt: Date.now() - 6 * 60 * 60_000,
+					completedAt: Date.now() - 6 * 60 * 60_000 + 1200,
+					status: "done",
+					trigger: "scheduled",
+					createdBy: "schedule",
+					messageCount: mb(id).messages.size,
+					sizeBytes: 48_000,
+					error: null,
+				},
+			];
+			demoBackups.set(id, list);
+		}
+		return list;
+	};
 
 	on("GET", "/health", () => ({ ok: true }));
 	on("GET", "/me", (): Me => ({ email: world.user.email, isAdmin: true, mailboxes: world.accessible() }));
@@ -99,6 +126,103 @@ export function createDemoServer(world: DemoWorld) {
 			dryRun,
 			summary: { domains: 0, mailboxes: 0, aliases: 0, members: 0, webhooks: 0, skipped: backup.domains.length + backup.mailboxes.length + backup.aliases.length + backup.members.length + backup.webhooks.length },
 		};
+	});
+
+	// Admin: mailbox snapshots (finished immediately in the demo)
+	on("GET", "/admin/mailboxes/:id/backups", ({ params }) => demoBackupList(params[0]!));
+	on("POST", "/admin/mailboxes/:id/backups", ({ params }) => {
+		const id = params[0]!;
+		const now = Date.now();
+		const backup: MailboxBackup = {
+			id: `demo-backup-${now}`,
+			mailboxId: id,
+			createdAt: now,
+			startedAt: now,
+			completedAt: now,
+			status: "done",
+			trigger: "manual",
+			createdBy: world.user.email,
+			messageCount: mb(id).messages.size,
+			sizeBytes: 48_000,
+			error: null,
+		};
+		demoBackupList(id).unshift(backup);
+		return { backup };
+	}, 202);
+	on("DELETE", "/admin/mailboxes/:id/backups/:backup", ({ params }) => {
+		const id = params[0]!;
+		demoBackups.set(id, demoBackupList(id).filter((backup) => backup.id !== params[1]));
+	});
+	on("POST", "/admin/mailboxes/:id/backups/:backup/restore", ({ params }) => {
+		const id = params[0]!;
+		const backup = demoBackupList(id).find((item) => item.id === params[1]);
+		if (!backup) throw new HttpError(404, "Backup not found");
+		const now = Date.now();
+		const job: ImportJob = {
+			id: `demo-restore-${now}`,
+			kind: "mbox",
+			filename: "backup.mbox",
+			size: backup.sizeBytes,
+			status: "done",
+			cursor: null,
+			imported: 0,
+			skipped: backup.messageCount,
+			failed: 0,
+			error: null,
+			restoreId: backup.id,
+			createdAt: now,
+			updatedAt: now,
+		};
+		demoRestores.set(job.id, job);
+		return job;
+	}, 202);
+
+	// Admin: the activity log (invented entries, enough for the filters and export)
+	const demoAudit = () => {
+		const mailbox = world.accessible()[0];
+		return [
+			{
+				id: "demo-audit-1",
+				action: "backup.created" as const,
+				actor: "schedule",
+				actorKind: "user" as const,
+				actorToken: null,
+				target: mailbox ? `demo-backup-${mailbox.id.slice(0, 6)}` : "demo-backup",
+				detail: { trigger: "scheduled", status: "done" },
+				createdAt: Date.now() - 6 * 60 * 60_000,
+			},
+			{
+				id: "demo-audit-2",
+				action: "mailbox.created" as const,
+				actor: world.user.email,
+				actorKind: "user" as const,
+				actorToken: null,
+				target: mailbox?.id ?? "demo-mailbox",
+				detail: { address: mailbox?.address ?? "demo@example.test", domain: mailbox?.domain ?? "example.test" },
+				createdAt: Date.now() - 24 * 60 * 60_000,
+			},
+		];
+	};
+	on("GET", "/admin/audit", () => demoAudit());
+	on("GET", "/admin/audit/export", ({ url }) => {
+		const format = url.searchParams.get("format") === "csv" ? "csv" : "json";
+		const entries = demoAudit();
+		const body =
+			format === "csv"
+				? `"createdAt","action","actor","actorKind","actorToken","target","detail"\r\n${entries
+						.map((entry) =>
+							[new Date(entry.createdAt).toISOString(), entry.action, entry.actor, entry.actorKind, "", entry.target, JSON.stringify(entry.detail)]
+								.map((value) => `"${String(value).replace(/"/g, '""')}"`)
+								.join(","),
+						)
+						.join("\r\n")}\r\n`
+				: JSON.stringify(entries, null, 2);
+		return new Response(body, {
+			headers: {
+				"content-type": format === "csv" ? "text/csv; charset=utf-8" : "application/json; charset=utf-8",
+				"content-disposition": `attachment; filename="demo-audit.${format}"`,
+			},
+		});
 	});
 
 	// Admin
@@ -369,7 +493,7 @@ export function createDemoServer(world: DemoWorld) {
 
 	// Mailbox: imports (demo: two invented messages instead of a real upload)
 	on("GET", "/mailboxes/:id/imports", ({ params }) => world.listImports(params[0]!));
-	on("GET", "/mailboxes/:id/imports/:import", ({ params }) => world.getImport(params[0]!, params[1]!));
+	on("GET", "/mailboxes/:id/imports/:import", ({ params }) => demoRestores.get(params[1]!) ?? world.getImport(params[0]!, params[1]!));
 	on("POST", "/mailboxes/:id/imports", async ({ params, body }) => world.createImport(params[0]!, await body()), 201);
 	on("PUT", "/mailboxes/:id/imports/:import/parts/:part", async ({ params, request }) => {
 		await request.body?.cancel().catch(() => {});

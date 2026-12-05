@@ -25,6 +25,8 @@ export interface ParsedMessage {
 	subject: string;
 	/** From the Date header; null if missing or unparseable. */
 	sentAt: number | null;
+	/** When this mailbox received it, for our own backups (`X-Mailbox-Received-At`); null elsewhere. */
+	receivedAt: number | null;
 	text: string | null;
 	html: string | null;
 	attachments: ParsedAttachment[];
@@ -78,6 +80,7 @@ export async function parseMessage(raw: Uint8Array): Promise<ParsedMessage> {
 	const header = (key: string) => email.headers.find((h) => h.key === key)?.value ?? null;
 
 	const date = email.date ? Date.parse(email.date) : NaN;
+	const received = Number(header("x-mailbox-received-at"));
 	const from = flatten(email.from ? [email.from] : [])[0] ?? flatten(email.sender ? [email.sender] : [])[0];
 
 	return {
@@ -91,6 +94,7 @@ export async function parseMessage(raw: Uint8Array): Promise<ParsedMessage> {
 		replyTo: flatten(email.replyTo),
 		subject: (email.subject ?? "").trim(),
 		sentAt: Number.isNaN(date) ? null : date,
+		receivedAt: Number.isFinite(received) && received > 0 ? received : null,
 		text: email.text?.trim() ? email.text : null,
 		html: email.html?.trim() ? email.html : null,
 		attachments: email.attachments.slice(0, MAX_INBOUND_ATTACHMENTS).map(toAttachment),
