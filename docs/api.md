@@ -27,6 +27,8 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | GET | `/api/admin/update[?fresh=1]` | admin: the running version, the latest GitHub release, and the newest release this person has opened Advanced for; the GitHub answer is cached for six hours unless `fresh=1` |
 | POST | `/api/admin/update/seen` `{version}` | admin: clears the Advanced dot for that release |
 | GET | `/api/admin/audit?limit=100` | admin: the newest administrative changes (actor, action, target, non-secret detail), at most 200 |
+| GET | `/api/admin/backup` | admin: the directory as a JSON file (domains, mailboxes, aliases, members, webhook endpoints), attachment named `cfw-mailbox-backup-YYYY-MM-DD.json` |
+| POST | `/api/admin/backup/restore` `{dryRun?, backup}` | admin: merges a backup without overwriting anything; `dryRun` answers what would be added; a restore is audited |
 | GET | `/api/mailboxes/:id/labels` | mailbox member (with total/unread counts) |
 | GET | `/api/mailboxes/:id/threads?label=INBOX&cursor=&limit=` | mailbox member |
 | GET | `/api/mailboxes/:id/threads?q=from:alice budget&tz=-60` | mailbox member (search; `tz` is the browser's timezone offset) |

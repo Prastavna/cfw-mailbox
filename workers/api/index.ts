@@ -27,6 +27,7 @@ import {
 	type ScreenerActionResult,
 	type ScreenerSender,
 	ALL_SCOPES,
+	BACKUP_FORMAT,
 	IMPORT_LIMITS,
 	SEND_LIMITS,
 	type Scope,
@@ -37,6 +38,7 @@ import {
 	UNDO_SEND_CHOICES,
 } from "../../shared/api";
 import { addressInDomains, domainOf, isValidAddress, isValidDomain, normalizeAddress } from "../../shared/address";
+import { checkOutboundUrl } from "../../shared/outbound-url";
 import { APP_VERSION } from "../../shared/version";
 import {
 	ANALYTICS_DAYS,
@@ -268,6 +270,53 @@ const ApprovalEditBody = z
 		"Nothing to update",
 	);
 const ApprovalNoteBody = z.object({ note: z.string().trim().max(1000).optional() });
+
+const BackupDomainBody = z.object({
+	domain: domainSchema,
+	createdAt: Timestamp,
+	catchAllMailboxId: Id.nullable(),
+});
+const BackupMailboxBody = z.object({
+	id: Id,
+	address: addressSchema,
+	domain: domainSchema,
+	displayName: z.string().max(100),
+	createdAt: Timestamp,
+});
+const BackupAliasBody = z.object({
+	address: addressSchema,
+	mailboxId: Id,
+	displayName: z.string().max(100).default(""),
+	createdAt: Timestamp,
+});
+const BackupMemberBody = z.object({
+	mailboxId: Id,
+	userEmail: addressSchema,
+	role: z.enum(["owner", "member", "viewer"]),
+	createdAt: Timestamp,
+});
+const BackupWebhookBody = z.object({
+	id: Id,
+	name: z.string().max(100),
+	url: z.string().max(2048),
+	events: z.array(z.string().max(50)).max(100),
+	mailboxIds: z.array(Id).max(1000),
+	secretSealed: z.string().min(1).max(20_000),
+	enabled: z.boolean(),
+	createdAt: Timestamp,
+	createdBy: addressSchema,
+});
+const BackupBody = z.object({
+	format: z.literal(BACKUP_FORMAT),
+	version: z.literal(1),
+	exportedAt: Timestamp,
+	domains: z.array(BackupDomainBody).max(1000),
+	mailboxes: z.array(BackupMailboxBody).max(10_000),
+	aliases: z.array(BackupAliasBody).max(10_000),
+	members: z.array(BackupMemberBody).max(50_000),
+	webhooks: z.array(BackupWebhookBody).max(1000),
+});
+const RestoreBody = z.object({ dryRun: z.boolean().default(false), backup: BackupBody });
 
 const SavedContactBody = z.object({
 	name: z.string().max(ADDRESS_BOOK_LIMITS.name).default(""),
@@ -699,6 +748,35 @@ admin.get("/audit", async (c) => {
 	const query = z.object({ limit: z.coerce.number().int().min(1).max(200).default(100) }).safeParse(c.req.query());
 	if (!query.success) throw new HttpError(400, query.error.issues.map((i) => i.message).join("; "));
 	return c.json<AuditEntry[]>(await getRegistry(c.env).listAudit(query.data.limit));
+});
+
+// The directory as a JSON file: domains, mailboxes, aliases, members and webhooks.
+admin.get("/backup", async (c) => {
+	const backup = await getRegistry(c.env).exportBackup();
+	const name = `cfw-mailbox-backup-${new Date().toISOString().slice(0, 10)}.json`;
+	return c.body(JSON.stringify(backup, null, 2), 200, {
+		"Content-Type": "application/json; charset=utf-8",
+		"Content-Disposition": contentDisposition("attachment", name),
+		"Cache-Control": "no-store",
+	});
+});
+
+// Merge a backup back in. `dryRun` says what would be added without writing.
+admin.post("/backup/restore", async (c) => {
+	const body = await parseBody(c.req.raw, RestoreBody);
+	let selfHost = "";
+	try {
+		selfHost = new URL(c.req.url).hostname;
+	} catch {
+		// The request URL is always valid here; the guard covers it anyway.
+	}
+	for (const endpoint of body.backup.webhooks) {
+		const checked = checkOutboundUrl(endpoint.url, { appOrigin: c.env.APP_ORIGIN, selfHosts: [selfHost] });
+		if (!checked.ok) throw new HttpError(400, `Webhook ${endpoint.name}: ${checked.reason}`);
+	}
+	const result = unwrap(await getRegistry(c.env).restoreBackup(body.backup, body.dryRun));
+	if (!body.dryRun) await audit(c, "backup.restored", "directory", { ...result.summary });
+	return c.json(result);
 });
 
 // Which release this is, and whether GitHub has a newer one.

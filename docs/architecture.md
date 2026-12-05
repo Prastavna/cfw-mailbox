@@ -101,6 +101,12 @@ The Analytics page and `GET /api/mailboxes/:id/analytics` are plain aggregates o
 
 The admin page shows a readiness strip per domain, from `GET /api/admin/domains/health`. It is deliberately local: no outside service is queried. It counts mailboxes and aliases, shows the catch-all, and asks each mailbox on the domain when it last received or sent real mail (`MailboxDO.activity()` finds the newest non-draft message and the newest `SENT` message). Seeing a message is the only proof this Worker has that inbound routing or outbound sending is actually working, so "Receiving: not yet" points at Email Routing and MX setup rather than claiming a domain is broken. The remaining setup (Email Routing, MX, Email Service onboarding) is described in the admin copy and [Deploying](deploying.md).
 
+## Backup and restore
+
+`GET /api/admin/backup` writes one JSON file with the directory's configuration: domains (including catch-alls), mailboxes with their IDs, aliases and display names, members, and webhook endpoints with their sealed signing secrets. It deliberately holds no mail bodies (export a mailbox as mbox), no API tokens and no personal extension settings. Mailbox IDs are preserved, so a restore reconnects to any Durable Object data and R2 objects that survived.
+
+`POST /api/admin/backup/restore` merges rather than replaces. It validates cross-references first (a mailbox's domain, an alias's mailbox, a webhook's mailboxes, and its URL through the same SSRF guard), then inserts only what is missing; an existing ID or address is counted as skipped, never overwritten. A dry run reports the same counts without writing. Restoring also clears any `deleted_mailboxes` tombstone for a mailbox ID it brings back, and the purge loop skips a tombstone whose mailbox exists again. Webhook secrets must open with the current `ENCRYPTION_KEY`; otherwise that endpoint is skipped rather than restored broken. The action is written to the audit log with its counts.
+
 ## Audit log
 
 Every administrative change in the directory writes a row to `audit_log` (registry migration v10): adding or removing a domain, changing a catch-all, creating or deleting a mailbox, adding or removing an alias, changing a member, creating or revoking a token, and creating, changing, removing or rotating a webhook. A row has the actor's email, whether a person or an API token made the change (and which token), the target (a domain, mailbox ID, alias address or token ID), small non-secret details such as a role, and the time. Mail bodies and secrets never go in it.

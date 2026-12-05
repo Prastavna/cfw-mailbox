@@ -1,9 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, AtSign, ChevronDown, ChevronRight, Globe, History, Inbox, Plus, Trash2, UserPlus } from "lucide-react";
+import { ArrowLeft, AtSign, ChevronDown, ChevronRight, Download, Globe, History, Inbox, Plus, Trash2, Upload, UserPlus } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
 import { toast } from "sonner";
-import type { Alias, AuditEntry, Domain, DomainHealth, Mailbox, MailboxRole, Member } from "../../shared/api";
+import type { Alias, AuditEntry, BackupData, Domain, DomainHealth, Mailbox, MailboxRole, Member, RestoreResult } from "../../shared/api";
 import { ConfirmDialog } from "~/components/mail/LabelDialog";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
@@ -60,6 +60,7 @@ export default function AdminPage() {
 				<main className="mx-auto flex max-w-4xl flex-col gap-6 px-4 pb-16">
 					<DomainsSection />
 					<MailboxesSection />
+					<BackupSection />
 					<AuditSection />
 				</main>
 			</div>
@@ -564,6 +565,120 @@ function Members({ mailbox }: { mailbox: Mailbox }) {
 				</Button>
 			</form>
 		</div>
+	);
+}
+
+// ---- Backup and restore ------------------------------------------------------
+
+function BackupSection() {
+	const invalidate = useInvalidateAll();
+	const [backup, setBackup] = useState<BackupData | null>(null);
+	const [filename, setFilename] = useState("");
+	const [result, setResult] = useState<RestoreResult | null>(null);
+	const [downloading, setDownloading] = useState(false);
+
+	const restore = useMutation({
+		mutationFn: ({ dryRun, data }: { dryRun: boolean; data: BackupData }) =>
+			apiFetch<RestoreResult>("/admin/backup/restore", {
+				method: "POST",
+				body: JSON.stringify({ dryRun, backup: data }),
+			}),
+		onSuccess: (outcome) => {
+			setResult(outcome);
+			if (!outcome.dryRun) {
+				toast("Backup restored.");
+				setBackup(null);
+				setFilename("");
+				invalidate();
+			}
+		},
+		onError: (err) => toast.error(`Couldn't restore the backup: ${err.message}`),
+	});
+
+	const download = async () => {
+		setDownloading(true);
+		try {
+			const data = await apiFetch<BackupData>("/admin/backup");
+			const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+			const url = URL.createObjectURL(blob);
+			const link = document.createElement("a");
+			link.href = url;
+			link.download = `cfw-mailbox-backup-${new Date().toISOString().slice(0, 10)}.json`;
+			link.click();
+			URL.revokeObjectURL(url);
+		} catch (err) {
+			toast.error(`Couldn't build the backup: ${(err as Error).message}`);
+		} finally {
+			setDownloading(false);
+		}
+	};
+
+	const summary = result?.summary;
+
+	return (
+		<Section title="Backup and restore" icon={Download}>
+			<p className="text-muted-foreground mb-4 text-sm">
+				A backup holds the directory: domains, mailboxes, aliases, members and webhook endpoints, with mailbox IDs kept so a restore
+				reconnects to surviving mail. It does not hold mail bodies (export a mailbox as mbox), API tokens or personal settings.
+				Webhook secrets stay sealed and need the same <code>ENCRYPTION_KEY</code> to be usable.
+			</p>
+			<div className="mb-4 flex flex-wrap items-center gap-2">
+				<Button variant="outline" onClick={() => void download()} disabled={downloading}>
+					<Download className="size-4" /> {downloading ? "Preparing…" : "Download backup"}
+				</Button>
+				<label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-md border bg-transparent px-4 text-sm font-medium hover:bg-muted">
+					<Upload className="size-4" /> Choose a backup file
+					<input
+						type="file"
+						accept="application/json,.json"
+						className="sr-only"
+						onChange={(event) => {
+							const file = event.target.files?.[0];
+							event.target.value = "";
+							if (!file) return;
+							if (file.size > 1_000_000) {
+								toast.error("Backup files are read in one request; this one is over 1 MB.");
+								return;
+							}
+							void file.text().then((text) => {
+								try {
+									const data = JSON.parse(text) as BackupData;
+									setBackup(data);
+									setFilename(file.name);
+									setResult(null);
+									restore.mutate({ dryRun: true, data });
+								} catch {
+									toast.error("That file isn't a JSON backup.");
+								}
+							});
+						}}
+					/>
+				</label>
+			</div>
+			{filename && <p className="mb-2 text-sm">{filename}</p>}
+			{summary && (
+				<div className="rounded-lg border p-3 text-sm">
+					<p className="font-medium">
+						{result.dryRun ? "This is what would be added:" : "Added:"} {summary.domains} domain{summary.domains === 1 ? "" : "s"},{" "}
+						{summary.mailboxes} mailbox{summary.mailboxes === 1 ? "" : "es"}, {summary.aliases} aliases, {summary.members} members,{" "}
+						{summary.webhooks} webhooks.
+					</p>
+					<p className="text-muted-foreground mt-1 text-xs">
+						{summary.skipped} entr{summary.skipped === 1 ? "y was" : "ies were"} already present or couldn't be restored.
+					</p>
+					{result.dryRun && backup && (
+						<Button
+							className="mt-3"
+							size="sm"
+							disabled={restore.isPending}
+							onClick={() => restore.mutate({ dryRun: false, data: backup })}
+						>
+							Restore these items
+						</Button>
+					)}
+				</div>
+			)}
+		</Section>
 	);
 }
 

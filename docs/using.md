@@ -130,6 +130,8 @@ Six optional features are off until you turn them on from the 9-dot menu at the 
 
 An admin can give someone access to a mailbox as **Owner**, **Member** or **Viewer**. Owners and members can send, change labels and edit the mailbox's settings. A **Viewer** is a read-only delegate: they can open and search mail, preview attachments, use the read-only AI assistant and change their own device settings (notifications, offline mail), but every change to the mailbox itself — sending, archiving, starring, labels, filters, contacts, settings — is refused by the server, not just hidden in the interface.
 
+**Manage mailboxes** also shows each domain's health, the newest administrative changes in the activity log, and **Backup and restore**. A backup is one JSON file of the directory — domains, mailboxes, aliases, members and webhooks — not the mail itself. Restoring merges: anything already there is skipped, and a dry run first says what would be added. Keep a mailbox's mail with **Download all mail** or an mbox export.
+
 ## On your phone and desktop
 
 Mail is an installable web app. Chrome and Edge offer **Install** in the address bar (or Settings → This device → **Install**); on iPhone and iPad use Share → **Add to Home Screen**. Installed, it opens in its own window, and on phones you can swipe a conversation sideways to archive it (or, outside the Inbox, to delete it).

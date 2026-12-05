@@ -80,6 +80,26 @@ export function createDemoServer(world: DemoWorld) {
 		}),
 	);
 	on("POST", "/admin/update/seen", () => undefined);
+	on("GET", "/admin/backup", () => ({
+		format: "cfw-mailbox-backup",
+		version: 1,
+		exportedAt: Date.now(),
+		domains: world.domains,
+		mailboxes: world.accessible().map(({ id, address, domain, displayName, createdAt }) => ({ id, address, domain, displayName, createdAt })),
+		aliases: world.listAliases(),
+		members: world.members,
+		webhooks: world.webhooks.map(({ lastDelivery: _, ...endpoint }) => ({
+			...endpoint,
+			secretSealed: "demo-sealed-secret",
+		})),
+	}));
+	on("POST", "/admin/backup/restore", async ({ body }) => {
+		const { dryRun, backup } = await body();
+		return {
+			dryRun,
+			summary: { domains: 0, mailboxes: 0, aliases: 0, members: 0, webhooks: 0, skipped: backup.domains.length + backup.mailboxes.length + backup.aliases.length + backup.members.length + backup.webhooks.length },
+		};
+	});
 
 	// Admin
 	on("GET", "/admin/domains", () => world.domains);
@@ -88,8 +108,7 @@ export function createDemoServer(world: DemoWorld) {
 	on("PUT", "/admin/domains/:d/catch-all", async ({ params, body }) =>
 		world.setCatchAll(decodeURIComponent(params[0]!), (await body()).mailboxId ?? null),
 	);
-	on("GET", "/admin/aliases", ({ url }) => world.listAliases(url.searchParams.get("mailboxId") ?? undefined));
-	on("POST", "/admin/aliases", async ({ body }) => {
+	on("GET", "/admin/aliases", ({ url }) => world.listAliases(url.searchParams.get("mailboxId") ?? undefined));	on("POST", "/admin/aliases", async ({ body }) => {
 		const { address, mailboxId, displayName } = await body();
 		return world.addAlias(address, mailboxId, displayName ?? "");
 	}, 201);

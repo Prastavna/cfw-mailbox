@@ -110,8 +110,7 @@ export interface AuditEntry {
 	createdAt: number;
 }
 
-/** One readiness check shown on the admin page for a domain. */
-export interface DomainCheck {
+/** One readiness check shown on the admin page for a domain. */export interface DomainCheck {
 	id: "mailboxes" | "receiving" | "sending" | "catch_all" | "aliases";
 	label: string;
 	state: "ok" | "warn" | "info";
@@ -128,6 +127,58 @@ export interface DomainHealth {
 	/** Newest message sent from any mailbox on the domain (ms since epoch), if any. */
 	lastSentAt: number | null;
 	checks: DomainCheck[];
+}
+
+/**
+ * A directory backup: the configuration that makes mailboxes exist, not the
+ * mail itself (export a mailbox as mbox), personal tokens or personal settings.
+ * Webhook secrets stay sealed; they can only be used with the same
+ * ENCRYPTION_KEY.
+ */
+export const BACKUP_FORMAT = "cfw-mailbox-backup";
+
+export interface BackupWebhook {
+	id: string;
+	name: string;
+	url: string;
+	events: string[];
+	mailboxIds: string[];
+	secretSealed: string;
+	enabled: boolean;
+	createdAt: number;
+	createdBy: string;
+}
+
+export interface BackupData {
+	format: typeof BACKUP_FORMAT;
+	version: 1;
+	exportedAt: number;
+	domains: Domain[];
+	/** IDs are preserved so a restore reconnects to any surviving mailbox data. */
+	mailboxes: (Omit<Mailbox, "aliases" | "aliasNames">)[];
+	aliases: {
+		address: string;
+		mailboxId: string;
+		displayName: string;
+		createdAt: number;
+	}[];
+	members: Member[];
+	webhooks: BackupWebhook[];
+}
+
+export interface RestoreSummary {
+	domains: number;
+	mailboxes: number;
+	aliases: number;
+	members: number;
+	webhooks: number;
+	/** Entries already present, invalid, or undecryptable and therefore left alone. */
+	skipped: number;
+}
+
+export interface RestoreResult {
+	dryRun: boolean;
+	summary: RestoreSummary;
 }
 
 export interface Member {
