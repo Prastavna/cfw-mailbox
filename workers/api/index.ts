@@ -204,6 +204,15 @@ const FilterBody = z.object({
 		important: z.boolean().default(false),
 		trash: z.boolean().default(false),
 		labelId: Id.nullable().default(null),
+		forwardTo: z
+			.string()
+			.trim()
+			.max(320)
+			.refine((value) => value === "" || isValidAddress(value), "Enter a valid forwarding address")
+			.transform((value) => (value ? normalizeAddress(value) : null))
+			.nullable()
+			.default(null),
+		neverSpam: z.boolean().default(false),
 	}),
 	applyToExisting: z.boolean().default(false),
 });

@@ -500,7 +500,16 @@ function StorageSection({ mailboxId }: { mailboxId: string }) {
 	);
 }
 
-const NO_ACTIONS: FilterActions = { archive: false, markRead: false, star: false, important: false, trash: false, labelId: null };
+const NO_ACTIONS: FilterActions = {
+	archive: false,
+	markRead: false,
+	star: false,
+	important: false,
+	trash: false,
+	labelId: null,
+	forwardTo: null,
+	neverSpam: false,
+};
 
 function describeActions(a: FilterActions, labels: Label[] | undefined): string {
 	const parts: string[] = [];
@@ -509,6 +518,8 @@ function describeActions(a: FilterActions, labels: Label[] | undefined): string 
 	if (a.star) parts.push("Star it");
 	if (a.important) parts.push("Mark as important");
 	if (a.labelId) parts.push(`Apply label "${labels?.find((l) => l.id === a.labelId)?.name ?? "deleted label"}"`);
+	if (a.forwardTo) parts.push(`Forward to ${a.forwardTo}`);
+	if (a.neverSpam) parts.push("Never send to Spam");
 	if (a.trash) parts.push("Delete it");
 	return parts.join(", ");
 }
@@ -527,7 +538,15 @@ function FiltersPanel({ mailboxId, labels, initialQuery }: { mailboxId: string; 
 	}, [initialQuery]);
 
 	const userLabels = labels?.filter((l) => l.type === "user") ?? [];
-	const anyAction = actions.archive || actions.markRead || actions.star || actions.important || actions.trash || !!actions.labelId;
+	const anyAction =
+		actions.archive ||
+		actions.markRead ||
+		actions.star ||
+		actions.important ||
+		actions.trash ||
+		!!actions.labelId ||
+		!!actions.forwardTo ||
+		actions.neverSpam;
 	const set = <K extends keyof FilterActions>(key: K, value: FilterActions[K]) => setActions((a) => ({ ...a, [key]: value }));
 
 	const create = useMutation({
@@ -650,6 +669,26 @@ function FiltersPanel({ mailboxId, labels, initialQuery }: { mailboxId: string; 
 								</option>
 							))}
 						</select>
+					</label>
+					<label className="flex items-center gap-2">
+						<Checkbox checked={actions.neverSpam} onCheckedChange={(c) => set("neverSpam", c === true)} />
+						Never send it to Spam
+					</label>
+					<label className="flex flex-wrap items-center gap-2">
+						<Checkbox
+							checked={actions.forwardTo !== null}
+							onCheckedChange={(c) => set("forwardTo", c === true ? "" : null)}
+						/>
+						Forward a copy to:
+						<Input
+							type="email"
+							aria-label="Forwarding address"
+							placeholder="person@example.com"
+							value={actions.forwardTo ?? ""}
+							disabled={actions.forwardTo === null}
+							onChange={(e) => set("forwardTo", e.target.value)}
+							className="h-7 max-w-[16rem]"
+						/>
 					</label>
 				</fieldset>
 				<label className="flex items-center gap-2 text-sm">

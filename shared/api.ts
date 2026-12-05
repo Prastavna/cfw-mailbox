@@ -584,6 +584,10 @@ export interface FilterActions {
 	trash: boolean;
 	/** A user label to apply. */
 	labelId: string | null;
+	/** Forward a copy to this address as it arrives; null means don't. */
+	forwardTo: string | null;
+	/** Keep matching mail out of Spam even when its authentication fails. */
+	neverSpam: boolean;
 }
 
 export interface MailFilter {

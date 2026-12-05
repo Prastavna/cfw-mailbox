@@ -1578,6 +1578,7 @@ function filterDelta(a: FilterActions): { add: string[]; remove: string[] } {
 	if (a.star) add.push("STARRED");
 	if (a.important) add.push("IMPORTANT");
 	if (a.labelId) add.push(a.labelId);
+	if (a.neverSpam) remove.push("SPAM");
 	if (a.trash) {
 		add.push("TRASH");
 		if (!remove.includes("INBOX")) remove.push("INBOX");

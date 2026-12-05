@@ -1,0 +1,106 @@
+import { env, exports } from "cloudflare:workers";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { MailFilter, ThreadPage } from "../shared/api";
+import { handleInbound } from "../workers/email/inbound";
+import { transport } from "../workers/email/outbound";
+import { eml, inbound, makeMailbox } from "./helpers";
+
+const BASE = "http://localhost";
+const call = (path: string, init?: RequestInit) => exports.default.fetch(new Request(`${BASE}${path}`, init));
+const send = (path: string, body: unknown, method = "POST") =>
+	call(path, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+const get = async <T>(path: string) => (await call(path)).json<T>();
+
+const FAILED = ["Authentication-Results: mx.test; spf=fail; dkim=none; dmarc=fail"];
+
+async function setup() {
+	const mb = await makeMailbox();
+	const api = `/api/mailboxes/${mb.id}`;
+	const deliver = async (opts: Omit<Parameters<typeof eml>[0], "to">) => {
+		const { message } = inbound(eml({ to: mb.address, ...opts }), mb.address);
+		await handleInbound(message, env);
+	};
+	const subjects = async (label: string) => (await get<ThreadPage>(`${api}/threads?label=${label}`)).threads.map((t) => t.subject).sort();
+	const filter = (query: string, actions: Record<string, unknown>) =>
+		send(`${api}/filters`, { query, actions }).then((res) => res as Response);
+	return { mb, api, deliver, subjects, filter };
+}
+
+/** Everything handed to Email Service during a test. */
+let outbox: EmailMessageBuilder[] = [];
+const realSend = transport.send;
+
+beforeEach(() => {
+	outbox = [];
+	transport.send = async (_env, message) => {
+		outbox.push(message);
+		return { messageId: `<sent-${outbox.length}@cfw.test>` };
+	};
+});
+afterEach(() => {
+	transport.send = realSend;
+});
+
+describe("never-spam filters", () => {
+	it("lifts an authentication failure but not a block", async () => {
+		const { api, deliver, subjects, filter } = await setup();
+		const res = await filter("from:friend@sender.test", { neverSpam: true });
+		expect(res.status).toBe(201);
+		expect((await res.json<{ filter: MailFilter }>()).filter.actions).toMatchObject({ neverSpam: true, forwardTo: null });
+
+		await deliver({ subject: "Friend", messageId: "ns1@x.test", from: "Friend <friend@sender.test>", extraHeaders: FAILED });
+		expect(await subjects("INBOX")).toEqual(["Friend"]);
+		expect(await subjects("SPAM")).toEqual([]);
+
+		// A block is an explicit decision, so even a matching never-spam rule can't undo it.
+		expect((await send(`${api}/blocked-senders`, { value: "enemy@sender.test" })).status).toBe(201);
+		await filter("from:enemy@sender.test", { neverSpam: true });
+		await deliver({ subject: "Enemy", messageId: "ns2@x.test", from: "Enemy <enemy@sender.test>", extraHeaders: FAILED });
+		expect(await subjects("SPAM")).toEqual(["Enemy"]);
+	});
+
+	it("refuses a filter with no action and an invalid forwarding address", async () => {
+		const { filter } = await setup();
+		expect((await filter("from:nobody@sender.test", {})).status).toBe(400);
+		expect((await filter("from:nobody@sender.test", { forwardTo: "not an address", neverSpam: true })).status).toBe(400);
+	});
+});
+
+describe("forwarding filters", () => {
+	it("forwards a copy with the original body and attachment", async () => {
+		const { mb, deliver, filter } = await setup();
+		expect((await filter("from:news@example.test", { forwardTo: "Archive@Else.Test" })).status).toBe(201);
+
+		await deliver({
+			subject: "Weekly news",
+			messageId: "fw1@x.test",
+			from: "News <news@example.test>",
+			text: "The news in plain text.",
+			attachments: [{ filename: "note.txt", mimeType: "text/plain", content: new TextEncoder().encode("attached") }],
+		});
+
+		expect(outbox).toHaveLength(1);
+		expect(outbox[0]).toMatchObject({
+			from: { name: mb.displayName, email: mb.address },
+			to: ["archive@else.test"],
+			subject: "Fwd: Weekly news",
+		});
+		expect(outbox[0]!.text).toContain("The news in plain text.");
+		expect(outbox[0]!.attachments).toHaveLength(1);
+	});
+
+	it("does not forward to an address this deployment delivers locally", async () => {
+		const { mb, deliver, filter } = await setup();
+		expect((await filter("from:news@example.test", { forwardTo: mb.address })).status).toBe(201);
+		await deliver({ subject: "Again", messageId: "fw2@x.test", from: "News <news@example.test>", text: "Hi" });
+		expect(outbox).toHaveLength(0);
+	});
+
+	it("counts forwarding as an action and leaves old mail alone", async () => {
+		const { deliver, filter, subjects } = await setup();
+		await deliver({ subject: "Old", messageId: "fw3@x.test", from: "News <news@example.test>", text: "Old news" });
+		expect((await filter("from:news@example.test", { forwardTo: "archive@else.test" })).status).toBe(201);
+		expect(outbox).toHaveLength(0);
+		expect(await subjects("INBOX")).toEqual(["Old"]);
+	});
+});

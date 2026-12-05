@@ -40,6 +40,12 @@ A sender is known when any of these is true:
 
 `POST /screener/:sender` writes a row to `screener_senders` and moves every Screener message from that address. `allow` removes any blocked-sender entry and adds `INBOX`; `block` adds the address to `blocked_senders` and adds `SPAM`, so later mail follows the ordinary blocked-sender path. Turning the setting on or off never moves existing mail.
 
+## Filters, forwarding and never-spam
+
+Filters still run after the Spam judgement and first-contact screening. Two actions are special. **Never send it to Spam** runs first: when the message was filed as Spam because its authentication failed, a matching never-spam filter deletes the `SPAM` label and adds `INBOX` before screening and the remaining filters. It never overrides an explicit blocked sender, which stays in Spam and stays unannounced. The warning banner still shows the authentication result, because the mail really did fail its checks.
+
+**Forward a copy to** collects the address while the message is stored, then sends after the transaction commits. The copy goes out from the mailbox's own address with `Fwd: <subject>`, the original text or HTML, and its attachments, using the same Email Service path as any other message. It is best-effort: a failure is logged and never fails delivery. At most five copies go out per message, duplicates are removed, and a target that resolves to a local mailbox is skipped so a forwarding rule cannot loop through this deployment. Applying a filter to existing mail changes labels only; it never forwards old mail.
+
 ## Importing old mail
 
 An import is a row in `imports` (mailbox migration v18) plus a file in R2 under `imports/<mailbox>/<import>/<name>`. The browser asks the API for a job, R2 multipart uploads the file 8 MB at a time (at most 10 MB per part, 2 GB per file), and `complete` changes the row to `queued` and arms the mailbox alarm. `pause`, `resume` and `cancel` only change the row; `cancel` also aborts the multipart upload and deletes the object, and a job that finishes or fails drops its uploaded file because every message keeps its own raw copy.

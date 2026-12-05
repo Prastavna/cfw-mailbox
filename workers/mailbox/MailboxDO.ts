@@ -549,6 +549,10 @@ function filterDelta(a: FilterActions): { add: string[]; remove: string[] } {
 	if (a.star) add.push(SystemLabel.STARRED);
 	if (a.important) add.push(SystemLabel.IMPORTANT);
 	if (a.labelId) add.push(a.labelId);
+	if (a.neverSpam) {
+		// The rescue that runs before filters adds INBOX; here only the Spam label goes.
+		remove.push(SystemLabel.SPAM);
+	}
 	if (a.trash) {
 		add.push(SystemLabel.TRASH);
 		if (!remove.includes(SystemLabel.INBOX)) remove.push(SystemLabel.INBOX);
@@ -615,6 +619,8 @@ export class MailboxDO extends DurableObject<Env> {
 		const screening = this.screenerEnabled();
 		const own = screening ? await this.ownAddresses() : null;
 		const senderIsLocal = screening ? !!(await getRegistry(this.env).resolveAddress(input.from.address)) : false;
+		/** Addresses a matching filter wants a copy sent to; sent after the transaction commits. */
+		let forwardTo: string[] = [];
 		const result = this.ctx.storage.transactionSync((): IngestResult => {
 			if (input.messageId) {
 				const existing = this.sql
@@ -639,6 +645,10 @@ export class MailboxDO extends DurableObject<Env> {
 					input.receivedAt,
 				);
 			}
+			// A never-spam rule can lift authentication failures, but never an
+			// explicit block: blocked senders stay in Spam and stay unannounced.
+			const rescued = spam.fileAsSpam && !spam.signals?.blocked && this.applyNeverSpam(input.id);
+			const filedAsSpam = spam.fileAsSpam && !rescued;
 			// Replies that arrived before this message started threads of their own; join them up.
 			for (const stray of strays) this.mergeThread(stray, threadId);
 			// New mail in a snoozed conversation brings it back, like Gmail.
@@ -646,7 +656,7 @@ export class MailboxDO extends DurableObject<Env> {
 			// First-contact screening comes after the Spam judgement and before filters, so a
 			// filter that archives, trashes or labels the message still has the last word.
 			let screened = false;
-			if (!spam.fileAsSpam && input.labelIds.includes(SystemLabel.INBOX) && this.shouldScreen(input, own, senderIsLocal, screening)) {
+			if (!filedAsSpam && input.labelIds.includes(SystemLabel.INBOX) && this.shouldScreen(input, own, senderIsLocal, screening)) {
 				this.sql.exec("DELETE FROM message_labels WHERE message_id = ? AND label_id = 'INBOX'", input.id);
 				this.sql.exec(
 					"INSERT OR IGNORE INTO message_labels (message_id, label_id, added_at) VALUES (?, 'SCREENER', ?)",
@@ -655,8 +665,8 @@ export class MailboxDO extends DurableObject<Env> {
 				);
 				screened = true;
 			}
-			if (!spam.fileAsSpam && (input.labelIds.includes(SystemLabel.INBOX) || screened)) {
-				this.applyFilters(input.id);
+			if (!filedAsSpam && (input.labelIds.includes(SystemLabel.INBOX) || screened)) {
+				forwardTo = this.applyFilters(input.id);
 				this.recordContacts([input.from], "received", input.receivedAt);
 				// A muted conversation stays out of the Inbox (and so out of notifications), like Gmail.
 				if (!screened && this.isMuted(threadId)) {
@@ -683,6 +693,7 @@ export class MailboxDO extends DurableObject<Env> {
 
 		if (result.status === "stored") {
 			this.broadcast({ type: "threads.changed", threadIds: [result.threadId, ...(result.merged ?? [])] });
+			if (forwardTo.length) await this.forwardCopies(input.id, forwardTo);
 			// A filter may have sent it to Trash, which starts the 30-day clock.
 			await this.scheduleAlarm();
 			this.flushWebhooksSoon();
@@ -3981,22 +3992,32 @@ export class MailboxDO extends DurableObject<Env> {
 	async createFilter(query: string, actions: FilterActions, applyToExisting: boolean): Promise<Result<{ filter: MailFilter; applied: number }>> {
 		const parsed = parseSearch(query);
 		if (!parsed.length) return fail("invalid", "A filter needs search criteria");
-		if (!Object.entries(actions).some(([k, v]) => (k === "labelId" ? v !== null : v === true))) {
+		const normalized: FilterActions = {
+			archive: actions.archive,
+			markRead: actions.markRead,
+			star: actions.star,
+			important: actions.important,
+			trash: actions.trash,
+			labelId: actions.labelId ?? null,
+			forwardTo: actions.forwardTo ?? null,
+			neverSpam: actions.neverSpam ?? false,
+		};
+		if (!Object.values(normalized).some((value) => value === true || (typeof value === "string" && value.length > 0))) {
 			return fail("invalid", "Choose at least one action");
 		}
-		if (actions.labelId) {
-			const label = this.sql.exec<{ type: string }>("SELECT type FROM labels WHERE id = ?", actions.labelId).toArray()[0];
+		if (normalized.labelId) {
+			const label = this.sql.exec<{ type: string }>("SELECT type FROM labels WHERE id = ?", normalized.labelId).toArray()[0];
 			if (label?.type !== "user") return fail("invalid", "Unknown label");
 		}
 		if (this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM filters").one().n >= MAX_FILTERS) {
 			return fail("invalid", `At most ${MAX_FILTERS} filters`);
 		}
-		const filter: MailFilter = { id: crypto.randomUUID(), query: query.trim(), actions, createdAt: Date.now() };
+		const filter: MailFilter = { id: crypto.randomUUID(), query: query.trim(), actions: normalized, createdAt: Date.now() };
 		this.sql.exec(
 			"INSERT INTO filters (id, query, actions, created_at) VALUES (?, ?, ?, ?)",
 			filter.id,
 			filter.query,
-			JSON.stringify(actions),
+			JSON.stringify(normalized),
 			filter.createdAt,
 		);
 
@@ -4013,7 +4034,7 @@ export class MailboxDO extends DurableObject<Env> {
 					)
 					.toArray()
 					.map((r) => r.thread_id);
-				const { add, remove } = filterDelta(actions);
+				const { add, remove } = filterDelta(normalized);
 				if (threadIds.length) {
 					const result = await this.modifyThreads(threadIds, add, remove);
 					applied = result.ok ? result.value.threadIds.length : 0;
@@ -4033,24 +4054,60 @@ export class MailboxDO extends DurableObject<Env> {
 		return compiled.where ? { where: compiled.where, params: compiled.params } : null;
 	}
 
-	/** Runs every filter against a newly received message and applies the matching ones. Call inside a transaction. */
-	private applyFilters(messageId: string): void {
+	/** Whether one filter's query matches this message. Never throws a bad query into ingest. */
+	private filterMatches(query: string, messageId: string): boolean {
+		const compiled = this.compileFilter(query);
+		if (!compiled) return false;
+		try {
+			return (
+				this.sql
+					.exec(`SELECT 1 FROM messages m WHERE m.id = ?${compiled.params.length + 1} AND (${compiled.where})`, ...compiled.params, messageId)
+					.toArray().length > 0
+			);
+		} catch (err) {
+			console.warn("Filter failed", { query, err: String(err) });
+			return false;
+		}
+	}
+
+	/**
+	 * Lifts authentication-based Spam for a message that a never-spam rule
+	 * matches. Called before the Screener and the other filter actions, and
+	 * never for a blocked sender. Returns true when it moved the message.
+	 */
+	private applyNeverSpam(messageId: string): boolean {
+		const filters = this.sql
+			.exec<{ query: string; actions: string }>("SELECT query, actions FROM filters ORDER BY created_at")
+			.toArray();
+		let rescued = false;
+		for (const filter of filters) {
+			const actions = JSON.parse(filter.actions) as FilterActions;
+			if (!actions.neverSpam || !this.filterMatches(filter.query, messageId)) continue;
+			this.sql.exec("DELETE FROM message_labels WHERE message_id = ? AND label_id = 'SPAM'", messageId);
+			this.sql.exec(
+				"INSERT OR IGNORE INTO message_labels (message_id, label_id, added_at) SELECT ?, id, ? FROM labels WHERE id = 'INBOX'",
+				messageId,
+				Date.now(),
+			);
+			rescued = true;
+		}
+		return rescued;
+	}
+
+	/**
+	 * Runs every filter against a newly received message and applies the matching
+	 * ones. Returns the addresses that asked for a forwarded copy; forwarding
+	 * happens after the transaction, because it uses the network. Call inside a
+	 * transaction.
+	 */
+	private applyFilters(messageId: string): string[] {
 		const filters = this.sql.exec<{ query: string; actions: string }>("SELECT query, actions FROM filters ORDER BY created_at").toArray();
 		const now = Date.now();
+		const forwards: string[] = [];
 		for (const f of filters) {
-			const compiled = this.compileFilter(f.query);
-			if (!compiled) continue;
-			let matches = false;
-			try {
-				matches =
-					this.sql
-						.exec(`SELECT 1 FROM messages m WHERE m.id = ?${compiled.params.length + 1} AND (${compiled.where})`, ...compiled.params, messageId)
-						.toArray().length > 0;
-			} catch (err) {
-				console.warn("Filter failed", { query: f.query, err: String(err) });
-			}
-			if (!matches) continue;
-			const { add, remove } = filterDelta(JSON.parse(f.actions) as FilterActions);
+			if (!this.filterMatches(f.query, messageId)) continue;
+			const actions = JSON.parse(f.actions) as FilterActions;
+			const { add, remove } = filterDelta(actions);
 			for (const l of add) {
 				this.sql.exec(
 					"INSERT OR IGNORE INTO message_labels (message_id, label_id, added_at) SELECT ?, id, ? FROM labels WHERE id = ?",
@@ -4060,6 +4117,96 @@ export class MailboxDO extends DurableObject<Env> {
 				);
 			}
 			for (const l of remove) this.sql.exec("DELETE FROM message_labels WHERE message_id = ? AND label_id = ?", messageId, l);
+			if (actions.forwardTo && !forwards.includes(actions.forwardTo)) forwards.push(actions.forwardTo);
+		}
+		return forwards;
+	}
+
+	/**
+	 * Sends a copy of a message to the addresses a filter named. Best-effort:
+	 * the message is already stored, so a failed forward is logged, never a
+	 * delivery failure. Local addresses are skipped to make a forwarding loop
+	 * impossible, and at most five copies go out per message.
+	 */
+	private async forwardCopies(messageId: string, targets: string[]): Promise<void> {
+		const mailboxId = this.ctx.id.name;
+		if (!mailboxId) return;
+		const own = await getRegistry(this.env).getMailbox(mailboxId);
+		if (!own) return;
+		const row = this.sql
+			.exec<{
+				subject: string;
+				from_address: string;
+				from_name: string | null;
+				to: string;
+				cc: string;
+				sent_at: number;
+				text_body: string | null;
+				html_body: string | null;
+				html_key: string | null;
+			}>(
+				`SELECT subject, from_address, from_name, "to", cc, sent_at, text_body, html_body, html_key
+				 FROM messages WHERE id = ?`,
+				messageId,
+			)
+			.toArray()[0];
+		if (!row) return;
+		const attachments = this.sql
+			.exec<{ filename: string; mime_type: string; disposition: string; content_id: string | null; r2_key: string }>(
+				"SELECT filename, mime_type, disposition, content_id, r2_key FROM attachments WHERE message_id = ? ORDER BY rowid",
+				messageId,
+			)
+			.toArray();
+		const html = row.html_body ?? (row.html_key ? ((await this.env.BUCKET.get(row.html_key))?.text() ?? null) : null);
+		const text = row.text_body ?? "";
+		const addressed = [...addressesOf(row.to), ...addressesOf(row.cc)].join(", ");
+		const headerText = [
+			"---------- Forwarded message ----------",
+			`From: ${row.from_name ? `${row.from_name} <${row.from_address}>` : row.from_address}`,
+			`Date: ${new Date(row.sent_at).toUTCString()}`,
+			`Subject: ${row.subject}`,
+			`To: ${addressed}`,
+			"",
+		].join("\n");
+		const escape = (value: string) => value.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+		const forwardedHtml =
+			`<div class="gmail_quote"><p>${escape(headerText).replace(/\n/g, "<br>")}</p></div>` +
+			(html ?? `<pre>${escape(text)}</pre>`);
+		const forwardedText = `${headerText}\n${text}`.slice(0, TEXT_LIMIT);
+
+		for (const target of [...new Set(targets)].slice(0, 5)) {
+			const address = normalizeAddress(target);
+			if (!isValidAddress(address)) continue;
+			// A copy to another local mailbox could match its own forward rule and loop.
+			if (await getRegistry(this.env).resolveRecipient(address)) {
+				console.warn("Filter forward skipped a local address", address);
+				continue;
+			}
+			try {
+				await transport.send(
+					this.env,
+					await buildEmail(this.env, {
+						from: { name: own.displayName, address: own.address },
+						to: [{ name: "", address }],
+						cc: [],
+						bcc: [],
+						subject: cleanSubject(`Fwd: ${row.subject}`),
+						html: forwardedHtml,
+						text: forwardedText,
+						inReplyTo: null,
+						references: [],
+						attachments: attachments.map((a) => ({
+							filename: a.filename,
+							mimeType: a.mime_type,
+							disposition: a.disposition === "inline" ? "inline" : "attachment",
+							contentId: a.content_id,
+							r2Key: a.r2_key,
+						})),
+					}),
+				);
+			} catch (err) {
+				console.warn("Filter forward failed", { target: address, err: String(err) });
+			}
 		}
 	}
 
