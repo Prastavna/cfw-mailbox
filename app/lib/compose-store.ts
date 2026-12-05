@@ -7,6 +7,7 @@ import type {
 	DraftDetail,
 	DraftFields,
 	MailboxSettings,
+	UpdateDraftRequest,
 	MessageDetail,
 	SendResult,
 } from "../../shared/api";
@@ -94,7 +95,7 @@ export const draftsApi = {
 	create: (mailboxId: string, body: CreateDraftRequest) =>
 		apiFetch<DraftDetail>(`/mailboxes/${mailboxId}/drafts`, json("POST", body)),
 	get: (mailboxId: string, id: string) => apiFetch<DraftDetail>(`/mailboxes/${mailboxId}/drafts/${id}`),
-	update: (mailboxId: string, id: string, fields: DraftFields) =>
+	update: (mailboxId: string, id: string, fields: UpdateDraftRequest) =>
 		apiFetch<DraftDetail>(`/mailboxes/${mailboxId}/drafts/${id}`, json("PUT", fields)),
 	discard: (mailboxId: string, id: string) => apiFetch<null>(`/mailboxes/${mailboxId}/drafts/${id}`, { method: "DELETE" }),
 	send: (mailboxId: string, id: string, at?: number) =>

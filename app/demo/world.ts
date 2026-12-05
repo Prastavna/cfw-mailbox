@@ -817,6 +817,7 @@ export class DemoWorld {
 					hasRaw: !mine,
 					sendAt: null,
 					sendError: null,
+					version: 0,
 				});
 				// Older sent mail gets a plausible delivery history, so Sent has chips to show.
 				if (mine && !isDraft) store.seedDelivery(`${threadId}-m${mi + 1}`, at, ti + mi);

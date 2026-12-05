@@ -315,6 +315,11 @@ export interface CreateDraftRequest extends Partial<DraftFields> {
 	parent?: { messageId: string; kind: "reply" | "forward" };
 }
 
+export interface UpdateDraftRequest extends DraftFields {
+	/** The version last read; omit to save regardless (older clients, agents). */
+	version?: number;
+}
+
 export interface DraftDetail extends DraftFields {
 	id: string;
 	threadId: string;
@@ -328,6 +333,8 @@ export interface DraftDetail extends DraftFields {
 	scheduled: boolean;
 	/** Why the last send attempt failed, if it did. */
 	sendError: string | null;
+	/** Bumped on every save; a PUT with an older value answers 409 instead of overwriting. */
+	version: number;
 	updatedAt: number;
 }
 

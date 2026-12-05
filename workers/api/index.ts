@@ -151,6 +151,7 @@ const DraftFieldsBody = z.object({
 const CreateDraftBody = DraftFieldsBody.extend({
 	parent: z.object({ messageId: Id, kind: z.enum(["reply", "forward"]) }).optional(),
 });
+const UpdateDraftBody = DraftFieldsBody.extend({ version: z.number().int().min(0).optional() });
 const Timestamp = z.number().int().min(0).max(8.64e15);
 /** `at` schedules the send for that time; without it the undo-send delay applies. */
 const SendBody = z.object({ at: Timestamp.optional() });
@@ -1050,8 +1051,8 @@ mailbox.get("/drafts/:draftId", async (c) => {
 	return c.json<DraftDetail>(draft);
 });
 mailbox.put("/drafts/:draftId", async (c) => {
-	const fields = await parseBody(c.req.raw, DraftFieldsBody);
-	return c.json<DraftDetail>(unwrap(await mailboxStub(c).updateDraft(c.req.param("draftId"), fields)));
+	const { version, ...fields } = await parseBody(c.req.raw, UpdateDraftBody);
+	return c.json<DraftDetail>(unwrap(await mailboxStub(c).updateDraft(c.req.param("draftId"), fields, version)));
 });
 mailbox.delete("/drafts/:draftId", async (c) => {
 	unwrap(await mailboxStub(c).discardDraft(c.req.param("draftId")));

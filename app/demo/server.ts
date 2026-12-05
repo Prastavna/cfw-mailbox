@@ -338,7 +338,10 @@ export function createDemoServer(world: DemoWorld) {
 		if (!d) throw new HttpError(404, "Draft not found");
 		return d;
 	});
-	on("PUT", "/mailboxes/:id/drafts/:draft", async ({ params, body }) => mb(params[0]).updateDraft(params[1]!, await body()));
+	on("PUT", "/mailboxes/:id/drafts/:draft", async ({ params, body }) => {
+		const { version, ...fields } = await body();
+		return mb(params[0]).updateDraft(params[1]!, fields, version);
+	});
 	on("DELETE", "/mailboxes/:id/drafts/:draft", ({ params }) => void mb(params[0]).discardDraft(params[1]!));
 	on("POST", "/mailboxes/:id/drafts/:draft/attachments", async ({ params, url, request }) => {
 		const filename = (url.searchParams.get("filename") ?? "").trim();

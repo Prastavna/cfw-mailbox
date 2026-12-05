@@ -432,11 +432,12 @@ type DraftRow = {
 	track_opens: number;
 	tracking_origin: string | null;
 	queued_by: string | null;
+	version: number;
 };
 
 const DRAFT_COLUMNS = `m.id, m.thread_id, m.from_address, m.from_name, m."to", m.cc, m.bcc, m.subject, m.html_body, m.text_body,
 	m.in_reply_to, m."references", m.send_at, m.send_error, m.send_attempts, m.received_at, m.track_opens, m.tracking_origin, m.queued_by,
-	(SELECT group_concat(label_id) FROM message_labels WHERE message_id = m.id) AS label_ids`;
+	m.version, (SELECT group_concat(label_id) FROM message_labels WHERE message_id = m.id) AS label_ids`;
 
 type ApprovalRow = {
 	id: string;
@@ -2529,6 +2530,7 @@ export class MailboxDO extends DurableObject<Env> {
 			sendAt,
 			scheduled: sendAt !== null && sendAt > Date.now() + SCHEDULE_MARGIN_MS,
 			sendError: row.send_error,
+			version: row.version,
 			updatedAt: row.received_at,
 		};
 	}
@@ -2552,9 +2554,15 @@ export class MailboxDO extends DurableObject<Env> {
 		return exists ? fail("conflict", "This message has already been sent") : fail("not_found", "Draft not found");
 	}
 
-	async updateDraft(id: string, fields: DraftFields): Promise<Result<DraftDetail>> {
+	async updateDraft(id: string, fields: DraftFields, expectedVersion?: number): Promise<Result<DraftDetail>> {
 		const problem = this.draftProblem(id);
 		if (problem) return problem;
+		if (expectedVersion !== undefined) {
+			const current = this.sql.exec<{ version: number }>("SELECT version FROM messages WHERE id = ?", id).one().version;
+			if (current !== expectedVersion) {
+				return fail("conflict", "This draft changed in another window. Reopen it before saving.");
+			}
+		}
 		const chosenFrom = fields.from === undefined ? null : await this.chosenFrom(fields.from);
 		if (chosenFrom && !chosenFrom.ok) return chosenFrom;
 		const subject = cleanSubject(fields.subject);
@@ -2569,7 +2577,8 @@ export class MailboxDO extends DurableObject<Env> {
 				`UPDATE messages SET "to" = ?, cc = ?, bcc = ?, subject = ?, html_body = ?, text_body = ?, snippet = ?,
 					size = ?, sent_at = ?, received_at = ?, send_error = NULL,
 					from_address = coalesce(?, from_address),
-					track_opens = coalesce(?, track_opens)
+					track_opens = coalesce(?, track_opens),
+					version = version + 1
 				 WHERE id = ?`,
 				JSON.stringify(fields.to),
 				JSON.stringify(fields.cc),

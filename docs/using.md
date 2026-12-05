@@ -32,7 +32,7 @@ The search box has an options panel that builds these for you.
 
 ## Writing
 
-Compose like Gmail: rich text, attachments, a signature, and drafts that save themselves. **Send** goes out at once (or after the undo-send delay set in Settings). The arrow beside it opens **Schedule send**: pick tomorrow morning, tomorrow afternoon, Monday morning or any date and time. A scheduled message waits under **Scheduled** in the sidebar and goes out through the mailbox's alarm. Open it to edit: the schedule is cancelled and it becomes a draft again. **Undo** in the toast cancels the schedule.
+Compose like Gmail: rich text, attachments, a signature, and drafts that save themselves. If the same draft is open in two windows, the second save is refused rather than overwriting the first; the window says **Draft changed elsewhere**. **Send** goes out at once (or after the undo-send delay set in Settings). The arrow beside it opens **Schedule send**: pick tomorrow morning, tomorrow afternoon, Monday morning or any date and time. A scheduled message waits under **Scheduled** in the sidebar and goes out through the mailbox's alarm. Open it to edit: the schedule is cancelled and it becomes a draft again. **Undo** in the toast cancels the schedule.
 
 ### Aliases, catch-all and the From line
 

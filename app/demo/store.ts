@@ -97,6 +97,8 @@ export interface StoredMessage {
 	hasRaw: boolean;
 	sendAt: number | null;
 	sendError: string | null;
+	/** Draft version, bumped by each save so two windows don't clobber each other. */
+	version: number;
 }
 
 interface StoredThread {
@@ -1125,6 +1127,7 @@ export class DemoMailbox {
 			hasRaw: false,
 			sendAt: null,
 			sendError: null,
+			version: 0,
 		});
 		this.changed([threadId]);
 		return this.getDraft(id)!;
@@ -1154,6 +1157,7 @@ export class DemoMailbox {
 			sendAt,
 			scheduled: sendAt !== null && sendAt > Date.now() + SCHEDULE_MARGIN_MS,
 			sendError: m.sendError,
+			version: m.version,
 			updatedAt: m.receivedAt,
 		};
 	}
@@ -1165,10 +1169,14 @@ export class DemoMailbox {
 		return m;
 	}
 
-	updateDraft(id: string, fields: DraftFields): DraftDetail {
+	updateDraft(id: string, fields: DraftFields, expectedVersion?: number): DraftDetail {
 		const m = this.draft(id);
+		if (expectedVersion !== undefined && expectedVersion !== m.version) {
+			throw new HttpError(409, "This draft changed in another window. Reopen it before saving.");
+		}
 		const now = Date.now();
 		Object.assign(m, {
+			version: m.version + 1,
 			to: fields.to,
 			cc: fields.cc,
 			bcc: fields.bcc,
@@ -1474,6 +1482,7 @@ export class DemoMailbox {
 			hasRaw: false,
 			sendAt: null,
 			sendError: null,
+			version: 0,
 		};
 		this.messages.set(m.id, m);
 		this.recordContacts([input.from], "received", input.at);
@@ -1523,6 +1532,7 @@ export class DemoMailbox {
 			hasRaw: true,
 			sendAt: null,
 			sendError: null,
+			version: 0,
 		};
 		this.messages.set(m.id, m);
 		if (this.isBlocked(input.from.address)) {

@@ -549,4 +549,13 @@ export const MAILBOX_MIGRATIONS: readonly Migration[] = [
 			CREATE INDEX idx_idempotency_created ON idempotency_keys(created_at);
 		`,
 	},
+	{
+		version: 21,
+		name: "draft versions",
+		sql: `
+			-- Bumped on every draft edit so two tabs can't silently overwrite each
+			-- other. Messages that aren't drafts keep their default.
+			ALTER TABLE messages ADD COLUMN version INTEGER NOT NULL DEFAULT 0;
+		`,
+	},
 ];

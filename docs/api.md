@@ -69,7 +69,7 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | GET/POST | `/api/mailboxes/:id/filters` `{query, actions, applyToExisting?}` | mailbox member |
 | DELETE | `/api/mailboxes/:id/filters/:filterId` | mailbox member |
 | POST | `/api/mailboxes/:id/drafts` `{to, cc, bcc, subject, html, trackOpens?, from?, parent?: {messageId, kind: "reply"\|"forward"}}` | mailbox member (`from` is the mailbox address or one of its aliases) |
-| GET/PUT/DELETE | `/api/mailboxes/:id/drafts/:draftId` | mailbox member (open, save, discard; `trackOpens` is the Open Tracking preference) |
+| GET/PUT/DELETE | `/api/mailboxes/:id/drafts/:draftId` | mailbox member (open, save, discard; `trackOpens` is the Open Tracking preference; send `version` to get a `409` instead of overwriting another window's save) |
 | POST/DELETE | `/api/mailboxes/:id/drafts/:draftId/attachments[/:attachmentId]` | mailbox member (upload: raw body, `?filename=`) |
 | POST | `/api/mailboxes/:id/drafts/:draftId/send` `{at?}` | mailbox member (`at` schedules the send; without it the undo-send delay applies; an `Idempotency-Key` header makes a retry return the first answer) |
 | POST | `/api/mailboxes/:id/drafts/:draftId/cancel-send` | mailbox member (undo send, or cancel a schedule) |
@@ -167,6 +167,10 @@ A held send does not enter the Outbox. It waits under Approvals until a person a
 `/api/extensions` routes are per user. The few that name a mailbox check access to it like any other mailbox route, and one-click unsubscribe needs write access.
 
 Open tracking is opt-in per draft. The send route reads `trackOpens` from the saved draft and enables the pixel only when the sender's Open Tracking extension is on and the server has `TRACKING_SECRET`. A message detail includes `openTracking: {opens, firstOpenedAt, lastOpenedAt} | null`; the timestamps are null until the first fetch. Sending a draft whose preference is on while tracking is unavailable still sends it, with `SendResult.tracking: "off"`.
+
+## Draft versions
+
+`DraftDetail.version` starts at `0` and increments on every `PUT`. A save that includes an older `version` answers `409` and changes nothing, so two tabs can't silently overwrite each other. The composer sends the version it last read and shows **Draft changed elsewhere** when it loses the race. Omitting `version` keeps last-write-wins for older clients and agent tools.
 
 ## Idempotent sends
 

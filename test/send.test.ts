@@ -385,6 +385,44 @@ describe("idempotent sends", () => {
 	});
 });
 
+describe("draft versions", () => {
+	it("refuses a save based on a version another window already replaced", async () => {
+		const { api: base, createDraft } = await setup(0);
+		const draft = await createDraft({ to: [{ name: "Bob", address: "bob@else.test" }], subject: "First", html: "<p>One</p>" });
+		expect(draft.version).toBe(0);
+		const put = (version: number | undefined, subject: string) =>
+			call(`${base}/drafts/${draft.id}`, {
+				method: "PUT",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					to: draft.to,
+					cc: draft.cc,
+					bcc: draft.bcc,
+					subject,
+					html: "<p>Two</p>",
+					...(version === undefined ? {} : { version }),
+				}),
+			});
+
+		const saved = await put(draft.version, "Second");
+		expect(saved.status).toBe(200);
+		expect((await saved.json<DraftDetail>()).version).toBe(1);
+
+		// A tab still holding version 0 must not overwrite the save above.
+		expect((await put(0, "Stale")).status).toBe(409);
+		expect((await (await call(`${base}/drafts/${draft.id}`)).json<DraftDetail>()).subject).toBe("Second");
+
+		const next = await put(1, "Third");
+		expect(next.status).toBe(200);
+		expect((await next.json<DraftDetail>()).version).toBe(2);
+
+		// A caller that doesn't send a version keeps the old last-write-wins behaviour.
+		const unversioned = await put(undefined, "Fourth");
+		expect(unversioned.status).toBe(200);
+		expect((await unversioned.json<DraftDetail>()).version).toBe(3);
+	});
+});
+
 describe("settings", () => {
 	it("stores a signature and the undo-send delay", async () => {
 		const { api } = await setup(5);

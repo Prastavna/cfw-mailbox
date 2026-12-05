@@ -11,7 +11,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { Skeleton } from "~/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
 import { useMediaQuery } from "~/hooks/use-media-query";
-import { attachmentUrl } from "~/lib/api";
+import { ApiRequestError, attachmentUrl } from "~/lib/api";
 import { invalidAddresses, splitDraftHtml } from "~/lib/compose";
 import { type ComposeWindow, draftsApi, useComposer, useComposeStore } from "~/lib/compose-store";
 import { renderEmailHtml } from "~/lib/email-html";
@@ -59,6 +59,8 @@ interface Initial {
 	inherited: boolean;
 	sendError: string | null;
 	trackOpens: boolean;
+	/** The saved draft's version, or 0 before it exists. */
+	version: number;
 }
 
 function fromDraft(d: DraftDetail): Initial {
@@ -78,6 +80,7 @@ function ComposeFrame({ win, mailbox }: { win: ComposeWindow; mailbox: MailboxAc
 					inherited: win.seed.inheritedAttachments.length > 0,
 					sendError: null,
 					trackOpens: false,
+					version: 0,
 				}
 			: null,
 	);
@@ -213,7 +216,7 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 	const [uploading, setUploading] = useState<{ key: string; name: string; size: number }[]>([]);
 	const [showQuote, setShowQuote] = useState(initial.parent?.kind === "forward");
 	const [showToolbar, setShowToolbar] = useState(true);
-	const [status, setStatus] = useState<"idle" | "saving" | "saved" | "error">(win.draftId ? "saved" : "idle");
+	const [status, setStatus] = useState<"idle" | "saving" | "saved" | "error" | "conflict">(win.draftId ? "saved" : "idle");
 	const [sending, setSending] = useState(false);
 	const [picking, setPicking] = useState(false);
 	const [editor, setEditor] = useState<Editor | null>(null);
@@ -228,6 +231,8 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 	const editorRef = useRef<Editor | null>(null);
 
 	const draftId = useRef(win.draftId);
+	const version = useRef(initial.version);
+	const conflictNotified = useRef(false);
 	// Whether the window opened on a saved draft. Autosave gives a new message a
 	// draftId later, which must not turn it into "keep the saved choice" mid-compose.
 	const openedAsDraft = useRef(Boolean(win.draftId));
@@ -290,19 +295,29 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 				if (!draftId.current) {
 					const draft = await draftsApi.create(mailbox.id, { ...fields(), parent: initial.parent });
 					draftId.current = draft.id;
+					version.current = draft.version;
 					update(win.key, { draftId: draft.id });
 					if (inherited.current) {
 						inherited.current = false;
 						setAttachments(draft.attachments);
 					}
 				} else {
-					await draftsApi.update(mailbox.id, draftId.current, fields());
+					const draft = await draftsApi.update(mailbox.id, draftId.current, { ...fields(), version: version.current });
+					version.current = draft.version;
 				}
 				setStatus("saved");
 				return draftId.current;
 			} catch (err) {
 				dirty.current = true;
-				setStatus("error");
+				if (err instanceof ApiRequestError && err.status === 409) {
+					setStatus("conflict");
+					if (!conflictNotified.current) {
+						conflictNotified.current = true;
+						toast.error("This draft changed in another window. Close and reopen it to see the latest version.");
+					}
+				} else {
+					setStatus("error");
+				}
 				throw err;
 			}
 		};
@@ -481,7 +496,13 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 	};
 
 	const visibleAttachments = attachments.filter((a) => a.disposition === "attachment");
-	const statusText = { idle: "", saving: "Saving…", saved: "Draft saved", error: "Couldn't save" }[status];
+	const statusText = {
+		idle: "",
+		saving: "Saving…",
+		saved: "Draft saved",
+		error: "Couldn't save",
+		conflict: "Draft changed elsewhere",
+	}[status];
 
 	return (
 		<div
