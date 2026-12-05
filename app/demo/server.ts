@@ -481,6 +481,8 @@ export function createDemoServer(world: DemoWorld) {
 	on("GET", "/mailboxes/:id/settings", ({ params }) => mb(params[0]).settings);
 	on("PATCH", "/mailboxes/:id/settings", async ({ params, body }) => mb(params[0]).updateSettings(await body()));
 	on("GET", "/mailboxes/:id/usage", ({ params }) => mb(params[0]).usage());
+	on("POST", "/mailboxes/:id/retention/preview", async ({ params, body }) => mb(params[0]).previewRetention(await body()));
+	on("POST", "/mailboxes/:id/retention/run", ({ params }) => mb(params[0]).runRetention());
 	// Local analytics for a range of days, bucketed in the caller's time offset.
 	on("GET", "/mailboxes/:id/analytics", ({ params, url }) => {
 		const days = Number(url.searchParams.get("days") ?? 30);

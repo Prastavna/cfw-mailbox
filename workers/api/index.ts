@@ -23,6 +23,8 @@ import {
 	type MailboxSettings,
 	type MailboxUsage,
 	type Me,
+	type RetentionPreview,
+	type RetentionRunResult,
 	type ModifyResult,
 	type MessageDelivery,
 	type ImportJob,
@@ -45,6 +47,8 @@ import {
 	type ThreadPage,
 	type UnifiedThreadPage,
 	UNDO_SEND_CHOICES,
+	RETENTION_DAYS_MAX,
+	RETENTION_DAYS_MIN,
 	THREAD_NOTE_MAX_LENGTH,
 	THREAD_MENTIONS_MAX,
 } from "../../shared/api";
@@ -187,6 +191,20 @@ const VacationBody = z
 	})
 	.refine((v) => !v.enabled || v.message.trim().length > 0, "Write a message for the vacation reply")
 	.refine((v) => v.startAt === null || v.endAt === null || v.startAt <= v.endAt, "The last day is before the first day");
+const retentionAge = z.number().int().min(RETENTION_DAYS_MIN).max(RETENTION_DAYS_MAX).nullable();
+const RetentionPolicyBody = z.object({
+	archiveAfterDays: retentionAge.default(null),
+	trashAfterDays: retentionAge.default(null),
+	keepStarred: z.boolean().default(true),
+});
+const RetentionBody = RetentionPolicyBody.extend({ enabled: z.boolean().default(false) }).superRefine((value, ctx) => {
+	if (value.enabled && value.archiveAfterDays === null && value.trashAfterDays === null) {
+		ctx.addIssue({ code: "custom", message: "Choose an archive or delete age" });
+	}
+	if (value.archiveAfterDays !== null && value.trashAfterDays !== null && value.trashAfterDays < value.archiveAfterDays) {
+		ctx.addIssue({ code: "custom", message: "Delete must be at least as old as archive" });
+	}
+});
 const SettingsBody = z.object({
 	signature: z.string().max(10_000).optional(),
 	spamFilter: z.boolean().optional(),
@@ -210,6 +228,7 @@ const SettingsBody = z.object({
 		.max(1000)
 		.optional()
 		.transform((values) => (values ? [...new Set(values)] : values)),
+	retention: RetentionBody.optional(),
 });
 const SnoozeBody = z.object({
 	threadIds: z.array(Id).min(1).max(500),
@@ -1433,7 +1452,16 @@ mailbox.delete("/filters/:filterId", async (c) => {
 // ---- Writing: drafts, attachments, sending ---------------------------------
 
 mailbox.get("/settings", async (c) => c.json<MailboxSettings>(await mailboxStub(c).getSettings()));
-mailbox.get("/usage", async (c) => c.json<MailboxUsage>(await mailboxStub(c).usage()));
+mailbox.get("/usage", async (c) => {
+	const mailboxId = c.req.param("mailboxId")!;
+	const usage = await mailboxStub(c).usage();
+	const snapshots = (await getRegistry(c.env).listMailboxBackups(mailboxId)).filter((backup) => backup.status === "done");
+	return c.json<MailboxUsage>({
+		...usage,
+		snapshotCount: snapshots.length,
+		snapshotBytes: snapshots.reduce((total, backup) => total + backup.sizeBytes, 0),
+	});
+});
 
 // Local analytics for a range of days, bucketed in the caller's time offset.
 mailbox.get("/analytics", async (c) => {
@@ -1566,6 +1594,20 @@ mailbox.patch("/settings", async (c) => {
 	const changed = Object.keys(patch).filter((key) => JSON.stringify(before[key as keyof MailboxSettings]) !== JSON.stringify(after[key as keyof MailboxSettings]));
 	if (changed.length) await audit(c, "mailbox.settings", c.req.param("mailboxId")!, { changed });
 	return c.json<MailboxSettings>(after);
+});
+
+mailbox.post("/retention/preview", async (c) => {
+	const policy = await parseBody(c.req.raw, RetentionPolicyBody);
+	return c.json<RetentionPreview>(await mailboxStub(c).previewRetention(policy));
+});
+mailbox.post("/retention/run", async (c) => {
+	const result = await mailboxStub(c).runRetention(true);
+	await audit(c, "mailbox.retention", c.req.param("mailboxId")!, {
+		archived: result.archived,
+		trashed: result.trashed,
+		more: result.more,
+	});
+	return c.json<RetentionRunResult>(result);
 });
 
 // ---- Agent send approvals ---------------------------------------------------

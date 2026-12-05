@@ -55,8 +55,10 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | POST | `/api/mailboxes/:id/messages/modify` `{changes: [{messageId, addLabelIds, removeLabelIds}]}` | mailbox member (per-message changes and undo) |
 | POST | `/api/mailboxes/:id/threads/delete` `{threadIds}` or `{labelId: "TRASH"\|"SPAM"}` | mailbox member (Trash/Spam only, permanent; `labelId` empties the folder) |
 | POST/PATCH/DELETE | `/api/mailboxes/:id/labels[/:labelId]` | mailbox member (user labels) |
-| GET/PATCH | `/api/mailboxes/:id/settings` `{signature, undoSendSeconds, spamFilter, screener, vacation, agentSend, allowedRecipients}` | mailbox member |
-| GET | `/api/mailboxes/:id/usage` | mailbox member (message count and sizes) |
+| GET/PATCH | `/api/mailboxes/:id/settings` `{signature, undoSendSeconds, spamFilter, screener, vacation, agentSend, allowedRecipients, retention}` | mailbox member (`retention` is `{enabled, archiveAfterDays, trashAfterDays, keepStarred}`; ages are 30–3650 days or `null`) |
+| GET | `/api/mailboxes/:id/usage` | mailbox member (message count and sizes, plus `snapshotCount` and `snapshotBytes` from the kept snapshots) |
+| POST | `/api/mailboxes/:id/retention/preview` `{archiveAfterDays, trashAfterDays, keepStarred}` | mailbox member: counts and sample subjects, changes nothing |
+| POST | `/api/mailboxes/:id/retention/run` | mailbox member: runs one cleanup pass now and returns `{archived, trashed, more}`; audited as `mailbox.retention` |
 | GET | `/api/mailboxes/:id/analytics?days=30&tz=0` | mailbox member, viewers included (local aggregates for a 7/30/90-day window; `tz` is the browser's timezone offset) |
 | GET | `/api/mailboxes/:id/screener` | mailbox member (first-time senders grouped: sender, name, count, latestSubject, latestAt, firstAt, hasAttachments) |
 | GET | `/api/mailboxes/:id/screener/:sender` | mailbox member (that sender's Screener conversations as a `ThreadPage`) |
@@ -241,4 +243,4 @@ A snapshot is self-contained: `manifest.json` (settings, user labels, filters, b
 
 `GET /api/admin/audit` returns newest first and accepts `action`, `actor` (person or token), `target`, `q` (matches actor, target, detail or action), `since`/`until` (ms since epoch, `until` exclusive), `before` (for paging) and `limit` (default 100, at most 5000). `GET /api/admin/audit/export` takes the same filters and `format=csv` or `format=json`, and answers a downloadable file.
 
-Actions cover the directory (domains, mailboxes, aliases, members, tokens, webhooks), mailbox settings, labels, filters, imports and exports, downloaded mail, webhook tests and delivery retries, mailbox snapshots and restores, conversation assignments, and refused or failed admin requests (`admin.denied` / `admin.failed`). Rows carry the actor and, for a token, its ID; details are small and never include mail bodies or secrets. The newest 5000 rows are kept; older rows are pruned on write.
+Actions cover the directory (domains, mailboxes, aliases, members, tokens, webhooks), mailbox settings and retention runs, labels, filters, imports and exports, downloaded mail, webhook tests and delivery retries, mailbox snapshots and restores, conversation assignments, and refused or failed admin requests (`admin.denied` / `admin.failed`). Rows carry the actor and, for a token, its ID; details are small and never include mail bodies or secrets. The newest 5000 rows are kept; older rows are pruned on write.

@@ -9,6 +9,40 @@ put `<!-- cfw-mailbox:security -->` anywhere in the release body. The dot beside
 Advanced turns red and the panel calls it a security update. Use it sparingly:
 an advisory is the reason someone updates on a Sunday.
 
+## [0.8.0] - 2026-12-05
+
+Mailboxes can now clean themselves up by age, and the Storage panel finally
+shows what the snapshots cost.
+
+### Added
+
+- **Retention rules.** Settings → General → Storage can move old conversations
+  out of the Inbox and, later, to Trash. The age follows the newest message in
+  the conversation, so an active thread is never cut in half; snoozed
+  conversations, drafts, Trash, Spam and the Screener are never touched, and
+  starred conversations can be exempt. Saving a policy takes effect on the next
+  daily pass; **Clean up now** runs one immediately.
+- **Preview before it runs.** See how many conversations and messages a policy
+  would archive or move to Trash, how much mail that is, and the oldest few
+  subjects, without changing anything.
+- **Snapshot storage.** The Storage panel now reports how many snapshots the
+  mailbox keeps and how many bytes they take in R2, next to the message and
+  database sizes.
+- Cleanup runs in bounded batches in the background and drains large mailboxes
+  over successive passes. Manual runs are recorded as `mailbox.retention` in the
+  activity log, and the policy itself is covered by `mailbox.settings`.
+- `POST /api/mailboxes/:id/retention/preview` and `/retention/run` expose the
+  preview and the manual pass to scripts.
+
+### Deliberate limits
+
+- Ages are 30 days to 10 years. A delete age must be at least as old as the
+  archive age.
+- Retention moves mail to Trash; it does not erase it. The existing 30-day Trash
+  purge does the actual deletion, so a mistaken rule is recoverable.
+- A single pass handles up to 2,500 conversations and then re-arms itself a
+  minute later for the rest.
+
 ## [0.7.0] - 2026-12-05
 
 Filters can now route mail instead of only filing it: a rule can hand a

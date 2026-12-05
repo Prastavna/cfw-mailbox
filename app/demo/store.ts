@@ -15,6 +15,7 @@ import {
 	type BlockedSender,
 	type Contact,
 	type CreateDraftRequest,
+	DEFAULT_RETENTION,
 	DEFAULT_VACATION,
 	type DraftDetail,
 	type DraftFields,
@@ -29,6 +30,9 @@ import {
 	type MailboxSettings,
 	type MailboxUsage,
 	type MailFilter,
+	type RetentionPreview,
+	type RetentionRunResult,
+	type RetentionSettings,
 	type MessageDetail,
 	type MessageLabelChange,
 	type ModifyResult,
@@ -169,6 +173,7 @@ export class DemoMailbox {
 		vacation: DEFAULT_VACATION,
 		agentSend: "approve",
 		allowedRecipients: [],
+		retention: DEFAULT_RETENTION,
 	};
 	blockedSenders: BlockedSender[] = [];
 	/** Verdicts from the Screener; blocked addresses also appear in blockedSenders. */
@@ -752,6 +757,7 @@ export class DemoMailbox {
 			...this.settings,
 			...Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)),
 			vacation: { ...this.settings.vacation, ...patch.vacation },
+			retention: { ...this.settings.retention, ...patch.retention },
 		};
 		return this.settings;
 	}
@@ -759,7 +765,104 @@ export class DemoMailbox {
 	usage(): MailboxUsage {
 		let bytes = 0;
 		for (const m of this.messages.values()) bytes += (m.html?.length ?? 0) + (m.text?.length ?? 0) + m.attachments.reduce((n, a) => n + a.size, 0);
-		return { messages: this.messages.size, messageBytes: bytes, databaseBytes: Math.round(bytes * 0.6) + 98_304, databaseLimitBytes: 9 * 1024 ** 3 };
+		return {
+			messages: this.messages.size,
+			messageBytes: bytes,
+			databaseBytes: Math.round(bytes * 0.6) + 98_304,
+			databaseLimitBytes: 9 * 1024 ** 3,
+			snapshotCount: 0,
+			snapshotBytes: 0,
+		};
+	}
+
+	/** What a retention policy would change in the demo, mirroring the Worker's SQL. */
+	previewRetention(policy: Pick<RetentionSettings, "archiveAfterDays" | "trashAfterDays" | "keepStarred">): RetentionPreview {
+		const now = Date.now();
+		const trashCutoff = policy.trashAfterDays === null ? null : now - policy.trashAfterDays * DAY_MS;
+		const archiveCutoff = policy.archiveAfterDays === null ? null : now - policy.archiveAfterDays * DAY_MS;
+		const eligible = [...this.threads.keys()].map((id) => this.summary(id)).filter((t) => !!t);
+		const isEligible = (thread: NonNullable<(typeof eligible)[number]>) =>
+			!thread.labelIds.some((label) => ["TRASH", "SPAM", "SCREENER", "SNOOZED"].includes(label)) &&
+			!(policy.keepStarred && thread.labelIds.includes("STARRED")) &&
+			this.messagesOf(thread.id).some((m) => !m.labels.has("DRAFT") && !m.labels.has("OUTBOX"));
+		const trash = eligible.filter(
+			(thread) => isEligible(thread) && trashCutoff !== null && thread.lastMessageAt <= trashCutoff,
+		);
+		const archive = eligible.filter(
+			(thread) =>
+				isEligible(thread) &&
+				thread.labelIds.includes("INBOX") &&
+				archiveCutoff !== null &&
+				thread.lastMessageAt <= archiveCutoff &&
+				(trashCutoff === null || thread.lastMessageAt > trashCutoff),
+		);
+		const stats = (threads: typeof eligible) =>
+			threads.reduce(
+				(total, thread) => {
+					for (const m of this.messagesOf(thread.id)) {
+						if (m.labels.has("DRAFT") || m.labels.has("OUTBOX")) continue;
+						total.messages++;
+						total.bytes += (m.html?.length ?? 0) + (m.text?.length ?? 0) + m.attachments.reduce((n, a) => n + a.size, 0);
+					}
+					return total;
+				},
+				{ messages: 0, bytes: 0 },
+			);
+		const trashStats = stats(trash);
+		return {
+			archive: { conversations: archive.length, messages: stats(archive).messages },
+			trash: { conversations: trash.length, messages: trashStats.messages, bytes: trashStats.bytes },
+			subjects: [...trash, ...archive].slice(0, 3).map((thread) => thread.subject),
+			truncated: false,
+		};
+	}
+
+	/** One retention pass, without the Worker's batching; used by "Clean up now" in the demo. */
+	runRetention(): RetentionRunResult {
+		const policy = this.settings.retention;
+		if (!policy.enabled) return { archived: 0, trashed: 0, more: false };
+		const preview = this.previewRetention(policy);
+		const eligible = [...this.threads.keys()].map((id) => this.summary(id)).filter((t) => !!t);
+		const now = Date.now();
+		const trashCutoff = policy.trashAfterDays === null ? null : now - policy.trashAfterDays * DAY_MS;
+		const archiveCutoff = policy.archiveAfterDays === null ? null : now - policy.archiveAfterDays * DAY_MS;
+		const trashed = eligible
+			.filter((thread) => this.isRetentionEligible(thread, policy) && trashCutoff !== null && thread.lastMessageAt <= trashCutoff)
+			.map((thread) => thread.id);
+		if (trashed.length) {
+			for (const m of this.messagesOfMany(trashed)) {
+				m.labels.add("TRASH");
+				m.labels.delete("INBOX");
+			}
+			this.changed(trashed);
+		}
+		const archived = eligible
+			.filter(
+				(thread) =>
+					this.isRetentionEligible(thread, policy) &&
+					thread.labelIds.includes("INBOX") &&
+					archiveCutoff !== null &&
+					thread.lastMessageAt <= archiveCutoff &&
+					(trashCutoff === null || thread.lastMessageAt > trashCutoff),
+			)
+			.map((thread) => thread.id);
+		if (archived.length) {
+			for (const m of this.messagesOfMany(archived)) m.labels.delete("INBOX");
+			this.changed(archived);
+		}
+		return { archived: archived.length, trashed: trashed.length, more: preview.truncated };
+	}
+
+	private isRetentionEligible(thread: ThreadSummary, policy: Pick<RetentionSettings, "keepStarred">): boolean {
+		return (
+			!thread.labelIds.some((label) => ["TRASH", "SPAM", "SCREENER", "SNOOZED"].includes(label)) &&
+			!(policy.keepStarred && thread.labelIds.includes("STARRED")) &&
+			this.messagesOf(thread.id).some((m) => !m.labels.has("DRAFT") && !m.labels.has("OUTBOX"))
+		);
+	}
+
+	private messagesOfMany(threadIds: string[]) {
+		return threadIds.flatMap((id) => this.messagesOf(id));
 	}
 
 	/**

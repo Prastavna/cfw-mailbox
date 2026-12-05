@@ -7,6 +7,7 @@ import {
 	MAILBOX_BACKUP_FORMAT,
 	SCHEDULE_MARGIN_MS,
 	SEND_LIMITS,
+	DEFAULT_RETENTION,
 	THREAD_MENTIONS_MAX,
 	THREAD_NOTES_MAX,
 	THREAD_NOTE_MAX_LENGTH,
@@ -37,6 +38,9 @@ import {
 	type MailboxSettings,
 	type MailboxUsage,
 	type MessageLabelChange,
+	type RetentionPreview,
+	type RetentionRunResult,
+	type RetentionSettings,
 	type ModifyResult,
 	type SendResult,
 } from "../../shared/api";
@@ -418,6 +422,7 @@ const DEFAULT_SETTINGS: MailboxSettings = {
 	vacation: DEFAULT_VACATION,
 	agentSend: "approve",
 	allowedRecipients: [],
+	retention: DEFAULT_RETENTION,
 };
 /** Trash and Spam are emptied of messages that have been there this long. */
 export const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -434,6 +439,15 @@ const RETRY_DELAYS_MS = [60_000, 5 * 60_000, 15 * 60_000];
 const SEND_BATCH = 10;
 /** Ignore repeat pixel fetches for the same message within this window. */
 const OPEN_DEBOUNCE_MS = 60_000;
+
+/** Retention runs at most once a day, in bounded batches. */
+const RETENTION_INTERVAL_MS = 24 * 60 * 60 * 1000;
+/** Conversations archived or trashed per batch; the alarm comes back for more. */
+const RETENTION_BATCH = 500;
+/** Most batches one alarm or one manual run will do before yielding. */
+const RETENTION_MAX_BATCHES = 5;
+/** How soon to continue a retention run that still has work left. */
+const RETENTION_RETRY_MS = 60 * 1000;
 
 /** A retried request with the same Idempotency-Key gets the saved answer for this long. */
 const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
@@ -2478,7 +2492,141 @@ export class MailboxDO extends DurableObject<Env> {
 			messageBytes: row.bytes,
 			databaseBytes: this.ctx.storage.sql.databaseSize,
 			databaseLimitBytes: STORAGE_LIMITS.databaseBytes,
+			// The API adds the directory's snapshot totals; a Durable Object has no view of them.
+			snapshotCount: 0,
+			snapshotBytes: 0,
 		};
+	}
+
+	// ---- Retention --------------------------------------------------------------------
+
+	/** Internal retention bookkeeping shares the settings table but is not a setting. */
+	private retentionMeta<T>(name: string, fallback: T): T {
+		const row = this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE key = ?", `retention_${name}`).toArray()[0];
+		if (!row) return fallback;
+		try {
+			return JSON.parse(row.value) as T;
+		} catch {
+			return fallback;
+		}
+	}
+
+	private setRetentionMeta(name: string, value: unknown): void {
+		this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", `retention_${name}`, JSON.stringify(value));
+	}
+
+	/**
+	 * Conversations a cutoff would touch, oldest first. `after` excludes the ones an
+	 * older cutoff already handles, so archive and trash never count the same thread.
+	 * Returns at most one more than a batch, which is how the caller spots leftovers.
+	 */
+	private retentionThreads(opts: { cutoff: number; keepStarred: boolean; after?: number | null; inboxOnly: boolean }): {
+		id: string;
+		subject: string;
+	}[] {
+		return this.sql
+			.exec<{ id: string; subject: string }>(
+				`SELECT t.id, t.subject FROM threads t
+				 WHERE t.last_message_at <= ?
+				   AND (? IS NULL OR t.last_message_at > ?)
+				   AND NOT EXISTS (SELECT 1 FROM thread_labels x WHERE x.thread_id = t.id AND x.label_id IN ('TRASH', 'SPAM', 'SCREENER', 'SNOOZED'))
+				   AND EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id
+				         AND NOT EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label_id IN ('DRAFT', 'OUTBOX')))
+				   AND (? = 0 OR NOT EXISTS (SELECT 1 FROM thread_labels s WHERE s.thread_id = t.id AND s.label_id = 'STARRED'))
+				   ${opts.inboxOnly ? "AND EXISTS (SELECT 1 FROM thread_labels i WHERE i.thread_id = t.id AND i.label_id = 'INBOX')" : ""}
+				 ORDER BY t.last_message_at ASC, t.id ASC
+				 LIMIT ?`,
+				opts.cutoff,
+				opts.after ?? null,
+				opts.after ?? null,
+				opts.keepStarred ? 1 : 0,
+				RETENTION_BATCH + 1,
+			)
+			.toArray();
+	}
+
+	/** Messages and bytes behind a set of conversations, ignoring drafts and the outbox. */
+	private retentionStats(ids: string[]): Map<string, { messages: number; bytes: number }> {
+		if (!ids.length) return new Map();
+		const rows = this.sql
+			.exec<{ thread_id: string; n: number; bytes: number }>(
+				`SELECT m.thread_id, COUNT(*) AS n, COALESCE(SUM(m.size), 0) AS bytes FROM messages m
+				 WHERE m.thread_id IN (SELECT value FROM json_each(?))
+				   AND NOT EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label_id IN ('DRAFT', 'OUTBOX'))
+				 GROUP BY m.thread_id`,
+				JSON.stringify(ids),
+			)
+			.toArray();
+		return new Map(rows.map((row) => [row.thread_id, { messages: row.n, bytes: row.bytes }]));
+	}
+
+	/** What a policy would change today, without changing anything. */
+	async previewRetention(policy: Pick<RetentionSettings, "archiveAfterDays" | "trashAfterDays" | "keepStarred">): Promise<RetentionPreview> {
+		const now = Date.now();
+		const trashCutoff = policy.trashAfterDays === null ? null : now - policy.trashAfterDays * DAY_MS;
+		const archiveCutoff = policy.archiveAfterDays === null ? null : now - policy.archiveAfterDays * DAY_MS;
+		const trashRows = trashCutoff === null ? [] : this.retentionThreads({ cutoff: trashCutoff, keepStarred: policy.keepStarred, inboxOnly: false });
+		const archiveRows =
+			archiveCutoff === null
+				? []
+				: this.retentionThreads({ cutoff: archiveCutoff, keepStarred: policy.keepStarred, after: trashCutoff, inboxOnly: true });
+		const trashBatch = trashRows.slice(0, RETENTION_BATCH);
+		const archiveBatch = archiveRows.slice(0, RETENTION_BATCH);
+		const stats = this.retentionStats([...trashBatch, ...archiveBatch].map((thread) => thread.id));
+		const sum = (rows: { id: string }[]) => rows.reduce((total, row) => (total ?? 0) + (stats.get(row.id)?.messages ?? 0), 0);
+		return {
+			archive: { conversations: archiveBatch.length, messages: sum(archiveBatch) },
+			trash: {
+				conversations: trashBatch.length,
+				messages: sum(trashBatch),
+				bytes: trashBatch.reduce((total, row) => total + (stats.get(row.id)?.bytes ?? 0), 0),
+			},
+			subjects: [...trashBatch, ...archiveBatch].slice(0, 3).map((row) => row.subject),
+			truncated: trashRows.length > RETENTION_BATCH || archiveRows.length > RETENTION_BATCH,
+		};
+	}
+
+	/**
+	 * One retention pass. Runs at most once a day on the alarm, or immediately when
+	 * `force` is set from "Clean up now". Bounded: `more` says another pass is queued.
+	 */
+	async runRetention(force = false): Promise<RetentionRunResult> {
+		const policy = (await this.getSettings()).retention;
+		if (!policy.enabled) return { archived: 0, trashed: 0, more: false };
+		const now = Date.now();
+		const lastRun = this.retentionMeta<number>("last_run", 0);
+		const pending = this.retentionMeta<boolean>("pending", false);
+		if (!force && !pending && now - lastRun < RETENTION_INTERVAL_MS) return { archived: 0, trashed: 0, more: false };
+
+		const trashCutoff = policy.trashAfterDays === null ? null : now - policy.trashAfterDays * DAY_MS;
+		const archiveCutoff = policy.archiveAfterDays === null ? null : now - policy.archiveAfterDays * DAY_MS;
+		let archived = 0;
+		let trashed = 0;
+		let more = false;
+		for (let pass = 0; pass < RETENTION_MAX_BATCHES; pass++) {
+			// The oldest conversations go to Trash first, so the archive pass never sees them.
+			const trashRows = trashCutoff === null ? [] : this.retentionThreads({ cutoff: trashCutoff, keepStarred: policy.keepStarred, inboxOnly: false });
+			const trashBatch = trashRows.slice(0, RETENTION_BATCH);
+			if (trashBatch.length) {
+				const result = await this.modifyThreads(trashBatch.map((thread) => thread.id), [SystemLabel.TRASH], [SystemLabel.INBOX]);
+				if (result.ok) trashed += result.value.threadIds.length;
+			}
+			const archiveRows =
+				archiveCutoff === null
+					? []
+					: this.retentionThreads({ cutoff: archiveCutoff, keepStarred: policy.keepStarred, after: trashCutoff, inboxOnly: true });
+			const archiveBatch = archiveRows.slice(0, RETENTION_BATCH);
+			if (archiveBatch.length) {
+				const result = await this.modifyThreads(archiveBatch.map((thread) => thread.id), [], [SystemLabel.INBOX]);
+				if (result.ok) archived += result.value.threadIds.length;
+			}
+			more = trashRows.length > RETENTION_BATCH || archiveRows.length > RETENTION_BATCH;
+			if (!more) break;
+		}
+		this.setRetentionMeta("last_run", now);
+		this.setRetentionMeta("pending", more);
+		await this.scheduleAlarm();
+		return { archived, trashed, more };
 	}
 
 	/**
@@ -2797,11 +2945,15 @@ export class MailboxDO extends DurableObject<Env> {
 
 	async getSettings(): Promise<MailboxSettings> {
 		const rows = this.sql.exec<{ key: string; value: string }>("SELECT key, value FROM settings").toArray();
-		const stored = Object.fromEntries(rows.map((r) => [r.key, JSON.parse(r.value)])) as Partial<MailboxSettings>;
+		// Internal bookkeeping (retention timestamps) lives in the same table but isn't a setting.
+		const stored = Object.fromEntries(
+			rows.filter((r) => r.key in DEFAULT_SETTINGS).map((r) => [r.key, JSON.parse(r.value)]),
+		) as Partial<MailboxSettings>;
 		return {
 			...DEFAULT_SETTINGS,
 			...stored,
 			vacation: { ...DEFAULT_VACATION, ...stored.vacation },
+			retention: { ...DEFAULT_RETENTION, ...stored.retention },
 			allowedRecipients: Array.isArray(stored.allowedRecipients) ? stored.allowedRecipients : DEFAULT_SETTINGS.allowedRecipients,
 		};
 	}
@@ -2809,9 +2961,17 @@ export class MailboxDO extends DurableObject<Env> {
 	async updateSettings(patch: Partial<MailboxSettings>): Promise<MailboxSettings> {
 		// Changing the vacation responder starts it afresh: everyone may get one reply again.
 		if (patch.vacation) this.sql.exec("DELETE FROM vacation_replies");
+		let retentionChanged = false;
 		for (const [key, value] of Object.entries(patch)) {
 			if (value === undefined || !(key in DEFAULT_SETTINGS)) continue;
 			this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", key, JSON.stringify(value));
+			if (key === "retention") retentionChanged = true;
+		}
+		// A new policy takes effect on the next daily pass; "Clean up now" runs one immediately.
+		if (retentionChanged) {
+			this.setRetentionMeta("last_run", Date.now());
+			this.setRetentionMeta("pending", false);
+			await this.scheduleAlarm();
 		}
 		return this.getSettings();
 	}
@@ -3522,6 +3682,7 @@ export class MailboxDO extends DurableObject<Env> {
 		this.pruneOutbox();
 		this.pruneIdempotency();
 		await this.purgeExpired();
+		await this.runRetention().catch((err) => console.warn("Retention pass failed", String(err)));
 		const due = this.sql
 			.exec<{ id: string }>(
 				`SELECT m.id FROM messages m JOIN message_labels ml ON ml.message_id = m.id AND ml.label_id = 'OUTBOX'
@@ -3548,6 +3709,22 @@ export class MailboxDO extends DurableObject<Env> {
 					EXISTS (SELECT 1 FROM imports WHERE status IN ('queued', 'running')) AS importing`,
 			)
 			.one();
+		// Retention is off unless a policy exists and is enabled; then it runs daily,
+		// or a minute later while a long cleanup still has batches left.
+		const retentionRow = this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE key = 'retention'").toArray()[0];
+		let retentionNext: number | null = null;
+		if (retentionRow) {
+			try {
+				const policy = { ...DEFAULT_RETENTION, ...(JSON.parse(retentionRow.value) as Partial<RetentionSettings>) };
+				if (policy.enabled) {
+					const pending = this.retentionMeta<boolean>("pending", false);
+					const lastRun = this.retentionMeta<number>("last_run", 0);
+					retentionNext = pending ? Date.now() + RETENTION_RETRY_MS : Math.max(lastRun + RETENTION_INTERVAL_MS + RETENTION_RETRY_MS, Date.now());
+				}
+			} catch {
+				// A damaged policy row must not stop mail delivery; retention stays off.
+			}
+		}
 		const times = [
 			send,
 			snooze,
@@ -3556,6 +3733,7 @@ export class MailboxDO extends DurableObject<Env> {
 			outbox === null ? null : outbox + OUTBOX_RETENTION_MS + 60_000,
 			// Run the next import slice now; the job re-arms itself until it finishes.
 			importing ? Date.now() : null,
+			retentionNext,
 		].filter((t): t is number => t !== null);
 		if (!times.length) {
 			await this.ctx.storage.deleteAlarm();

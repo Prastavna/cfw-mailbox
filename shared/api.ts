@@ -84,6 +84,7 @@ export const AUDIT_ACTIONS = [
 	"mailbox.created",
 	"mailbox.deleted",
 	"mailbox.settings",
+	"mailbox.retention",
 	"mailbox.restored",
 	"alias.created",
 	"alias.removed",
@@ -640,6 +641,10 @@ export interface MailboxUsage {
 	databaseBytes: number;
 	/** New mail is refused once the database reaches this. */
 	databaseLimitBytes: number;
+	/** Successful snapshots kept for this mailbox. */
+	snapshotCount: number;
+	/** Bytes those snapshots take in R2, by their manifests. */
+	snapshotBytes: number;
 }
 
 export interface MailboxSettings {
@@ -656,6 +661,57 @@ export interface MailboxSettings {
 	agentSend: AgentSendMode;
 	/** Addresses (`person@example.com`) or whole domains (`@example.com`) tokens may send to without approval. */
 	allowedRecipients: string[];
+	/** Age-based cleanup of the mailbox. Off by default. */
+	retention: RetentionSettings;
+}
+
+/** Move old conversations out of the Inbox or to Trash, in the background. */
+export interface RetentionSettings {
+	enabled: boolean;
+	/** Move conversations out of the Inbox once their newest message is this old. */
+	archiveAfterDays: number | null;
+	/** Move conversations to Trash once their newest message is this old. Trash empties after 30 days. */
+	trashAfterDays: number | null;
+	/** Leave starred conversations where they are. */
+	keepStarred: boolean;
+}
+
+export const DEFAULT_RETENTION: RetentionSettings = {
+	enabled: false,
+	archiveAfterDays: null,
+	trashAfterDays: null,
+	keepStarred: true,
+};
+
+/** A retention age below this feels like an accident rather than a policy. */
+export const RETENTION_DAYS_MIN = 30;
+export const RETENTION_DAYS_MAX = 3650;
+
+/** The ages the settings panel offers, in whole months and years. */
+export const RETENTION_CHOICES = [
+	{ days: 90, label: "3 months" },
+	{ days: 180, label: "6 months" },
+	{ days: 365, label: "1 year" },
+	{ days: 730, label: "2 years" },
+	{ days: 1095, label: "3 years" },
+	{ days: 1825, label: "5 years" },
+] as const;
+
+/** What a retention policy would touch, without changing anything. */
+export interface RetentionPreview {
+	archive: { conversations: number; messages: number };
+	trash: { conversations: number; messages: number; bytes: number };
+	/** Up to three subjects from the oldest conversations the policy would change. */
+	subjects: string[];
+	/** True when the preview stopped at the batch limit. */
+	truncated: boolean;
+}
+
+/** The outcome of one retention pass. `more` means another pass is queued. */
+export interface RetentionRunResult {
+	archived: number;
+	trashed: number;
+	more: boolean;
 }
 
 /** `approve`: hold every send that isn't allowlisted. `draft_only`: tokens may only save drafts. */

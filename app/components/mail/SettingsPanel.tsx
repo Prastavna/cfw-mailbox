@@ -11,6 +11,10 @@ import {
 	type MailboxSettings,
 	type MailboxUsage,
 	type MailFilter,
+	type RetentionPreview,
+	type RetentionRunResult,
+	type RetentionSettings,
+	RETENTION_CHOICES,
 	UNDO_SEND_CHOICES,
 	type VacationSettings,
 } from "../../../shared/api";
@@ -23,6 +27,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/components/ui/tabs";
 import { apiFetch, apiFileUrl, queryKeys, useMailboxMembers } from "~/lib/api";
 import { settingsKey, useSettings } from "~/lib/compose-store";
 import { DevicePanel } from "./DevicePanel";
+import { ConfirmDialog } from "./LabelDialog";
 
 export type SettingsTab = "general" | "vacation" | "filters" | "device";
 
@@ -454,12 +459,13 @@ function SpamSection({ mailboxId, enabled, onEnabledChange }: { mailboxId: strin
 	);
 }
 
-/** How much the mailbox holds, and a full export as an mbox file. */
+/** How much the mailbox holds, a full export, and the age-based cleanup policy. */
 function StorageSection({ mailboxId }: { mailboxId: string }) {
 	const usage = useQuery({
 		queryKey: [...queryKeys.mailbox(mailboxId), "usage"],
 		queryFn: () => apiFetch<MailboxUsage>(`/mailboxes/${mailboxId}/usage`),
 	});
+	const { data: settings } = useSettings(mailboxId);
 	const percent = usage.data ? Math.min(100, (usage.data.databaseBytes / usage.data.databaseLimitBytes) * 100) : 0;
 	return (
 		<section className="grid gap-2" aria-labelledby="storage-heading">
@@ -483,6 +489,11 @@ function StorageSection({ mailboxId }: { mailboxId: string }) {
 					>
 						<div className={percent > 90 ? "h-full bg-destructive" : "h-full bg-primary"} style={{ width: `${Math.max(percent, 1)}%` }} />
 					</div>
+					<p className="text-xs text-muted-foreground">
+						{usage.data.snapshotCount > 0
+							? `${usage.data.snapshotCount} snapshot${usage.data.snapshotCount === 1 ? "" : "s"} in R2: ${formatBytes(usage.data.snapshotBytes)}.`
+							: "No snapshots are kept for this mailbox."}
+					</p>
 				</>
 			) : (
 				<p className="text-sm text-muted-foreground">{usage.isError ? "Couldn't load usage." : "Loading…"}</p>
@@ -497,6 +508,172 @@ function StorageSection({ mailboxId }: { mailboxId: string }) {
 			<p className="text-xs text-muted-foreground">
 				Every message except unsent drafts, with its labels, in a file Thunderbird, Apple Mail and most mail tools can import.
 			</p>
+			{settings && <RetentionControls mailboxId={mailboxId} policy={settings.retention} />}
+		</section>
+	);
+}
+
+/** Age-based cleanup, with a preview before anything moves. */
+function RetentionControls({ mailboxId, policy }: { mailboxId: string; policy: RetentionSettings }) {
+	const queryClient = useQueryClient();
+	const [draft, setDraft] = useState<RetentionSettings>(policy);
+	const [confirmOpen, setConfirmOpen] = useState(false);
+	useEffect(() => setDraft(policy), [policy]);
+
+	const dirty =
+		draft.enabled !== policy.enabled ||
+		draft.archiveAfterDays !== policy.archiveAfterDays ||
+		draft.trashAfterDays !== policy.trashAfterDays ||
+		draft.keepStarred !== policy.keepStarred;
+	const error =
+		draft.enabled && draft.archiveAfterDays === null && draft.trashAfterDays === null
+			? "Choose how old mail should be before it is archived or moved to Trash."
+			: draft.archiveAfterDays !== null && draft.trashAfterDays !== null && draft.trashAfterDays < draft.archiveAfterDays
+				? "Moving to Trash must be at least as old as moving out of the Inbox."
+				: null;
+
+	const save = useMutation({
+		mutationFn: () =>
+			apiFetch<MailboxSettings>(`/mailboxes/${mailboxId}/settings`, { method: "PATCH", body: JSON.stringify({ retention: draft }) }),
+		onSuccess: (saved) => {
+			queryClient.setQueryData(settingsKey(mailboxId), saved);
+			toast("Retention saved.");
+		},
+		onError: (err) => toast.error(`Couldn't save retention: ${err.message}`),
+	});
+	const preview = useMutation({
+		mutationFn: (next: RetentionSettings) =>
+			apiFetch<RetentionPreview>(`/mailboxes/${mailboxId}/retention/preview`, {
+				method: "POST",
+				body: JSON.stringify({
+					archiveAfterDays: next.archiveAfterDays,
+					trashAfterDays: next.trashAfterDays,
+					keepStarred: next.keepStarred,
+				}),
+			}),
+		onError: (err) => toast.error(`Couldn't preview retention: ${err.message}`),
+	});
+	const run = useMutation({
+		mutationFn: () => apiFetch<RetentionRunResult>(`/mailboxes/${mailboxId}/retention/run`, { method: "POST" }),
+		onSuccess: (result) => {
+			const parts = [
+				result.archived > 0 ? `archived ${result.archived} conversation${result.archived === 1 ? "" : "s"}` : "",
+				result.trashed > 0 ? `moved ${result.trashed} to Trash` : "",
+			].filter(Boolean);
+			toast(parts.length ? `Retention ${parts.join(" and ")}.` : "Nothing was old enough to move.");
+			if (result.more) toast("There is more; the rest follows in the background.", { duration: 6000 });
+			void queryClient.invalidateQueries({ queryKey: queryKeys.mailbox(mailboxId) });
+		},
+		onError: (err) => toast.error(`Couldn't run retention: ${err.message}`),
+	});
+	const tested =
+		preview.data && preview.variables && JSON.stringify(preview.variables) === JSON.stringify(draft) ? preview.data : null;
+	const set = <K extends keyof RetentionSettings>(key: K, value: RetentionSettings[K]) => setDraft((current) => ({ ...current, [key]: value }));
+
+	return (
+		<section className="mt-3 grid gap-3 border-t pt-4" aria-labelledby="retention-heading">
+			<div>
+				<h4 id="retention-heading" className="text-sm font-medium">
+					Clean up old mail
+				</h4>
+				<p className="text-xs text-muted-foreground">
+					Runs daily in the background, a batch at a time. It looks at the newest message in a conversation, so an active
+					conversation stays put. Trash is emptied after 30 days.
+				</p>
+			</div>
+			<label className="flex items-center justify-between gap-4 text-sm">
+				<span className="font-medium">Clean up automatically</span>
+				<Switch checked={draft.enabled} onCheckedChange={(enabled) => set("enabled", enabled)} aria-label="Clean up old mail automatically" />
+			</label>
+			<div className="grid gap-3 sm:grid-cols-2">
+				<label className="grid gap-1 text-sm">
+					<span>Move out of the Inbox after</span>
+					<select
+						aria-label="Archive age"
+						value={draft.archiveAfterDays ?? ""}
+						disabled={!draft.enabled}
+						onChange={(e) => set("archiveAfterDays", e.target.value === "" ? null : Number(e.target.value))}
+						className="h-8 rounded-md border bg-transparent px-2 text-sm"
+					>
+						<option value="">Never</option>
+						{RETENTION_CHOICES.map((choice) => (
+							<option key={choice.days} value={choice.days}>
+								{choice.label}
+							</option>
+						))}
+					</select>
+				</label>
+				<label className="grid gap-1 text-sm">
+					<span>Move to Trash after</span>
+					<select
+						aria-label="Trash age"
+						value={draft.trashAfterDays ?? ""}
+						disabled={!draft.enabled}
+						onChange={(e) => set("trashAfterDays", e.target.value === "" ? null : Number(e.target.value))}
+						className="h-8 rounded-md border bg-transparent px-2 text-sm"
+					>
+						<option value="">Never</option>
+						{RETENTION_CHOICES.map((choice) => (
+							<option key={choice.days} value={choice.days}>
+								{choice.label}
+							</option>
+						))}
+					</select>
+				</label>
+			</div>
+			<label className="flex items-center gap-2 text-sm">
+				<Checkbox checked={draft.keepStarred} onCheckedChange={(checked) => set("keepStarred", checked === true)} />
+				Keep starred conversations
+			</label>
+			<p className="text-xs text-muted-foreground">Snoozed conversations, drafts, Trash, Spam and the Screener are never touched.</p>
+			{error && (
+				<p role="alert" className="text-sm text-destructive">
+					{error}
+				</p>
+			)}
+			<div className="flex flex-wrap items-center gap-2">
+				<Button
+					type="button"
+					variant="outline"
+					size="sm"
+					disabled={!draft.enabled || !!error || preview.isPending}
+					onClick={() => preview.mutate(draft)}
+				>
+					{preview.isPending ? "Checking…" : "Preview"}
+				</Button>
+				<Button type="button" size="sm" disabled={!dirty || !!error || save.isPending} onClick={() => save.mutate()}>
+					{save.isPending ? "Saving…" : "Save retention"}
+				</Button>
+				<Button
+					type="button"
+					variant="outline"
+					size="sm"
+					disabled={dirty || !policy.enabled || run.isPending}
+					onClick={() => setConfirmOpen(true)}
+					title={dirty ? "Save the policy first" : undefined}
+				>
+					{run.isPending ? "Cleaning…" : "Clean up now"}
+				</Button>
+			</div>
+			{tested && (
+				<p role="status" className="text-xs text-muted-foreground">
+					Would archive {tested.archive.conversations} conversation{tested.archive.conversations === 1 ? "" : "s"} and move{" "}
+					{tested.trash.conversations} to Trash ({tested.trash.messages} message{tested.trash.messages === 1 ? "" : "s"},{" "}
+					{formatBytes(tested.trash.bytes)}).
+					{tested.truncated && " This counts the first batch only."}
+					{tested.subjects.length > 0 && ` Oldest: ${tested.subjects.join(" · ")}`}
+				</p>
+			)}
+			<ConfirmDialog
+				open={confirmOpen}
+				onOpenChange={setConfirmOpen}
+				title="Clean up old mail now?"
+				description={`Matching conversations will leave the Inbox or move to Trash, where they are emptied after 30 days. The saved policy (${policy.archiveAfterDays ?? "never"}/${
+					policy.trashAfterDays ?? "never"
+				} days) applies.`}
+				confirmLabel="Clean up now"
+				onConfirm={() => run.mutate()}
+			/>
 		</section>
 	);
 }

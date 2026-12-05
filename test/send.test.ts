@@ -1,7 +1,7 @@
 import { env, exports } from "cloudflare:workers";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { DEFAULT_VACATION, type DraftDetail, type Mailbox, type MailboxSettings, type SendResult, type ThreadDetail, type ThreadPage } from "../shared/api";
+import { DEFAULT_RETENTION, DEFAULT_VACATION, type DraftDetail, type Mailbox, type MailboxSettings, type SendResult, type ThreadDetail, type ThreadPage } from "../shared/api";
 import { api } from "../workers/api";
 import { handleInbound } from "../workers/email/inbound";
 import { transport } from "../workers/email/outbound";
@@ -451,6 +451,7 @@ describe("settings", () => {
 			vacation: DEFAULT_VACATION,
 			agentSend: "approve",
 			allowedRecipients: [],
+			retention: DEFAULT_RETENTION,
 		};
 		expect(await get<MailboxSettings>(`${api}/settings`)).toEqual(defaults);
 		const res = await send(`${api}/settings`, { signature: "Me\nCEO" }, "PATCH");

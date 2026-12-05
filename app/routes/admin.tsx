@@ -842,6 +842,7 @@ const AUDIT_LABELS: Record<AuditEntry["action"], string> = {
 	"mailbox.created": "Created a mailbox",
 	"mailbox.deleted": "Deleted a mailbox",
 	"mailbox.settings": "Changed mailbox settings",
+	"mailbox.retention": "Ran mailbox retention",
 	"mailbox.restored": "Restored a mailbox",
 	"alias.created": "Added an alias",
 	"alias.removed": "Removed an alias",
