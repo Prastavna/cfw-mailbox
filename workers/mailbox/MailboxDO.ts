@@ -1552,6 +1552,20 @@ export class MailboxDO extends DurableObject<Env> {
 			 WHERE m.thread_id = ?`,
 			threadId,
 		);
+		// A screened reply may join a conversation that already has visible mail
+		// (for example a new sender replying inside an existing thread). The
+		// quarantine label must not hide that whole conversation from Inbox, All
+		// Mail or search; the screened message itself stays in the Screener backlog.
+		this.sql.exec(
+			`DELETE FROM thread_labels
+			 WHERE thread_id = ?1 AND label_id = 'SCREENER'
+			   AND EXISTS (
+				SELECT 1 FROM message_labels ml
+				JOIN messages m ON m.id = ml.message_id
+				WHERE m.thread_id = ?1 AND ml.label_id IN ('INBOX', 'SENT')
+			   )`,
+			threadId,
+		);
 	}
 
 	// ---- Snapshots and restores --------------------------------------------
@@ -5109,7 +5123,9 @@ export class MailboxDO extends DurableObject<Env> {
 	 * Call inside the ingest transaction, after the message row exists.
 	 */
 	private shouldScreen(input: IngestInput, own: { address: string; aliases: string[] } | null, senderIsLocal: boolean, enabled: boolean): boolean {
-		if (input.imported || input.automated || !enabled) return false;
+		// Machine-mail headers are written by the sender, so they cannot select the
+		// exemption. `automated` still decides the RFC 3834 vacation reply.
+		if (input.imported || !enabled) return false;
 		const sender = normalizeAddress(input.from.address);
 		if (!sender || isNoReplyAddress(sender)) return false;
 		if (own && (sender === normalizeAddress(own.address) || own.aliases.some((alias) => normalizeAddress(alias) === sender))) {

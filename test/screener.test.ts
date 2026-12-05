@@ -109,7 +109,7 @@ describe("first-contact screening", () => {
 		expect("notify" in result ? result.notify : undefined).toBeUndefined();
 	});
 
-	it("lets automated mail through to the Inbox", async () => {
+	it("does not let a sender-written automated header bypass the Screener", async () => {
 		const { deliver, subjects } = await setup(true);
 		await deliver({
 			subject: "A newsletter",
@@ -118,8 +118,27 @@ describe("first-contact screening", () => {
 			extraHeaders: ["Precedence: bulk", "List-Id: <digest.outside.test>"],
 		});
 
-		expect(await subjects("INBOX")).toEqual(["A newsletter"]);
-		expect(await subjects("SCREENER")).toEqual([]);
+		expect(await subjects("SCREENER")).toEqual(["A newsletter"]);
+		expect(await subjects("INBOX")).toEqual([]);
+	});
+
+	it("keeps an existing conversation visible when a screened reply joins it", async () => {
+		const { api, deliver, subjects, search, screener } = await setup();
+		await deliver({ subject: "Project", messageId: "thread1@outside.test", from: "Known <known@outside.test>" });
+		expect(await subjects("INBOX")).toEqual(["Project"]);
+		expect((await patchSettings(api, { screener: true })).status).toBe(200);
+
+		// A different, unknown sender replies inside the existing conversation.
+		await deliver({
+			subject: "Re: Project",
+			messageId: "thread2@outside.test",
+			inReplyTo: "thread1@outside.test",
+			from: "Stranger <stranger@outside.test>",
+		});
+		expect((await screener()).map((sender) => sender.sender)).toContain("stranger@outside.test");
+		expect(await subjects("INBOX")).toEqual(["Project"]);
+		expect(await subjects("ALL")).toEqual(["Project"]);
+		expect(await search("Project")).toContain("Project");
 	});
 
 	it("treats a saved contact, someone you have written to, and an existing thread as known", async () => {
