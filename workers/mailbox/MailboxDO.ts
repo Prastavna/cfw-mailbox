@@ -2607,18 +2607,21 @@ export class MailboxDO extends DurableObject<Env> {
 		const subject = cleanSubject(fields.subject);
 		const text = htmlToText(fields.html);
 		const now = Date.now();
+		let raced = false;
 		const threadId = this.ctx.storage.transactionSync(() => {
 			const { thread_id } = this.sql.exec<{ thread_id: string }>("SELECT thread_id FROM messages WHERE id = ?", id).one();
 			const attachmentBytes = this.sql
 				.exec<{ n: number | null }>("SELECT SUM(size) AS n FROM attachments WHERE message_id = ?", id)
 				.one().n ?? 0;
-			this.sql.exec(
+			// The version guard is repeated in the UPDATE so a save that interleaves
+			// with another one (at the await above) still can't overwrite it.
+			const updated = this.sql.exec(
 				`UPDATE messages SET "to" = ?, cc = ?, bcc = ?, subject = ?, html_body = ?, text_body = ?, snippet = ?,
 					size = ?, sent_at = ?, received_at = ?, send_error = NULL,
 					from_address = coalesce(?, from_address),
 					track_opens = coalesce(?, track_opens),
 					version = version + 1
-				 WHERE id = ?`,
+				 WHERE id = ?${expectedVersion === undefined ? "" : " AND version = ?"}`,
 				JSON.stringify(fields.to),
 				JSON.stringify(fields.cc),
 				JSON.stringify(fields.bcc),
@@ -2632,7 +2635,12 @@ export class MailboxDO extends DurableObject<Env> {
 				chosenFrom ? chosenFrom.value : null,
 				fields.trackOpens === undefined ? null : fields.trackOpens ? 1 : 0,
 				id,
+				...(expectedVersion === undefined ? [] : [expectedVersion]),
 			);
+			if (!updated.rowsWritten) {
+				raced = true;
+				return "";
+			}
 			// A thread that is only this draft is named after it.
 			this.sql.exec(
 				`UPDATE threads SET subject = ?, normalized_subject = ?
@@ -2645,6 +2653,7 @@ export class MailboxDO extends DurableObject<Env> {
 			this.recomputeThread(thread_id);
 			return thread_id;
 		});
+		if (raced) return fail("conflict", "This draft changed in another window. Reopen it before saving.");
 		this.broadcast({ type: "threads.changed", threadIds: [threadId] });
 		return ok(this.readDraft(id)!);
 	}

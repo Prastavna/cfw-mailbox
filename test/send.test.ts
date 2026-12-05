@@ -421,6 +421,23 @@ describe("draft versions", () => {
 		expect(unversioned.status).toBe(200);
 		expect((await unversioned.json<DraftDetail>()).version).toBe(3);
 	});
+
+	it("lets only one of two saves claiming the same version win", async () => {
+		const { api: base, createDraft } = await setup(0);
+		const draft = await createDraft({ to: [{ name: "Bob", address: "bob@else.test" }], subject: "Race", html: "<p>One</p>" });
+		const put = (subject: string) =>
+			call(`${base}/drafts/${draft.id}`, {
+				method: "PUT",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ to: draft.to, cc: [], bcc: [], subject, html: "<p>Two</p>", version: 0 }),
+			});
+
+		const results = await Promise.all([put("First writer"), put("Second writer")]);
+		expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+		const saved = await (await call(`${base}/drafts/${draft.id}`)).json<DraftDetail>();
+		expect(saved.version).toBe(1);
+		expect(["First writer", "Second writer"]).toContain(saved.subject);
+	});
 });
 
 describe("settings", () => {
