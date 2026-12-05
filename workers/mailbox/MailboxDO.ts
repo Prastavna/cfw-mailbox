@@ -391,6 +391,17 @@ const SEND_BATCH = 10;
 /** Ignore repeat pixel fetches for the same message within this window. */
 const OPEN_DEBOUNCE_MS = 60_000;
 
+/** A retried request with the same Idempotency-Key gets the saved answer for this long. */
+const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
+/** A reservation older than this is treated as abandoned (a crashed request). */
+const IDEMPOTENCY_PENDING_TTL_MS = 15 * 60 * 1000;
+
+/** What a caller should do with an Idempotency-Key. */
+export type IdempotencyBeginning =
+	| { state: "new" }
+	| { state: "pending" }
+	| { state: "done"; status: number; body: string };
+
 /** How long the webhook outbox is kept (the event stream replays the same window). */
 export const OUTBOX_RETENTION_MS = 24 * 60 * 60 * 1000;
 /** Rows removed per alarm run; the next run takes the rest. */
@@ -2339,6 +2350,50 @@ export class MailboxDO extends DurableObject<Env> {
 		return this.getSettings();
 	}
 
+	// ---- Idempotent sends -----------------------------------------------------
+
+	/**
+	 * Reserves an Idempotency-Key, or returns the answer the key already got.
+	 * A reservation left behind by a crashed request expires after 15 minutes;
+	 * finished answers are kept for a day. Callers must finish or abandon a
+	 * "new" reservation, so a retry can proceed.
+	 */
+	async beginIdempotent(key: string, operation: string): Promise<Result<IdempotencyBeginning>> {
+		const now = Date.now();
+		this.pruneIdempotency(now);
+		const row = this.sql
+			.exec<{ operation: string; status: number; response: string | null }>(
+				"SELECT operation, status, response FROM idempotency_keys WHERE key = ?",
+				key,
+			)
+			.toArray()[0];
+		if (row) {
+			if (row.operation !== operation) return fail("conflict", "This Idempotency-Key was already used for a different request");
+			if (row.response === null) return ok({ state: "pending" });
+			return ok({ state: "done", status: row.status, body: row.response });
+		}
+		this.sql.exec("INSERT INTO idempotency_keys (key, operation, status, response, created_at) VALUES (?, ?, 0, NULL, ?)", key, operation, now);
+		return ok({ state: "new" });
+	}
+
+	/** Stores the answer that later requests with this key receive. */
+	async finishIdempotent(key: string, status: number, body: string): Promise<void> {
+		this.sql.exec("UPDATE idempotency_keys SET status = ?, response = ? WHERE key = ? AND response IS NULL", status, body, key);
+	}
+
+	/** Releases a reservation after a refused or failed request, so a retry can try again. */
+	async abandonIdempotent(key: string): Promise<void> {
+		this.sql.exec("DELETE FROM idempotency_keys WHERE key = ? AND response IS NULL", key);
+	}
+
+	private pruneIdempotency(now = Date.now()): void {
+		this.sql.exec(
+			"DELETE FROM idempotency_keys WHERE (response IS NULL AND created_at < ?) OR created_at < ?",
+			now - IDEMPOTENCY_PENDING_TTL_MS,
+			now - IDEMPOTENCY_TTL_MS,
+		);
+	}
+
 	// ---- Drafts ----------------------------------------------------------------
 
 	/** The addresses this mailbox may send from: its own, then its aliases. */
@@ -2974,6 +3029,7 @@ export class MailboxDO extends DurableObject<Env> {
 		const woken = this.wakeSnoozes();
 		if (woken.length) await this.notifySnoozeWake(woken);
 		this.pruneOutbox();
+		this.pruneIdempotency();
 		await this.purgeExpired();
 		const due = this.sql
 			.exec<{ id: string }>(

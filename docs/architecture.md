@@ -59,6 +59,8 @@ Each message is parsed with `postal-mime` and stored through `importMessage`, wh
 
 Limits follow Email Service: 50 recipients, 32 attachments and 25 MB per message.
 
+A caller that supplies an `Idempotency-Key` (HTTP) or `idempotencyKey` (MCP) gets one send per key. The mailbox reserves the key in its SQLite database before sending, stores the response, and returns that response to a retry. An in-flight reservation answers `409`; a refused send releases the key so a corrected retry can go out. Reservations expire after 15 minutes and finished answers after 24 hours.
+
 A send by an API token goes through the same path, with one guard in front of it (`workers/mailbox/agent-send.ts`): if the mailbox's `agentSend` is `draft_only` it is refused; if it is `approve` and any recipient is outside `allowedRecipients`, the draft stays a draft and an `approvals` row is written instead of an `OUTBOX` label. A person approves it later, which calls the same send path. Approvals live in the mailbox's SQLite database and mirror the draft (editing one edits the draft), so there is no second copy to drift.
 
 ## Open tracking

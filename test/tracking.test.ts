@@ -342,6 +342,8 @@ describe("migration", () => {
 			sql.exec("DELETE FROM labels WHERE id = 'SCREENER'");
 			// v18 added imports.
 			sql.exec("DROP TABLE imports");
+			// v20 added the idempotency key store.
+			sql.exec("DROP TABLE idempotency_keys");
 			// v19 added analytics indexes on tables that already existed.
 			for (const index of ["idx_messages_sent_at", "idx_messages_received_at", "idx_messages_from", "idx_delivery_events_type"]) {
 				sql.exec(`DROP INDEX IF EXISTS ${index}`);
@@ -364,6 +366,7 @@ describe("migration", () => {
 			expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'outbox_events'").toArray()).toHaveLength(1);
 			expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'screener_senders'").toArray()).toHaveLength(1);
 			expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'imports'").toArray()).toHaveLength(1);
+			expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'idempotency_keys'").toArray()).toHaveLength(1);
 			expect(sql.exec("SELECT id FROM labels WHERE id = 'SCREENER'").toArray()).toHaveLength(1);
 			expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = 'message_opens_cleanup'").toArray()).toHaveLength(1);
 			expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = 'delivery_events_cleanup'").toArray()).toHaveLength(1);

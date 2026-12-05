@@ -532,4 +532,21 @@ export const MAILBOX_MIGRATIONS: readonly Migration[] = [
 			CREATE INDEX idx_delivery_events_type ON delivery_events(type, occurred_at);
 		`,
 	},
+	{
+		version: 20,
+		name: "idempotency keys",
+		sql: `
+			-- A caller's Idempotency-Key and the answer it already got, so a
+			-- retried send returns the same result instead of sending twice.
+			-- response is NULL while the original request is still running.
+			CREATE TABLE idempotency_keys (
+				key TEXT PRIMARY KEY,
+				operation TEXT NOT NULL,
+				status INTEGER NOT NULL DEFAULT 0,
+				response TEXT,
+				created_at INTEGER NOT NULL
+			);
+			CREATE INDEX idx_idempotency_created ON idempotency_keys(created_at);
+		`,
+	},
 ];

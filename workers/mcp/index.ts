@@ -7,6 +7,7 @@ import { adminEmails } from "../auth/access";
 import { HttpError } from "../lib/http";
 import { sendDraftAs } from "../mailbox/agent-send";
 import { getMailbox } from "../mailbox/MailboxDO";
+import { parseIdempotencyKey, runIdempotent } from "../mailbox/idempotency";
 import { getRegistry } from "../registry/RegistryDO";
 import { rateLimit } from "../api/common";
 
@@ -317,21 +318,31 @@ function buildServer(env: Env, principal: Principal): McpServer {
 				mailboxId: mailboxArg,
 				draftId: z.string().min(1),
 				at: z.string().datetime({ offset: true }).optional().describe("ISO 8601 time to schedule the send"),
+				idempotencyKey: z
+					.string()
+					.min(1)
+					.max(200)
+					.optional()
+					.describe("Retry with the same key to get the first result instead of sending twice"),
 			}),
 		},
-		async ({ mailboxId, draftId, at }) =>
+		async ({ mailboxId, draftId, at, idempotencyKey }) =>
 			run(async () => {
 				const { stub } = await access(env, principal, mailboxId, "send");
-				const result = must(
-					await sendDraftAs({
-						env,
-						principal,
-						mailboxId,
-						stub,
-						draftId,
-						at: at ? Date.parse(at) : undefined,
-					}),
-				);
+				const outcome = await runIdempotent(stub, parseIdempotencyKey(idempotencyKey), `send:${draftId}`, async () => {
+					const result = must(
+						await sendDraftAs({
+							env,
+							principal,
+							mailboxId,
+							stub,
+							draftId,
+							at: at ? Date.parse(at) : undefined,
+						}),
+					);
+					return { value: result, status: 200 };
+				});
+				const result = outcome.value;
 				// Held for approval: return the 202 shape, not a send result.
 				if ("approvalId" in result) return result;
 				return { status: result.status, draftId: result.draftId, threadId: result.threadId, sendAt: iso(result.sendAt) };
@@ -352,32 +363,49 @@ function buildServer(env: Env, principal: Principal): McpServer {
 				html: z.string().max(300_000).optional(),
 				replyToMessageId: z.string().optional(),
 				at: z.string().datetime({ offset: true }).optional(),
+				idempotencyKey: z
+					.string()
+					.min(1)
+					.max(200)
+					.optional()
+					.describe("Retry with the same key to get the first result instead of sending twice"),
 			}),
 		},
-		async ({ mailboxId, to, cc, bcc, subject, text: bodyText, html, replyToMessageId, at }) =>
+		async ({ mailboxId, to, cc, bcc, subject, text: bodyText, html, replyToMessageId, at, idempotencyKey }) =>
 			run(async () => {
 				const { mailbox, stub } = await access(env, principal, mailboxId, "draft");
 				if (isAgent(principal) && !hasScope(principal, "mail:send")) throw new Error("This token doesn't have the mail:send scope");
 				if (!bodyText && !html) throw new Error("Write text or html");
-				const draft = must(
-					await stub.createDraft({
-						mailboxId: mailbox.id,
-						sender: { name: mailbox.displayName, address: mailbox.address },
-						request: {
-							to: addresses(to),
-							cc: addresses(cc),
-							bcc: addresses(bcc),
-							subject,
-							html: html ?? textToHtml(bodyText ?? ""),
-							...(replyToMessageId ? { parent: { messageId: replyToMessageId, kind: "reply" as const } } : {}),
-						},
-					}),
+				const outcome = await runIdempotent(
+					stub,
+					parseIdempotencyKey(idempotencyKey),
+					`send_email:${mailbox.id}`,
+					async () => {
+						const draft = must(
+							await stub.createDraft({
+								mailboxId: mailbox.id,
+								sender: { name: mailbox.displayName, address: mailbox.address },
+								request: {
+									to: addresses(to),
+									cc: addresses(cc),
+									bcc: addresses(bcc),
+									subject,
+									html: html ?? textToHtml(bodyText ?? ""),
+									...(replyToMessageId ? { parent: { messageId: replyToMessageId, kind: "reply" as const } } : {}),
+								},
+							}),
+						);
+						const result = must(
+							await sendDraftAs({ env, principal, mailboxId, stub, draftId: draft.id, at: at ? Date.parse(at) : undefined }),
+						);
+						const value =
+							"approvalId" in result
+								? result
+								: { status: result.status, draftId: draft.id, threadId: result.threadId, sendAt: iso(result.sendAt) };
+						return { value, status: 200 };
+					},
 				);
-				const result = must(
-					await sendDraftAs({ env, principal, mailboxId, stub, draftId: draft.id, at: at ? Date.parse(at) : undefined }),
-				);
-				if ("approvalId" in result) return result;
-				return { status: result.status, draftId: draft.id, threadId: result.threadId, sendAt: iso(result.sendAt) };
+				return outcome.value;
 			}),
 	);
 

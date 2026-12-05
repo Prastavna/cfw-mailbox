@@ -87,6 +87,26 @@ describe("MCP", () => {
 		expect(outbox).toHaveLength(0); // undo-send window
 	});
 
+	it("sends once when send_email is retried with the same idempotencyKey", async () => {
+		const mb = await makeMailbox();
+		await initialize();
+		const args = {
+			mailboxId: mb.id,
+			to: ["bob@else.test"],
+			subject: "Send once from MCP",
+			text: "Hello",
+			idempotencyKey: "mcp-once",
+		};
+		const first = await tool("send_email", args);
+		expect(first.isError).toBe(false);
+		const second = await tool("send_email", args);
+		expect(second.isError).toBe(false);
+		expect(second.value.draftId).toBe(first.value.draftId);
+
+		const queued = await (await exports.default.fetch(`http://localhost/api/mailboxes/${mb.id}/threads?label=OUTBOX`)).json<{ threads: unknown[] }>();
+		expect(queued.threads).toHaveLength(1);
+	});
+
 	it("refuses writes for a viewer", async () => {
 		const mb = await makeMailbox();
 		await getRegistry(env).setMember(mb.id, "reader@example.test", "viewer");

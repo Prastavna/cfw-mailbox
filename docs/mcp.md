@@ -70,3 +70,5 @@ Cursor (`.cursor/mcp.json`):
 Every tool that takes a mailbox accepts either its ID or its address (e.g. `hello@example.com`).
 
 Sending still goes through the mailbox's undo-send delay: `send_draft` and `send_email` answer `queued` (or `scheduled`) and the message leaves shortly afterwards. Nothing here bypasses access checks, viewers, filters or storage limits.
+
+If a client may retry after a timeout, pass `idempotencyKey` to `send_draft` or `send_email`. Repeating the call with the same key returns the first result (including its `draftId` for `send_email`) instead of sending again; a key that was refused is released so a corrected retry can succeed.

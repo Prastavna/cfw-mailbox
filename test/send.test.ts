@@ -334,6 +334,57 @@ describe("revoking access", () => {
 	});
 });
 
+describe("idempotent sends", () => {
+	it("returns the first answer when a send is retried with the same key", async () => {
+		const { api: base, createDraft } = await setup(0);
+		const first = await createDraft({ to: [{ name: "Bob", address: "bob@else.test" }], subject: "Send once" });
+		const other = await createDraft({ to: [{ name: "Bob", address: "bob@else.test" }], subject: "Another" });
+		const sendWithKey = (id: string, key: string) =>
+			call(`${base}/drafts/${id}/send`, {
+				method: "POST",
+				headers: { "content-type": "application/json", "idempotency-key": key },
+				body: "{}",
+			});
+
+		const firstRes = await sendWithKey(first.id, "retry-1");
+		expect(firstRes.status).toBe(200);
+		const firstBody = await firstRes.json<SendResult>();
+		expect(firstBody.status).toBe("sent");
+		expect(outbox).toHaveLength(1);
+
+		const retry = await sendWithKey(first.id, "retry-1");
+		expect(retry.status).toBe(200);
+		expect(await retry.json<SendResult>()).toEqual(firstBody);
+		expect(outbox).toHaveLength(1);
+
+		// The same key can't be recycled for another send.
+		expect((await sendWithKey(other.id, "retry-1")).status).toBe(409);
+		expect((await sendWithKey(other.id, "bad key")).status).toBe(400);
+		expect((await sendWithKey(other.id, "retry-2")).status).toBe(200);
+		expect(outbox).toHaveLength(2);
+	});
+
+	it("releases the key after a refused send so a retry can go out", async () => {
+		const { api: base, createDraft, list } = await setup(0);
+		const draft = await createDraft({ to: [{ name: "Bob", address: "bob@else.test" }], subject: "Try again" });
+		const sendWithKey = () =>
+			call(`${base}/drafts/${draft.id}/send`, {
+				method: "POST",
+				headers: { "content-type": "application/json", "idempotency-key": "retry-after-failure" },
+				body: "{}",
+			});
+
+		failWith = { code: "E_SENDER_NOT_VERIFIED", message: "not verified" };
+		expect((await sendWithKey()).status).toBe(422);
+		expect(outbox).toHaveLength(0);
+
+		failWith = null;
+		expect((await sendWithKey()).status).toBe(200);
+		expect(outbox).toHaveLength(1);
+		expect((await list("SENT")).map((t) => t.subject)).toEqual(["Try again"]);
+	});
+});
+
 describe("settings", () => {
 	it("stores a signature and the undo-send delay", async () => {
 		const { api } = await setup(5);

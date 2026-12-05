@@ -60,6 +60,7 @@ import { updateRoutes } from "./update";
 import { MAX_QUERY_LENGTH } from "../../shared/search";
 import { isSafeImportFilename, messageKeys } from "../mailbox/keys";
 import { getMailbox, SOCKET_MAILBOX_HEADER, SOCKET_USER_HEADER } from "../mailbox/MailboxDO";
+import { readIdempotencyKey, runIdempotent } from "../mailbox/idempotency";
 import { sendDraftAs } from "../mailbox/agent-send";
 import { getRegistry, type Result } from "../registry/RegistryDO";
 
@@ -1098,21 +1099,25 @@ mailbox.post("/drafts/:draftId/send", async (c) => {
 	const body = await parseOptionalBody(c.req.raw, SendBody);
 	const stub = mailboxStub(c);
 	const identity = c.get("identity");
-	const draft = await stub.getDraft(c.req.param("draftId"));
+	const draftId = c.req.param("draftId");
+	const draft = await stub.getDraft(draftId);
 	const trackingOrigin = await trackingOriginFor(c, !!draft?.trackOpens);
-	const result = unwrap(
-		await sendDraftAs({
-			env: c.env,
-			principal: identity,
-			mailboxId: c.req.param("mailboxId")!,
-			stub,
-			draftId: c.req.param("draftId"),
-			at: body?.at,
-			trackingOrigin,
-		}),
-	);
-	// A held agent send answers 202 with the approval to watch; a queued or sent one as before.
-	return c.json(result, "approvalId" in result ? 202 : 200);
+	const outcome = await runIdempotent(stub, readIdempotencyKey(c.req.raw), `send:${draftId}`, async () => {
+		const result = unwrap(
+			await sendDraftAs({
+				env: c.env,
+				principal: identity,
+				mailboxId: c.req.param("mailboxId")!,
+				stub,
+				draftId,
+				at: body?.at,
+				trackingOrigin,
+			}),
+		);
+		// A held agent send answers 202 with the approval to watch; a queued or sent one as before.
+		return { value: result, status: "approvalId" in result ? 202 : 200 };
+	});
+	return c.json(outcome.value, outcome.status === 202 ? 202 : 200);
 });
 mailbox.post("/drafts/:draftId/cancel-send", async (c) => {
 	return c.json<DraftDetail>(unwrap(await mailboxStub(c).cancelSend(c.req.param("draftId"))));

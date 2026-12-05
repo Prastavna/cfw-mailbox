@@ -71,7 +71,7 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | POST | `/api/mailboxes/:id/drafts` `{to, cc, bcc, subject, html, trackOpens?, from?, parent?: {messageId, kind: "reply"\|"forward"}}` | mailbox member (`from` is the mailbox address or one of its aliases) |
 | GET/PUT/DELETE | `/api/mailboxes/:id/drafts/:draftId` | mailbox member (open, save, discard; `trackOpens` is the Open Tracking preference) |
 | POST/DELETE | `/api/mailboxes/:id/drafts/:draftId/attachments[/:attachmentId]` | mailbox member (upload: raw body, `?filename=`) |
-| POST | `/api/mailboxes/:id/drafts/:draftId/send` `{at?}` | mailbox member (`at` schedules the send; without it the undo-send delay applies) |
+| POST | `/api/mailboxes/:id/drafts/:draftId/send` `{at?}` | mailbox member (`at` schedules the send; without it the undo-send delay applies; an `Idempotency-Key` header makes a retry return the first answer) |
 | POST | `/api/mailboxes/:id/drafts/:draftId/cancel-send` | mailbox member (undo send, or cancel a schedule) |
 | GET | `/api/extensions` | signed in (extensions and whether each is on) |
 | GET/PUT | `/api/extensions/ai` `{enabled, provider, model, baseUrl, apiKey}` | signed in (own settings; the key is write-only) |
@@ -167,6 +167,12 @@ A held send does not enter the Outbox. It waits under Approvals until a person a
 `/api/extensions` routes are per user. The few that name a mailbox check access to it like any other mailbox route, and one-click unsubscribe needs write access.
 
 Open tracking is opt-in per draft. The send route reads `trackOpens` from the saved draft and enables the pixel only when the sender's Open Tracking extension is on and the server has `TRACKING_SECRET`. A message detail includes `openTracking: {opens, firstOpenedAt, lastOpenedAt} | null`; the timestamps are null until the first fetch. Sending a draft whose preference is on while tracking is unavailable still sends it, with `SendResult.tracking: "off"`.
+
+## Idempotent sends
+
+`POST /api/mailboxes/:id/drafts/:draftId/send` accepts an `Idempotency-Key` header (1–200 visible ASCII characters). The first request stores its answer; a retry with the same key gets that answer and HTTP status back without sending again. The key is scoped to the mailbox and the draft: reusing it for another draft, or for another `send_email` call, answers `409`. A refused or failed send releases the key, so retrying it can still succeed. Keys are kept for 24 hours.
+
+The MCP tools `send_draft` and `send_email` take the same value as an `idempotencyKey` argument. `send_email` reserves the key before creating the draft, so a retry returns the original `draftId` rather than creating a second one.
 
 ## Delivery status
 
