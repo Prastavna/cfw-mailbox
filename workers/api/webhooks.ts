@@ -7,7 +7,7 @@ import {
 	WEBHOOK_EVENT_TYPES,
 } from "../../shared/webhooks";
 import { type OutboundUrlCheck, checkOutboundUrl } from "../../shared/outbound-url";
-import { hasScope } from "../auth/principal";
+import { canUseMailbox, hasScope } from "../auth/principal";
 import { canStoreSecrets } from "../lib/crypto";
 import { HttpError } from "../lib/http";
 import { type AppEnv, audit, parseBody } from "./common";
@@ -85,12 +85,34 @@ function requireUrl(c: Context<AppEnv>, raw: string): string {
 	return checked.url.toString();
 }
 
-async function requireMailboxes(registry: Registry, ids: string[]): Promise<string[]> {
+/**
+ * An endpoint's mailbox list is an authorization boundary, not just a filter:
+ * a token limited to some mailboxes must not subscribe to events from the
+ * others, and an empty list (all mailboxes) is refused for it.
+ */
+function withinPrincipal(c: Context<AppEnv>, mailboxIds: string[]): boolean {
+	const identity = c.get("identity");
+	if (identity.kind !== "token" || identity.mailboxIds.length === 0) return true;
+	if (mailboxIds.length === 0) return false;
+	return mailboxIds.every((id) => canUseMailbox(identity, id));
+}
+
+async function requireMailboxes(c: Context<AppEnv>, registry: Registry, ids: string[]): Promise<string[]> {
 	const unique = [...new Set(ids)];
 	for (const id of unique) {
 		if (!(await registry.getMailbox(id))) throw new HttpError(400, `Mailbox ${id} not found`);
 	}
+	if (!withinPrincipal(c, unique)) {
+		throw new HttpError(403, "This token can't manage a webhook for those mailboxes");
+	}
 	return unique;
+}
+
+/** Fetches an endpoint only when the caller may see its whole mailbox scope. */
+async function scopedEndpoint(c: Context<AppEnv>, id: string): Promise<WebhookEndpoint> {
+	const endpoint = await getRegistry(c.env).getWebhookEndpoint(id);
+	if (!endpoint || !withinPrincipal(c, endpoint.mailboxIds)) throw new HttpError(404, "Webhook not found");
+	return endpoint;
 }
 
 function eventList(events: WebhookEventType[]): WebhookEventType[] {
@@ -104,7 +126,11 @@ webhookRoutes.use("*", async (c, next) => {
 	await next();
 });
 
-webhookRoutes.get("/", async (c) => c.json<WebhookEndpoint[]>(await getRegistry(c.env).listWebhookEndpoints()));
+webhookRoutes.get("/", async (c) =>
+	c.json<WebhookEndpoint[]>(
+		(await getRegistry(c.env).listWebhookEndpoints()).filter((endpoint) => withinPrincipal(c, endpoint.mailboxIds)),
+	),
+);
 
 webhookRoutes.post("/", async (c) => {
 	if (!canStoreSecrets(c.env)) {
@@ -112,7 +138,7 @@ webhookRoutes.post("/", async (c) => {
 	}
 	const body = await parseBody(c.req.raw, CreateBody);
 	const registry = getRegistry(c.env);
-	const mailboxIds = await requireMailboxes(registry, body.mailboxIds);
+	const mailboxIds = await requireMailboxes(c, registry, body.mailboxIds);
 	const secret = newWebhookSecret();
 	const endpoint = await registry.createWebhookEndpoint({
 		name: body.name,
@@ -129,19 +155,19 @@ webhookRoutes.post("/", async (c) => {
 });
 
 webhookRoutes.get("/:id", async (c) => {
-	const endpoint = await getRegistry(c.env).getWebhookEndpoint(c.req.param("id"));
-	if (!endpoint) throw new HttpError(404, "Webhook not found");
+	const endpoint = await scopedEndpoint(c, c.req.param("id"));
 	return c.json<WebhookEndpoint>(endpoint);
 });
 
 webhookRoutes.patch("/:id", async (c) => {
+	await scopedEndpoint(c, c.req.param("id"));
 	const body = await parseBody(c.req.raw, UpdateBody);
 	const registry = getRegistry(c.env);
 	const patch = {
 		...(body.name !== undefined ? { name: body.name } : {}),
 		...(body.url !== undefined ? { url: requireUrl(c, body.url) } : {}),
 		...(body.events !== undefined ? { events: eventList(body.events) } : {}),
-		...(body.mailboxIds !== undefined ? { mailboxIds: await requireMailboxes(registry, body.mailboxIds) } : {}),
+		...(body.mailboxIds !== undefined ? { mailboxIds: await requireMailboxes(c, registry, body.mailboxIds) } : {}),
 		...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
 	};
 	const endpoint = await registry.updateWebhookEndpoint(c.req.param("id"), patch);
@@ -152,6 +178,7 @@ webhookRoutes.patch("/:id", async (c) => {
 
 webhookRoutes.delete("/:id", async (c) => {
 	const id = c.req.param("id");
+	await scopedEndpoint(c, id);
 	if (!(await getRegistry(c.env).deleteWebhookEndpoint(id))) throw new HttpError(404, "Webhook not found");
 	await audit(c, "webhook.removed", id);
 	return c.body(null, 204);
@@ -159,6 +186,7 @@ webhookRoutes.delete("/:id", async (c) => {
 
 webhookRoutes.post("/:id/rotate-secret", async (c) => {
 	if (!canStoreSecrets(c.env)) throw new HttpError(400, "Set the ENCRYPTION_KEY secret before rotating webhook secrets.");
+	await scopedEndpoint(c, c.req.param("id"));
 	const secret = newWebhookSecret();
 	const id = c.req.param("id");
 	if (!(await getRegistry(c.env).rotateWebhookSecret(id, secret))) {
@@ -169,6 +197,7 @@ webhookRoutes.post("/:id/rotate-secret", async (c) => {
 });
 
 webhookRoutes.post("/:id/test", async (c) => {
+	await scopedEndpoint(c, c.req.param("id"));
 	const result = await getRegistry(c.env).testWebhookEndpoint(c.req.param("id"));
 	if (!result) throw new HttpError(404, "Webhook not found");
 	await audit(c, "webhook.tested", c.req.param("id"), {
@@ -188,13 +217,16 @@ webhookRoutes.get("/:id/deliveries", async (c) => {
 	const query = DeliveriesQuery.safeParse(c.req.query());
 	if (!query.success) throw new HttpError(400, query.error.issues.map((i) => i.message).join("; "));
 	const registry = getRegistry(c.env);
-	if (!(await registry.getWebhookEndpoint(c.req.param("id")))) throw new HttpError(404, "Webhook not found");
+	await scopedEndpoint(c, c.req.param("id"));
 	return c.json<WebhookDelivery[]>(await registry.listWebhookDeliveries(c.req.param("id"), query.data.limit));
 });
 
 webhookRoutes.post("/deliveries/:deliveryId/retry", async (c) => {
 	const registry = getRegistry(c.env);
 	const deliveryId = c.req.param("deliveryId");
+	const delivery = await registry.getWebhookDelivery(deliveryId);
+	if (!delivery) throw new HttpError(404, "Delivery not found");
+	await scopedEndpoint(c, delivery.endpointId);
 	const result = await registry.retryWebhookDelivery(deliveryId);
 	if (!result) throw new HttpError(404, "Delivery not found");
 	await audit(c, "webhook.delivery_retried", deliveryId, { ok: result.ok, status: result.status });

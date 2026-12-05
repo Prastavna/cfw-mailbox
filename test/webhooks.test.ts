@@ -193,6 +193,32 @@ describe("creating endpoints", () => {
 		expect((await call("/api/webhooks", { headers: asToken(manager.token) })).status).toBe(200);
 	});
 
+	it("keeps a mailbox-limited token inside its own webhook scope", async () => {
+		const mine = await makeMailbox();
+		const other = await makeMailbox();
+		const limited = await newToken(["webhooks:manage"], [mine.id]);
+		const auth = { ...asToken(limited.token), "content-type": "application/json" };
+		const body = (mailboxIds: string[]) =>
+			JSON.stringify({
+				name: "Scoped",
+				url: "https://hooks.example.test/scoped",
+				events: ["message.received"],
+				mailboxIds,
+			});
+
+		expect((await call("/api/webhooks", { method: "POST", headers: auth, body: body([other.id]) })).status).toBe(403);
+		expect((await call("/api/webhooks", { method: "POST", headers: auth, body: body([]) })).status).toBe(403);
+		const created = await call("/api/webhooks", { method: "POST", headers: auth, body: body([mine.id]) });
+		expect(created.status).toBe(201);
+
+		// An endpoint covering another mailbox is invisible and unusable.
+		const foreign = await createEndpoint({ name: "Foreign", mailboxIds: [other.id] });
+		expect((await call(`/api/webhooks/${foreign.endpoint.id}`, { headers: asToken(limited.token) })).status).toBe(404);
+		expect((await call(`/api/webhooks/${foreign.endpoint.id}`, { method: "DELETE", headers: asToken(limited.token) })).status).toBe(404);
+		const listed = await (await call("/api/webhooks", { headers: asToken(limited.token) })).json<WebhookEndpoint[]>();
+		expect(listed.map((endpoint) => endpoint.name)).toEqual(["Scoped"]);
+	});
+
 	it("rotates the secret and invalidates the old one", async () => {
 		const created = await createEndpoint();
 		const rotated = await send(`/api/webhooks/${created.endpoint.id}/rotate-secret`, {}).then((r) => r.json<{ secret: string }>());
