@@ -463,6 +463,8 @@ const PURGE_BATCH = 500;
 const MAX_FILTERS = 200;
 /** One bounce report may name at most this many recipients before the rest are ignored. */
 const MAX_DSN_RECIPIENTS = 100;
+/** Most vacation replies one mailbox may send per hour, so rotating senders can't use it as a reflector. */
+const MAX_VACATION_REPLIES_PER_HOUR = 20;
 /** While a message is being handed to Email Service it is leased for this long; a crash mid-send retries after it. */
 const SEND_LEASE_MS = 10 * 60 * 1000;
 /** Delays before retrying a send that failed for a temporary reason. */
@@ -5700,6 +5702,12 @@ export class MailboxDO extends DurableObject<Env> {
 			}
 			const last = this.sql.exec<{ sent_at: number }>("SELECT sent_at FROM vacation_replies WHERE address = ?", sender).toArray()[0];
 			if (last && now - last.sent_at < VACATION_INTERVAL_MS) return "skipped";
+			// A hard cap per mailbox stops a stream of rotating senders from turning
+			// the responder into a reflector even when contactsOnly is off.
+			const recent = this.sql
+				.exec<{ n: number }>("SELECT COUNT(*) AS n FROM vacation_replies WHERE sent_at > ?", now - 60 * 60 * 1000)
+				.one().n;
+			if (recent >= MAX_VACATION_REPLIES_PER_HOUR) return "skipped";
 
 			const stored = this.sql.exec<{ message_id: string | null }>("SELECT message_id FROM messages WHERE id = ?", input.messageId).toArray()[0];
 			const original = stored?.message_id ?? null;

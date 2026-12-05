@@ -745,7 +745,10 @@ export const DEFAULT_VACATION: VacationSettings = {
 	message: "",
 	startAt: null,
 	endAt: null,
-	contactsOnly: false,
+	// Reply only to saved contacts and people this mailbox has written to, unless
+	// the owner deliberately widens it. A stranger cannot make the mailbox reflect
+	// its away message to an address they chose.
+	contactsOnly: true,
 };
 
 // ---- API tokens and agent send approvals ---------------------------------------

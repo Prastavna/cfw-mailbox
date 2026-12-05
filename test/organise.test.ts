@@ -282,7 +282,13 @@ describe("filters", () => {
 });
 
 describe("vacation responder", () => {
-	const vacation = { ...DEFAULT_VACATION, enabled: true, message: "Away until Monday.\n\nUrgent? Call Sam." };
+	const vacation = {
+		...DEFAULT_VACATION,
+		enabled: true,
+		message: "Away until Monday.\n\nUrgent? Call Sam.",
+		// This suite sends to strangers; the default is contacts-only.
+		contactsOnly: false,
+	};
 
 	it("replies once per sender, marked as an auto-reply, and never to automated mail", async () => {
 		const { mb, api, deliver } = await setup();
@@ -345,6 +351,22 @@ describe("vacation responder", () => {
 
 		expect((await send(`${api}/settings`, { vacation: { ...vacation, message: " " } }, "PATCH")).status).toBe(400);
 		expect((await send(`${api}/settings`, { vacation: { ...vacation, startAt: 10, endAt: 5 } }, "PATCH")).status).toBe(400);
+	});
+
+	it("defaults to known senders only", async () => {
+		const { api, deliver } = await setup();
+		await send(`${api}/settings`, { vacation: { ...DEFAULT_VACATION, enabled: true, message: "Away" } }, "PATCH");
+		await deliver({ from: "Stranger <stranger@x.test>", subject: "Hello", messageId: "known1@x.test" });
+		expect(outbox).toHaveLength(0);
+	});
+
+	it("caps how many replies one mailbox sends per hour", async () => {
+		const { api, deliver } = await setup();
+		await send(`${api}/settings`, { vacation }, "PATCH");
+		for (let i = 0; i < 25; i++) {
+			await deliver({ from: `sender-${i}@x.test`, subject: `Note ${i}`, messageId: `cap${i}@x.test` });
+		}
+		expect(outbox).toHaveLength(20);
 	});
 
 	it("recognises automated mail", () => {
