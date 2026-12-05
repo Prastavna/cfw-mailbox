@@ -653,4 +653,19 @@ export const MAILBOX_MIGRATIONS: readonly Migration[] = [
 			CREATE INDEX idx_mail_merge_recipients_message ON mail_merge_recipients(message_id);
 		`,
 	},
+	{
+		version: 27,
+		name: "filter management",
+		sql: `
+			-- A paused rule stays visible and keeps its place; position replaces
+			-- created_at as the run order, so rules can be moved up and down.
+			ALTER TABLE filters ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;
+			ALTER TABLE filters ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
+			UPDATE filters SET position = (
+				SELECT COUNT(*) FROM filters f2
+				WHERE f2.created_at < filters.created_at
+				   OR (f2.created_at = filters.created_at AND f2.rowid < filters.rowid)
+			);
+		`,
+	},
 ];

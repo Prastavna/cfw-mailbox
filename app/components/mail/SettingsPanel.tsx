@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, ShieldAlert, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Download, Pencil, ShieldAlert, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router";
 import { toast } from "sonner";
@@ -821,6 +821,7 @@ function FiltersPanel({ mailboxId, labels, initialQuery }: { mailboxId: string; 
 	const [query, setQuery] = useState(initialQuery ?? "");
 	const [actions, setActions] = useState<FilterActions>(NO_ACTIONS);
 	const [applyToExisting, setApplyToExisting] = useState(false);
+	const [editing, setEditing] = useState<MailFilter | null>(null);
 	useEffect(() => {
 		if (initialQuery !== undefined) setQuery(initialQuery);
 	}, [initialQuery]);
@@ -865,6 +866,45 @@ function FiltersPanel({ mailboxId, labels, initialQuery }: { mailboxId: string; 
 		},
 		onError: (err) => toast.error(`Couldn't delete the filter: ${err.message}`),
 	});
+	const resetForm = () => {
+		setEditing(null);
+		setQuery("");
+		setActions(NO_ACTIONS);
+		setApplyToExisting(false);
+	};
+	const update = useMutation({
+		mutationFn: ({ id, patch }: { id: string; patch: Partial<Pick<MailFilter, "query" | "actions" | "enabled">> }) =>
+			apiFetch<MailFilter>(`/mailboxes/${mailboxId}/filters/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
+		onSuccess: () => {
+			toast(editing ? "Filter saved." : "Filter updated.");
+			resetForm();
+			void queryClient.invalidateQueries({ queryKey: filtersKey(mailboxId) });
+		},
+		onError: (err) => toast.error(`Couldn't update the filter: ${err.message}`),
+	});
+	const reorder = useMutation({
+		mutationFn: (ids: string[]) =>
+			apiFetch<MailFilter[]>(`/mailboxes/${mailboxId}/filters/reorder`, { method: "POST", body: JSON.stringify({ ids }) }),
+		onSuccess: (list) => queryClient.setQueryData(filtersKey(mailboxId), list),
+		onError: (err) => toast.error(`Couldn't reorder the filters: ${err.message}`),
+	});
+	const setEnabled = useMutation({
+		mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) =>
+			apiFetch<MailFilter>(`/mailboxes/${mailboxId}/filters/${id}`, { method: "PATCH", body: JSON.stringify({ enabled }) }),
+		onSuccess: (filter) => {
+			toast(filter.enabled ? "Filter resumed." : "Filter paused.");
+			void queryClient.invalidateQueries({ queryKey: filtersKey(mailboxId) });
+		},
+		onError: (err) => toast.error(`Couldn't update the filter: ${err.message}`),
+	});
+	const move = (index: number, direction: -1 | 1) => {
+		const list = filters.data ?? [];
+		const target = index + direction;
+		if (!list[index] || !list[target]) return;
+		const ids = list.map((f) => f.id);
+		[ids[index], ids[target]] = [ids[target]!, ids[index]!];
+		reorder.mutate(ids);
+	};
 	// A preview is for the query as it is now; editing the box makes the old answer stale.
 	const preview = useMutation({
 		mutationFn: (text: string) =>
@@ -887,12 +927,52 @@ function FiltersPanel({ mailboxId, labels, initialQuery }: { mailboxId: string; 
 					<p className="text-sm text-muted-foreground">No filters yet.</p>
 				) : (
 					<ul className="divide-y rounded-md border">
-						{filters.data.map((f) => (
-							<li key={f.id} className="flex items-center gap-3 px-3 py-2 text-sm">
+						{filters.data.map((f, index) => (
+							<li key={f.id} className={`flex items-center gap-2 px-3 py-2 text-sm ${f.enabled ? "" : "opacity-60"}`}>
+								<span className="w-4 shrink-0 text-right text-xs text-muted-foreground tabular-nums">{index + 1}.</span>
+								<Checkbox
+									checked={f.enabled}
+									aria-label={f.enabled ? `Pause filter ${f.query}` : `Resume filter ${f.query}`}
+									onCheckedChange={(checked) => setEnabled.mutate({ id: f.id, enabled: checked === true })}
+								/>
 								<div className="min-w-0 flex-1">
-									<p className="truncate font-mono text-xs">{f.query}</p>
+									<p className="truncate font-mono text-xs">
+										{f.query}
+										{!f.enabled && <span className="ml-2 rounded bg-muted px-1.5 py-0.5 font-sans text-[11px] text-muted-foreground">Paused</span>}
+									</p>
 									<p className="truncate text-muted-foreground">{describeActions(f.actions, labels)}</p>
 								</div>
+								<Button
+									variant="ghost"
+									size="icon-sm"
+									aria-label={`Move filter ${f.query} up`}
+									disabled={index === 0 || reorder.isPending}
+									onClick={() => move(index, -1)}
+								>
+									<ArrowUp className="size-4" />
+								</Button>
+								<Button
+									variant="ghost"
+									size="icon-sm"
+									aria-label={`Move filter ${f.query} down`}
+									disabled={index === filters.data.length - 1 || reorder.isPending}
+									onClick={() => move(index, 1)}
+								>
+									<ArrowDown className="size-4" />
+								</Button>
+								<Button
+									variant="ghost"
+									size="icon-sm"
+									aria-label={`Edit filter ${f.query}`}
+									onClick={() => {
+										setEditing(f);
+										setQuery(f.query);
+										setActions(f.actions);
+										setApplyToExisting(false);
+									}}
+								>
+									<Pencil className="size-4" />
+								</Button>
 								<Button
 									variant="ghost"
 									size="icon-sm"
@@ -906,6 +986,9 @@ function FiltersPanel({ mailboxId, labels, initialQuery }: { mailboxId: string; 
 						))}
 					</ul>
 				)}
+				<p className="text-xs text-muted-foreground">
+					Rules run in this order. A conversation assigned by more than one rule goes to the first matching rule that names someone.
+				</p>
 			</section>
 
 			<form
@@ -913,11 +996,13 @@ function FiltersPanel({ mailboxId, labels, initialQuery }: { mailboxId: string; 
 				aria-labelledby="filters-new"
 				onSubmit={(e) => {
 					e.preventDefault();
-					if (query.trim() && anyAction) create.mutate();
+					if (!query.trim() || !anyAction) return;
+					if (editing) update.mutate({ id: editing.id, patch: { query: query.trim(), actions } });
+					else create.mutate();
 				}}
 			>
 				<h3 id="filters-new" className="text-sm font-medium">
-					Create a new filter
+					{editing ? "Edit filter" : "Create a new filter"}
 				</h3>
 				<div className="grid gap-1.5">
 					<FieldLabel htmlFor="filter-query">Matches</FieldLabel>
@@ -1020,14 +1105,21 @@ function FiltersPanel({ mailboxId, labels, initialQuery }: { mailboxId: string; 
 						/>
 					</label>
 				</fieldset>
-				<label className="flex items-center gap-2 text-sm">
-					<Checkbox checked={applyToExisting} onCheckedChange={(c) => setApplyToExisting(c === true)} />
-					Also apply filter to matching conversations (assignment only fills conversations with no owner)
-				</label>
-				<div className="flex items-center gap-2">
-					<Button type="submit" disabled={!query.trim() || !anyAction || create.isPending}>
-						Create filter
+				{!editing && (
+					<label className="flex items-center gap-2 text-sm">
+						<Checkbox checked={applyToExisting} onCheckedChange={(c) => setApplyToExisting(c === true)} />
+						Also apply filter to matching conversations (assignment only fills conversations with no owner)
+					</label>
+				)}
+				<div className="flex flex-wrap items-center gap-2">
+					<Button type="submit" disabled={!query.trim() || !anyAction || create.isPending || update.isPending}>
+						{editing ? "Save filter" : "Create filter"}
 					</Button>
+					{editing && (
+						<Button type="button" variant="ghost" onClick={resetForm}>
+							Cancel edit
+						</Button>
+					)}
 					<Button
 						type="button"
 						variant="outline"

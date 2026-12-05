@@ -1462,7 +1462,14 @@ export class DemoMailbox {
 	createFilter(query: string, actions: FilterActions, applyToExisting: boolean): { filter: MailFilter; applied: number } {
 		if (!parseSearch(query).length) throw new HttpError(400, "A filter needs search criteria");
 		if (!Object.values(actions).some((v) => v === true || (typeof v === "string" && v.length > 0))) throw new HttpError(400, "Choose at least one action");
-		const filter: MailFilter = { id: uid(), query: query.trim(), actions, createdAt: Date.now() };
+		const filter: MailFilter = {
+			id: uid(),
+			query: query.trim(),
+			actions,
+			enabled: true,
+			position: this.filters.length,
+			createdAt: Date.now(),
+		};
 		this.filters.push(filter);
 		let applied = 0;
 		if (applyToExisting) {
@@ -1486,6 +1493,27 @@ export class DemoMailbox {
 			applied = changed.size;
 		}
 		return { filter, applied };
+	}
+
+	updateFilter(id: string, patch: { query?: string; actions?: FilterActions; enabled?: boolean }): MailFilter {
+		const filter = this.filters.find((f) => f.id === id);
+		if (!filter) throw new HttpError(404, "Filter not found");
+		const query = patch.query ?? filter.query;
+		const actions = patch.actions ?? filter.actions;
+		if (!parseSearch(query).length) throw new HttpError(400, "A filter needs search criteria");
+		if (!Object.values(actions).some((v) => v === true || (typeof v === "string" && v.length > 0))) throw new HttpError(400, "Choose at least one action");
+		filter.query = query.trim();
+		filter.actions = actions;
+		if (patch.enabled !== undefined) filter.enabled = patch.enabled;
+		return filter;
+	}
+
+	reorderFilters(ids: string[]): MailFilter[] {
+		if (ids.length !== this.filters.length || new Set(ids).size !== ids.length || ids.some((id) => !this.filters.some((f) => f.id === id))) {
+			throw new HttpError(400, "The filter list changed; reload it and try again");
+		}
+		this.filters = ids.map((id, position) => ({ ...this.filters.find((f) => f.id === id)!, position }));
+		return this.filters;
 	}
 
 	deleteFilter(id: string) {
@@ -2054,6 +2082,7 @@ export class DemoMailbox {
 				other.labels.add("INBOX");
 		this.recordContacts([input.from], "received", now);
 		for (const f of this.filters) {
+			if (!f.enabled) continue;
 			if (!this.matches(m, parseSearch(f.query), new Date().getTimezoneOffset())) continue;
 			const { add, remove } = filterDelta(f.actions);
 			for (const l of add) m.labels.add(l);

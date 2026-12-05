@@ -9,6 +9,28 @@ put `<!-- cfw-mailbox:security -->` anywhere in the release body. The dot beside
 Advanced turns red and the panel calls it a security update. Use it sparingly:
 an advisory is the reason someone updates on a Sunday.
 
+## [0.15.0] - 2026-12-06
+
+Filters become something you can manage, not just add and delete.
+
+### Added
+
+- **Edit a filter** without recreating it: change its search, its actions, or
+  both. The same form is reused and says **Save filter**.
+- **Pause and resume** a rule. A paused filter keeps its place in the list and
+  in snapshots, but never matches new mail.
+- **Reorder** rules with up and down arrows. The list is numbered, and rules
+  run top to bottom; assignment still goes to the first matching rule that
+  names someone. A `POST /filters/reorder` with a stale list is refused rather
+  than guessing.
+- Filter changes are audited (`filter.updated`, `filter.reordered`).
+
+### Note
+
+- Migration v27 adds `filters.enabled` and `filters.position`, putting existing
+  rules in their previous creation order. Backup restore keeps paused rules
+  paused.
+
 ## [0.14.0] - 2026-12-06
 
 One message, many people, still personal.

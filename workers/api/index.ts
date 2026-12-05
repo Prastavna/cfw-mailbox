@@ -22,6 +22,7 @@ import {
 	type SavedContact,
 	type MailFilter,
 	type FilterPreview,
+	type FilterActions,
 	type Label,
 	type MailMerge,
 	type MailMergeSummary,
@@ -262,28 +263,37 @@ const ThreadNoteBody = z.object({
 	/** Members named with @; the API checks they can actually read the note. */
 	mentions: z.array(addressSchema).max(THREAD_MENTIONS_MAX).default([]),
 });
+const FilterActionsBody = z.object({
+	archive: z.boolean().default(false),
+	markRead: z.boolean().default(false),
+	star: z.boolean().default(false),
+	important: z.boolean().default(false),
+	trash: z.boolean().default(false),
+	labelId: Id.nullable().default(null),
+	forwardTo: z
+		.string()
+		.trim()
+		.max(320)
+		.refine((value) => value === "" || isValidAddress(value), "Enter a valid forwarding address")
+		.transform((value) => (value ? normalizeAddress(value) : null))
+		.nullable()
+		.default(null),
+	neverSpam: z.boolean().default(false),
+	assignTo: addressSchema.nullable().default(null),
+});
 const FilterBody = z.object({
 	query: z.string().trim().min(1, "A filter needs search criteria").max(MAX_QUERY_LENGTH),
-	actions: z.object({
-		archive: z.boolean().default(false),
-		markRead: z.boolean().default(false),
-		star: z.boolean().default(false),
-		important: z.boolean().default(false),
-		trash: z.boolean().default(false),
-		labelId: Id.nullable().default(null),
-		forwardTo: z
-			.string()
-			.trim()
-			.max(320)
-			.refine((value) => value === "" || isValidAddress(value), "Enter a valid forwarding address")
-			.transform((value) => (value ? normalizeAddress(value) : null))
-			.nullable()
-			.default(null),
-		neverSpam: z.boolean().default(false),
-		assignTo: addressSchema.nullable().default(null),
-	}),
+	actions: FilterActionsBody,
 	applyToExisting: z.boolean().default(false),
 });
+const UpdateFilterBody = z
+	.object({
+		query: z.string().trim().min(1, "A filter needs search criteria").max(MAX_QUERY_LENGTH).optional(),
+		actions: FilterActionsBody.optional(),
+		enabled: z.boolean().optional(),
+	})
+	.refine((body) => body.query !== undefined || body.actions !== undefined || body.enabled !== undefined, "Nothing to update");
+const ReorderFiltersBody = z.object({ ids: z.array(Id).min(1).max(200) });
 const FilterPreviewBody = z.object({
 	query: z.string().trim().min(1, "A filter needs search criteria").max(MAX_QUERY_LENGTH),
 });
@@ -1516,20 +1526,23 @@ mailbox.post("/filters/preview", async (c) => {
 	const { query } = await parseBody(c.req.raw, FilterPreviewBody);
 	return c.json<FilterPreview>(unwrap(await mailboxStub(c).previewFilter(query)));
 });
+/** Routing mail to somebody is only meaningful for a person who can work in the mailbox. */
+async function checkFilterAssignee(c: Context<AppEnv>, actions: FilterActions): Promise<void> {
+	if (!actions.assignTo) return;
+	const mailboxId = c.req.param("mailboxId")!;
+	const me = normalizeAddress(c.get("identity").email);
+	const assignee = normalizeAddress(actions.assignTo);
+	if (assignee !== me) {
+		const member = (await getRegistry(c.env).listMembers(mailboxId)).find((m) => m.userEmail === assignee);
+		if (!member) throw new HttpError(400, `${assignee} can't open this mailbox`);
+		if (member.role === "viewer") throw new HttpError(400, "A read-only viewer can't be assigned conversations");
+	}
+	actions.assignTo = assignee;
+}
 mailbox.post("/filters", async (c) => {
 	const { query, actions, applyToExisting } = await parseBody(c.req.raw, FilterBody);
 	const mailboxId = c.req.param("mailboxId")!;
-	// Routing mail to somebody is only meaningful for a person who can work in the mailbox.
-	if (actions.assignTo) {
-		const me = normalizeAddress(c.get("identity").email);
-		const assignee = normalizeAddress(actions.assignTo);
-		if (assignee !== me) {
-			const member = (await getRegistry(c.env).listMembers(mailboxId)).find((m) => m.userEmail === assignee);
-			if (!member) throw new HttpError(400, `${assignee} can't open this mailbox`);
-			if (member.role === "viewer") throw new HttpError(400, "A read-only viewer can't be assigned conversations");
-		}
-		actions.assignTo = assignee;
-	}
+	await checkFilterAssignee(c, actions);
 	const result = unwrap(await mailboxStub(c).createFilter(query, actions, applyToExisting));
 	await audit(c, "filter.created", result.filter.id, {
 		mailboxId,
@@ -1538,6 +1551,26 @@ mailbox.post("/filters", async (c) => {
 		applied: result.applied,
 	});
 	return c.json(result, 201);
+});
+mailbox.patch("/filters/:filterId", async (c) => {
+	const body = await parseBody(c.req.raw, UpdateFilterBody);
+	const mailboxId = c.req.param("mailboxId")!;
+	if (body.actions) await checkFilterAssignee(c, body.actions);
+	const filter = unwrap(await mailboxStub(c).updateFilter(c.req.param("filterId"), body));
+	await audit(c, "filter.updated", filter.id, {
+		mailboxId,
+		changed: Object.keys(body),
+		query: filter.query.slice(0, 300),
+		enabled: filter.enabled,
+	});
+	return c.json<MailFilter>(filter);
+});
+mailbox.post("/filters/reorder", async (c) => {
+	const { ids } = await parseBody(c.req.raw, ReorderFiltersBody);
+	const mailboxId = c.req.param("mailboxId")!;
+	const filters = unwrap(await mailboxStub(c).reorderFilters(ids));
+	await audit(c, "filter.reordered", mailboxId, { mailboxId, order: ids });
+	return c.json<MailFilter[]>(filters);
 });
 mailbox.delete("/filters/:filterId", async (c) => {
 	unwrap(await mailboxStub(c).deleteFilter(c.req.param("filterId")));

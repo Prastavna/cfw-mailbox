@@ -496,6 +496,8 @@ export function createDemoServer(world: DemoWorld) {
 		const b = await body();
 		return mb(params[0]).createFilter(b.query, b.actions, !!b.applyToExisting);
 	}, 201);
+	on("PATCH", "/mailboxes/:id/filters/:filter", async ({ params, body }) => mb(params[0]).updateFilter(params[1]!, await body()));
+	on("POST", "/mailboxes/:id/filters/reorder", async ({ params, body }) => mb(params[0]).reorderFilters((await body()).ids));
 	on("DELETE", "/mailboxes/:id/filters/:filter", ({ params }) => void mb(params[0]).deleteFilter(params[1]!));
 	on("GET", "/mailboxes/:id/settings", ({ params }) => mb(params[0]).settings);
 	on("PATCH", "/mailboxes/:id/settings", async ({ params, body }) => mb(params[0]).updateSettings(await body()));

@@ -34,10 +34,13 @@ describe("mailbox snapshots", () => {
 		await deliver(mailbox, { subject: "Keep me", messageId: "keep@x.test", text: "one" });
 		await deliver(mailbox, { subject: "Delete me", messageId: "delete@x.test", text: "two" });
 		const label = await (await send(`/api/mailboxes/${mailbox.id}/labels`, { name: "Receipts", color: "#3366ff" })).json<{ id: string }>();
-		await send(`/api/mailboxes/${mailbox.id}/filters`, {
-			query: "from:shop@example.test",
-			actions: { archive: true, labelId: label.id },
-		});
+		const filter = await (
+			await send(`/api/mailboxes/${mailbox.id}/filters`, {
+				query: "from:shop@example.test",
+				actions: { archive: true, labelId: label.id },
+			})
+		).json<{ filter: { id: string } }>();
+		await send(`/api/mailboxes/${mailbox.id}/filters/${filter.filter.id}`, { enabled: false }, "PATCH");
 		await send(`/api/mailboxes/${mailbox.id}/blocked-senders`, { value: "spam@example.test" });
 		await send(`/api/mailboxes/${mailbox.id}/settings`, { signature: "Before the snapshot", undoSendSeconds: 10 }, "PATCH");
 		await send(`/api/mailboxes/${mailbox.id}/address-book`, {
@@ -94,9 +97,10 @@ describe("mailbox snapshots", () => {
 		expect((await get<MailboxSettings>(`/api/mailboxes/${mailbox.id}/settings`)).signature).toBe("Before the snapshot");
 		const labels = await get<{ id: string; name: string; color: string | null }[]>(`/api/mailboxes/${mailbox.id}/labels`);
 		expect(labels.find((item) => item.name === "Receipts")).toMatchObject({ color: "#3366ff" });
-		const restoredFilters = await get<{ query: string; actions: { labelId: string | null } }[]>(`/api/mailboxes/${mailbox.id}/filters`);
+		const restoredFilters = await get<{ query: string; actions: { labelId: string | null }; enabled: boolean }[]>(`/api/mailboxes/${mailbox.id}/filters`);
 		expect(restoredFilters).toHaveLength(1);
 		expect(restoredFilters[0]!.query).toBe("from:shop@example.test");
+		expect(restoredFilters[0]!.enabled).toBe(false);
 		expect(labels.some((item) => item.name === "Receipts" && item.id === restoredFilters[0]!.actions.labelId)).toBe(true);
 		const blocked = await get<{ value: string }[]>(`/api/mailboxes/${mailbox.id}/blocked-senders`);
 		expect(blocked.map((sender) => sender.value)).toContain("spam@example.test");

@@ -109,6 +109,8 @@ export const AUDIT_ACTIONS = [
 	"label.deleted",
 	"thread.assigned",
 	"filter.created",
+	"filter.updated",
+	"filter.reordered",
 	"filter.deleted",
 	"import.created",
 	"import.started",
@@ -887,7 +889,16 @@ export interface MailFilter {
 	/** Search syntax, e.g. `from:news@example.com has:attachment`. */
 	query: string;
 	actions: FilterActions;
+	/** Rules run in position order; a paused rule is kept but never matches. */
+	enabled: boolean;
+	position: number;
 	createdAt: number;
+}
+
+export interface UpdateMailFilterRequest {
+	query?: string;
+	actions?: FilterActions;
+	enabled?: boolean;
 }
 
 /** POST /api/mailboxes/:id/filters/preview: what a rule would touch today. */

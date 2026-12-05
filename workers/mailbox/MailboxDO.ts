@@ -1609,7 +1609,10 @@ export class MailboxDO extends DurableObject<Env> {
 			const key = signature(filter.query, actions);
 			if (seen.has(key)) continue;
 			const created = await this.createFilter(filter.query, actions, false);
-			if (created.ok) seen.add(key);
+			if (created.ok) {
+				seen.add(key);
+				if (filter.enabled === false) this.sql.exec("UPDATE filters SET enabled = 0 WHERE id = ?", created.value.filter.id);
+			}
 		}
 
 		for (const sender of manifest.blockedSenders ?? []) await this.blockSender(sender.value);
@@ -5060,9 +5063,18 @@ export class MailboxDO extends DurableObject<Env> {
 
 	async listFilters(): Promise<MailFilter[]> {
 		return this.sql
-			.exec<{ id: string; query: string; actions: string; created_at: number }>("SELECT * FROM filters ORDER BY created_at")
+			.exec<{ id: string; query: string; actions: string; enabled: number; position: number; created_at: number }>(
+				"SELECT * FROM filters ORDER BY position, created_at, rowid",
+			)
 			.toArray()
-			.map((f) => ({ id: f.id, query: f.query, actions: normalizeFilterActions(JSON.parse(f.actions)), createdAt: f.created_at }));
+			.map((f) => ({
+				id: f.id,
+				query: f.query,
+				actions: normalizeFilterActions(JSON.parse(f.actions)),
+				enabled: f.enabled !== 0,
+				position: f.position,
+				createdAt: f.created_at,
+			}));
 	}
 
 	/** Counts what a rule would touch today, without changing anything. */
@@ -5087,9 +5099,9 @@ export class MailboxDO extends DurableObject<Env> {
 		});
 	}
 
-	async createFilter(query: string, actions: FilterActions, applyToExisting: boolean): Promise<Result<{ filter: MailFilter; applied: number }>> {
-		const parsed = parseSearch(query);
-		if (!parsed.length) return fail("invalid", "A filter needs search criteria");
+	/** Query and actions are checked together, so an edit is never saved half-valid. */
+	private checkFilter(query: string, actions: FilterActions): Result<{ query: string; actions: FilterActions }> {
+		if (!parseSearch(query).length) return fail("invalid", "A filter needs search criteria");
 		const normalized: FilterActions = normalizeFilterActions(actions);
 		if (!Object.values(normalized).some((value) => value === true || (typeof value === "string" && value.length > 0))) {
 			return fail("invalid", "Choose at least one action");
@@ -5098,15 +5110,31 @@ export class MailboxDO extends DurableObject<Env> {
 			const label = this.sql.exec<{ type: string }>("SELECT type FROM labels WHERE id = ?", normalized.labelId).toArray()[0];
 			if (label?.type !== "user") return fail("invalid", "Unknown label");
 		}
+		return ok({ query: query.trim(), actions: normalized });
+	}
+
+	async createFilter(query: string, actions: FilterActions, applyToExisting: boolean): Promise<Result<{ filter: MailFilter; applied: number }>> {
+		const checked = this.checkFilter(query, actions);
+		if (!checked.ok) return checked;
+		const normalized = checked.value.actions;
 		if (this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM filters").one().n >= MAX_FILTERS) {
 			return fail("invalid", `At most ${MAX_FILTERS} filters`);
 		}
-		const filter: MailFilter = { id: crypto.randomUUID(), query: query.trim(), actions: normalized, createdAt: Date.now() };
+		const next = this.sql.exec<{ n: number }>("SELECT coalesce(MAX(position), -1) + 1 AS n FROM filters").one().n;
+		const filter: MailFilter = {
+			id: crypto.randomUUID(),
+			query: checked.value.query,
+			actions: normalized,
+			enabled: true,
+			position: next,
+			createdAt: Date.now(),
+		};
 		this.sql.exec(
-			"INSERT INTO filters (id, query, actions, created_at) VALUES (?, ?, ?, ?)",
+			"INSERT INTO filters (id, query, actions, enabled, position, created_at) VALUES (?, ?, ?, 1, ?, ?)",
 			filter.id,
 			filter.query,
 			JSON.stringify(normalized),
+			filter.position,
 			filter.createdAt,
 		);
 
@@ -5155,6 +5183,49 @@ export class MailboxDO extends DurableObject<Env> {
 		return ok({ filter, applied });
 	}
 
+	async updateFilter(
+		id: string,
+		patch: { query?: string; actions?: FilterActions; enabled?: boolean },
+	): Promise<Result<MailFilter>> {
+		const row = this.sql
+			.exec<{ query: string; actions: string; enabled: number; position: number; created_at: number }>(
+				"SELECT query, actions, enabled, position, created_at FROM filters WHERE id = ?",
+				id,
+			)
+			.toArray()[0];
+		if (!row) return fail("not_found", "Filter not found");
+		const checked = this.checkFilter(patch.query ?? row.query, patch.actions ?? normalizeFilterActions(JSON.parse(row.actions)));
+		if (!checked.ok) return checked;
+		const enabled = patch.enabled === undefined ? row.enabled !== 0 : patch.enabled;
+		this.sql.exec(
+			"UPDATE filters SET query = ?, actions = ?, enabled = ? WHERE id = ?",
+			checked.value.query,
+			JSON.stringify(checked.value.actions),
+			enabled ? 1 : 0,
+			id,
+		);
+		return ok({
+			id,
+			query: checked.value.query,
+			actions: checked.value.actions,
+			enabled,
+			position: row.position,
+			createdAt: row.created_at,
+		});
+	}
+
+	/** Moves filters into the caller's order; every current filter must be named once. */
+	async reorderFilters(ids: string[]): Promise<Result<MailFilter[]>> {
+		const current = this.sql.exec<{ id: string }>("SELECT id FROM filters ORDER BY position, created_at, rowid").toArray().map((r) => r.id);
+		if (ids.length !== current.length || new Set(ids).size !== ids.length || ids.some((id) => !current.includes(id))) {
+			return fail("invalid", "The filter list changed; reload it and try again");
+		}
+		this.ctx.storage.transactionSync(() => {
+			ids.forEach((id, position) => this.sql.exec("UPDATE filters SET position = ? WHERE id = ?", position, id));
+		});
+		return ok(await this.listFilters());
+	}
+
 	async deleteFilter(id: string): Promise<Result<null>> {
 		return this.sql.exec("DELETE FROM filters WHERE id = ?", id).rowsWritten ? ok(null) : fail("not_found", "Filter not found");
 	}
@@ -5188,7 +5259,7 @@ export class MailboxDO extends DurableObject<Env> {
 	 */
 	private applyNeverSpam(messageId: string): boolean {
 		const filters = this.sql
-			.exec<{ query: string; actions: string }>("SELECT query, actions FROM filters ORDER BY created_at")
+			.exec<{ query: string; actions: string }>("SELECT query, actions FROM filters WHERE enabled = 1 ORDER BY position, created_at, rowid")
 			.toArray();
 		let rescued = false;
 		for (const filter of filters) {
@@ -5212,7 +5283,7 @@ export class MailboxDO extends DurableObject<Env> {
 	 * transaction.
 	 */
 	private applyFilters(messageId: string): { forwards: string[]; assigned: { threadId: string; to: string; subject: string } | null } {
-		const filters = this.sql.exec<{ query: string; actions: string }>("SELECT query, actions FROM filters ORDER BY created_at").toArray();
+		const filters = this.sql.exec<{ query: string; actions: string }>("SELECT query, actions FROM filters WHERE enabled = 1 ORDER BY position, created_at, rowid").toArray();
 		const thread = this.sql
 			.exec<{ id: string; subject: string }>(
 				"SELECT t.id, t.subject FROM threads t JOIN messages m ON m.thread_id = t.id WHERE m.id = ?",

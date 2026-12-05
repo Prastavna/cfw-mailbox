@@ -22,7 +22,7 @@ Self-hosted, Gmail-style webmail that runs entirely on your own Cloudflare accou
 - Gmail-style compose: rich text, attachments, auto-saved drafts, signature, undo send, schedule send, send and archive, and a nudge when a mentioned attachment is missing
 - **Mail merge**: send a personalized template to a group or a pasted list, paced, with a running total under Scheduled and one click to stop the rest
 - **Calendar invitations**: read the event, time and place in the message, add it to the built-in Calendar, and reply Accept / Maybe / Decline with a proper iCalendar response
-- Search with Gmail's operators, snooze, vacation responder, keyboard shortcuts, and filters that label, forward, or route incoming mail to a teammate
+- Search with Gmail's operators, snooze, vacation responder, keyboard shortcuts, and filters that label, forward, or route incoming mail to a teammate — and can be edited, paused and reordered
 - Spam handling that works on its own: mail that fails authentication (and mail from senders you block) goes to Spam, with a warning banner; no blacklists or body scanning needed
 - Optional **Screener** for first contact: mail from people you have never written to waits for one click of Allow or Block, keeping the Inbox for senders you know
 - Address book with **mailing lists (groups)**, vCard import and export (including `CATEGORIES`), and recipient suggestions from your contacts, groups and mail history

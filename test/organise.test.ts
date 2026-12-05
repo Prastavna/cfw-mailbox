@@ -226,6 +226,47 @@ describe("filters", () => {
 		expect(await subjects("INBOX")).toEqual(["Hello", "Issue 2"]);
 	});
 
+	it("edits, pauses and reorders filters", async () => {
+		const { api, deliver, subjects } = await setup();
+		const a = await (await send(`${api}/filters`, { query: "from:a.test", actions: { star: true } })).json<{ filter: MailFilter }>();
+		const b = await (await send(`${api}/filters`, { query: "from:b.test", actions: { important: true } })).json<{ filter: MailFilter }>();
+		const c = await (await send(`${api}/filters`, { query: "from:c.test", actions: { archive: true } })).json<{ filter: MailFilter }>();
+		expect([a.filter.position, b.filter.position, c.filter.position]).toEqual([0, 1, 2]);
+		expect([a.filter.enabled, b.filter.enabled, c.filter.enabled]).toEqual([true, true, true]);
+
+		// Pausing keeps the rule but stops it matching.
+		expect((await send(`${api}/filters/${b.filter.id}`, { enabled: false }, "PATCH")).status).toBe(200);
+		await deliver({ from: "b@b.test", subject: "From B", messageId: "b1@x.test" });
+		expect(await subjects("IMPORTANT")).toEqual([]);
+		expect(await subjects("INBOX")).toContain("From B");
+
+		// An edit changes both the query and the actions.
+		const edited = await (
+			await send(`${api}/filters/${a.filter.id}`, { query: "from:d.test", actions: { archive: true } }, "PATCH")
+		).json<MailFilter>();
+		expect(edited).toMatchObject({ query: "from:d.test", actions: expect.objectContaining({ archive: true, star: false }), enabled: true });
+		await deliver({ from: "a@a.test", subject: "From A", messageId: "a1@x.test" });
+		expect(await subjects("STARRED")).toEqual([]);
+		await deliver({ from: "d@d.test", subject: "From D", messageId: "d1@x.test" });
+		expect(await subjects("INBOX")).not.toContain("From D");
+		expect(await subjects("ALL")).toContain("From D");
+
+		// Reordering names every rule once and numbers them in the new order.
+		const reordered = await (
+			await send(`${api}/filters/reorder`, { ids: [c.filter.id, a.filter.id, b.filter.id] })
+		).json<MailFilter[]>();
+		expect(reordered.map((f) => [f.query, f.position])).toEqual([
+			["from:c.test", 0],
+			["from:d.test", 1],
+			["from:b.test", 2],
+		]);
+		expect((await send(`${api}/filters/reorder`, { ids: [a.filter.id] })).status).toBe(400);
+
+		expect((await send(`${api}/filters/${a.filter.id}`, {}, "PATCH")).status).toBe(400);
+		expect((await send(`${api}/filters/${a.filter.id}`, { query: "   " }, "PATCH")).status).toBe(400);
+		expect((await send(`${api}/filters/${a.filter.id}`, { actions: {} }, "PATCH")).status).toBe(400);
+	});
+
 	it("can apply to existing mail, and validates", async () => {
 		const { api, deliver, subjects } = await setup();
 		await deliver({ from: "a@shop.test", subject: "Receipt 1", messageId: "r1@x.test" });
