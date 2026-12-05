@@ -1,5 +1,6 @@
 import type { UIMessage } from "ai";
-import type { ApprovalStatus, ImportJob, MailboxBackup, Me, UpdateInfo } from "../../shared/api";
+import type { ApprovalStatus, ImportJob, MailboxBackup, MailboxBackupSettings, Me, UpdateInfo } from "../../shared/api";
+import { DEFAULT_MAILBOX_BACKUP_SETTINGS } from "../../shared/api";
 import { normalizeAddress } from "../../shared/address";
 import {
 	EXTENSIONS,
@@ -37,6 +38,7 @@ export function createDemoServer(world: DemoWorld) {
 	// background; here a snapshot is finished immediately).
 	const demoBackups = new Map<string, MailboxBackup[]>();
 	const demoRestores = new Map<string, ImportJob>();
+	let demoBackupSettings: MailboxBackupSettings = { ...DEFAULT_MAILBOX_BACKUP_SETTINGS };
 	const demoBackupList = (id: string): MailboxBackup[] => {
 		let list = demoBackups.get(id);
 		if (!list) {
@@ -129,6 +131,11 @@ export function createDemoServer(world: DemoWorld) {
 	});
 
 	// Admin: mailbox snapshots (finished immediately in the demo)
+	on("GET", "/admin/backups/settings", () => demoBackupSettings);
+	on("PUT", "/admin/backups/settings", async ({ body }) => {
+		demoBackupSettings = { ...demoBackupSettings, ...(await body()) };
+		return demoBackupSettings;
+	});
 	on("GET", "/admin/mailboxes/:id/backups", ({ params }) => demoBackupList(params[0]!));
 	on("POST", "/admin/mailboxes/:id/backups", ({ params }) => {
 		const id = params[0]!;

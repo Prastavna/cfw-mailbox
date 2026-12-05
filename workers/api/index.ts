@@ -13,6 +13,7 @@ import {
 	type DraftDetail,
 	type ImportContactsResult,
 	type MailboxBackup,
+	type MailboxBackupSettings,
 	type OtherContact,
 	type SavedContact,
 	type MailFilter,
@@ -32,6 +33,8 @@ import {
 	AUDIT_ACTIONS,
 	BACKUP_FORMAT,
 	IMPORT_LIMITS,
+	MAILBOX_BACKUP_KEEP_MAX,
+	MAILBOX_BACKUP_KEEP_MIN,
 	SEND_LIMITS,
 	type Scope,
 	type SendResult,
@@ -763,6 +766,25 @@ admin.delete("/mailboxes/:id/members/:email", async (c) => {
 	await getMailbox(c.env, id).revokeSockets(email);
 	await audit(c, "member.removed", id, { email });
 	return c.body(null, 204);
+});
+
+// ---- Admin: mailbox snapshot schedule -------------------------------------
+
+const BackupSettingsBody = z
+	.object({
+		enabled: z.boolean().optional(),
+		hourUtc: z.number().int().min(0).max(23).optional(),
+		keep: z.number().int().min(MAILBOX_BACKUP_KEEP_MIN).max(MAILBOX_BACKUP_KEEP_MAX).optional(),
+	})
+	.refine((body) => body.enabled !== undefined || body.hourUtc !== undefined || body.keep !== undefined, "Nothing to update");
+
+admin.get("/backups/settings", async (c) => c.json<MailboxBackupSettings>(await getRegistry(c.env).getBackupSettings()));
+
+admin.put("/backups/settings", async (c) => {
+	const body = await parseBody(c.req.raw, BackupSettingsBody);
+	const saved = await getRegistry(c.env).setBackupSettings(body);
+	await audit(c, "backup.settings", "backups", { ...saved });
+	return c.json<MailboxBackupSettings>(saved);
 });
 
 // ---- Admin: mailbox snapshots ---------------------------------------------

@@ -1,7 +1,7 @@
 import { env, exports } from "cloudflare:workers";
 import { runDurableObjectAlarm } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import type { ImportJob, MailboxBackup, MailboxSettings, SavedContact, ThreadPage } from "../shared/api";
+import type { ImportJob, MailboxBackup, MailboxBackupSettings, MailboxSettings, SavedContact, ThreadPage } from "../shared/api";
 import { handleInbound } from "../workers/email/inbound";
 import { getMailbox } from "../workers/mailbox/MailboxDO";
 import { getRegistry } from "../workers/registry/RegistryDO";
@@ -101,5 +101,29 @@ describe("mailbox snapshots", () => {
 		expect(entries.some((entry) => entry.action === "backup.created" && entry.target === done.id)).toBe(true);
 		expect(entries.some((entry) => entry.action === "backup.downloaded" && entry.target === done.id)).toBe(true);
 		expect(entries.some((entry) => entry.action === "mailbox.restored" && entry.target === mailbox.id)).toBe(true);
+	});
+
+	it("saves the schedule and only queues automatic snapshots in the chosen hour", async () => {
+		expect(await get<MailboxBackupSettings>("/api/admin/backups/settings")).toEqual({ enabled: true, hourUtc: 3, keep: 14 });
+
+		const saved = await send("/api/admin/backups/settings", { enabled: false, hourUtc: 10, keep: 5 }, "PUT");
+		expect(saved.status, await saved.clone().text()).toBe(200);
+		expect(await saved.json<MailboxBackupSettings>()).toEqual({ enabled: false, hourUtc: 10, keep: 5 });
+
+		const registry = getRegistry(env);
+		expect(await registry.enqueueScheduledBackups()).toBe(0);
+		const otherHour = (new Date().getUTCHours() + 2) % 24;
+		await send("/api/admin/backups/settings", { enabled: true, hourUtc: otherHour }, "PUT");
+		expect(await registry.enqueueScheduledBackups()).toBe(0);
+
+		// Match the current UTC hour and give the scheduler a mailbox with no snapshot yet.
+		const mailbox = await makeMailbox();
+		await send("/api/admin/backups/settings", { hourUtc: new Date().getUTCHours() }, "PUT");
+		expect(await registry.enqueueScheduledBackups()).toBeGreaterThanOrEqual(1);
+		const list = await get<MailboxBackup[]>(`/api/admin/mailboxes/${mailbox.id}/backups`);
+		expect(list.some((backup) => backup.trigger === "scheduled")).toBe(true);
+
+		const entries = await get<{ action: string; target: string }[]>("/api/admin/audit?limit=20");
+		expect(entries.some((entry) => entry.action === "backup.settings" && entry.target === "backups")).toBe(true);
 	});
 });

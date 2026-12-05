@@ -132,7 +132,7 @@ An admin can give someone access to a mailbox as **Owner**, **Member** or **View
 
 **Manage mailboxes** also shows each domain's health, **Backup and restore**, and the activity log. A directory backup is one JSON file of domains, mailboxes, aliases, members and webhooks, not the mail itself; restoring merges, and a dry run first says what would be added.
 
-Each mailbox in the list has its own **Back up now** and a list of point-in-time snapshots. A snapshot holds its messages plus settings, labels, filters, blocked senders and contacts, and one is taken automatically every day (the newest 14 are kept). **Restore** puts missing mail back without deleting anything newer, and reapplies those rules; **Download** gives you a self-contained ZIP you can keep off-site. The activity log records who changed what, filters by action, person, target and date, and downloads as CSV or JSON.
+Each mailbox in the list has its own **Back up now** and a list of point-in-time snapshots. A snapshot holds its messages plus settings, labels, filters, blocked senders and contacts, and one is taken automatically on the schedule set in **Advanced → Backups**, where you can also turn automatic snapshots off and choose how many successful ones to keep. **Restore** puts missing mail back without deleting anything newer, and reapplies those rules; **Download** gives you a self-contained ZIP you can keep off-site. The activity log records who changed what, filters by action, person, target and date, and downloads as CSV or JSON.
 
 ## On your phone and desktop
 

@@ -18,15 +18,19 @@ directory around it.
 
 ### Added
 
-- **Mailbox snapshots and restore.** Every mailbox gets a daily point-in-time
-  snapshot (03:00 UTC), and **Back up now** in *Manage mailboxes* queues one on
-  demand. A snapshot is a manifest plus an mbox and is self-contained: messages,
-  labels, colours, filters, blocked senders, saved contacts and mailbox
-  settings. The newest 14 are kept. **Restore** merges missing mail back without
+- **Mailbox snapshots and restore.** Every mailbox gets a scheduled point-in-time
+  snapshot (03:00 UTC by default), and **Back up now** in *Manage mailboxes*
+  queues one on demand. A snapshot is a manifest plus an mbox and is
+  self-contained: messages, labels, colours, filters, blocked senders, saved
+  contacts and mailbox settings. **Restore** merges missing mail back without
   deleting newer mail, remaps filter labels and reapplies the manifest; it runs
   as an import job, so progress, pause, resume and cancel work as usual. A
   snapshot downloads as a ZIP for off-site storage, and the docs explain the
   Durable Object point-in-time recovery path and its limits.
+- **Configurable backup schedule.** Advanced → Backups sets whether automatic
+  snapshots run, the UTC hour they run, and how many successful snapshots each
+  mailbox keeps. The Worker checks once an hour and only the selected hour takes
+  snapshots; manual backups ignore the schedule.
 - **Complete audit coverage.** The activity log now records mailbox settings,
   labels, filters, imports and exports, downloaded messages and attachments,
   webhook tests and delivery retries, snapshot creation/download/deletion,
@@ -38,8 +42,9 @@ directory around it.
 
 - A mailbox snapshot's mbox carries `X-Mailbox-Received-At`, so a restore keeps
   the original arrival time instead of approximating it from the `Date` header.
-- `wrangler.jsonc` adds the daily snapshot cron. Existing installs get it on the
-  next deploy; a manual backup works immediately.
+- `wrangler.jsonc` now wakes the Worker once an hour (`0 * * * *`) so the
+  schedule chosen in Advanced can take effect without another deploy. Existing
+  installs get it on the next deploy; a manual backup works immediately.
 
 ### Deliberate limits
 

@@ -8,8 +8,5 @@ export function mailboxBackupKeys(mailboxId: string, backupId: string) {
 	};
 }
 
-/** How many finished snapshots one mailbox keeps. Older ones are pruned after each run. */
-export const MAILBOX_BACKUP_KEEP = 14;
-
-/** Automatic snapshots run the cron once a day; a manual one doesn't reset the clock. */
+/** Automatic snapshots run once a day; a manual one doesn't reset the clock. */
 export const MAILBOX_BACKUP_INTERVAL_MS = 20 * 60 * 60 * 1000;

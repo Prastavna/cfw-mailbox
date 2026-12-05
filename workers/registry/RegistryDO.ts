@@ -12,13 +12,14 @@ import type {
 	Mailbox,
 	MailboxAccess,
 	MailboxBackup,
+	MailboxBackupSettings,
 	MailboxBackupTrigger,
 	MailboxRole,
 	Member,
 	RestoreResult,
 	Scope,
 } from "../../shared/api";
-import { BACKUP_FORMAT } from "../../shared/api";
+import { BACKUP_FORMAT, DEFAULT_MAILBOX_BACKUP_SETTINGS, MAILBOX_BACKUP_KEEP_MAX, MAILBOX_BACKUP_KEEP_MIN } from "../../shared/api";
 import {
 	type WebhookDelivery,
 	type WebhookDeliverySummary,
@@ -43,7 +44,7 @@ import {
 	webhookHeaders,
 } from "../webhooks/delivery";
 import { webhookTransport } from "../webhooks/transport";
-import { MAILBOX_BACKUP_INTERVAL_MS, MAILBOX_BACKUP_KEEP, mailboxBackupKeys } from "../backup/keys";
+import { MAILBOX_BACKUP_INTERVAL_MS, mailboxBackupKeys } from "../backup/keys";
 import {
 	aliases,
 	apiTokens,
@@ -171,6 +172,18 @@ export class RegistryDO extends DurableObject<Env> {
 
 	// ---- Mailbox snapshots -----------------------------------------------
 
+	/** The deployment-wide schedule and retention, from Advanced → Backups. */
+	async getBackupSettings(): Promise<MailboxBackupSettings> {
+		const stored = await this.ctx.storage.get<Partial<MailboxBackupSettings>>("backup:settings");
+		return normalizeBackupSettings(stored ?? null);
+	}
+
+	async setBackupSettings(input: Partial<MailboxBackupSettings>): Promise<MailboxBackupSettings> {
+		const settings = normalizeBackupSettings(input);
+		await this.ctx.storage.put("backup:settings", settings);
+		return settings;
+	}
+
 	/** Snapshots for one mailbox, newest first. */
 	async listMailboxBackups(mailboxId: string): Promise<MailboxBackup[]> {
 		return this.db
@@ -235,11 +248,15 @@ export class RegistryDO extends DurableObject<Env> {
 	}
 
 	/**
-	 * The cron path: one queued snapshot per mailbox whose newest successful one
-	 * is a day old. Returns how many were queued.
+	 * The cron path: at the configured UTC hour, queue one snapshot per mailbox
+	 * whose newest successful one is a day old. Returns how many were queued.
 	 */
 	async enqueueScheduledBackups(): Promise<number> {
 		const now = Date.now();
+		const settings = await this.getBackupSettings();
+		if (!settings.enabled) return 0;
+		// The cron wakes every hour; only the selected hour takes snapshots.
+		if (new Date(now).getUTCHours() !== settings.hourUtc) return 0;
 		this.expireStaleBackups(now);
 		let queued = 0;
 		for (const mailbox of this.db.select({ id: mailboxes.id }).from(mailboxes).all()) {
@@ -339,6 +356,7 @@ export class RegistryDO extends DurableObject<Env> {
 
 	/** Keeps the newest successful snapshots; older finished ones are removed with their objects. */
 	private async pruneMailboxBackups(mailboxId: string): Promise<void> {
+		const settings = await this.getBackupSettings();
 		const rows = this.db
 			.select()
 			.from(mailboxBackups)
@@ -350,7 +368,7 @@ export class RegistryDO extends DurableObject<Env> {
 		let done = 0;
 		let failed = 0;
 		for (const row of rows) {
-			if (row.status === "done" && done++ < MAILBOX_BACKUP_KEEP) keep.add(row.id);
+			if (row.status === "done" && done++ < settings.keep) keep.add(row.id);
 			// Keep a few recent failures so an operator can see why, without letting them crowd out good snapshots.
 			else if (row.status === "failed" && failed++ < 5) keep.add(row.id);
 		}
@@ -1716,6 +1734,19 @@ function failedAttempt(deliveryId: string, error: string): WebhookAttemptResult 
 		final: true,
 		nextAttemptAt: null,
 		endpointDisabled: false,
+	};
+}
+
+/** Clamps stored or submitted settings to what the scheduler can honour. */
+function normalizeBackupSettings(input: Partial<MailboxBackupSettings> | null): MailboxBackupSettings {
+	const clamp = (value: unknown, min: number, max: number, fallback: number) => {
+		const n = typeof value === "number" ? value : Number(value);
+		return Number.isInteger(n) ? Math.min(max, Math.max(min, n)) : fallback;
+	};
+	return {
+		enabled: typeof input?.enabled === "boolean" ? input.enabled : DEFAULT_MAILBOX_BACKUP_SETTINGS.enabled,
+		hourUtc: clamp(input?.hourUtc, 0, 23, DEFAULT_MAILBOX_BACKUP_SETTINGS.hourUtc),
+		keep: clamp(input?.keep, MAILBOX_BACKUP_KEEP_MIN, MAILBOX_BACKUP_KEEP_MAX, DEFAULT_MAILBOX_BACKUP_SETTINGS.keep),
 	};
 }
 

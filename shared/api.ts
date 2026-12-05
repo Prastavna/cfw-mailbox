@@ -99,6 +99,7 @@ export const AUDIT_ACTIONS = [
 	"webhook.tested",
 	"webhook.delivery_retried",
 	"backup.created",
+	"backup.settings",
 	"backup.deleted",
 	"backup.downloaded",
 	"backup.restored",
@@ -238,6 +239,25 @@ export interface MailboxBackupManifest {
 
 export type MailboxBackupStatus = "queued" | "running" | "done" | "failed";
 export type MailboxBackupTrigger = "manual" | "scheduled";
+
+/** Deployment-wide snapshot schedule, configured in Advanced → Backups. */
+export interface MailboxBackupSettings {
+	/** Off stops automatic snapshots; Back up now still works. */
+	enabled: boolean;
+	/** UTC hour, 0–23. Snapshots run at the top of that hour. */
+	hourUtc: number;
+	/** Successful snapshots kept per mailbox. */
+	keep: number;
+}
+
+export const MAILBOX_BACKUP_KEEP_MIN = 1;
+export const MAILBOX_BACKUP_KEEP_MAX = 90;
+
+export const DEFAULT_MAILBOX_BACKUP_SETTINGS: MailboxBackupSettings = {
+	enabled: true,
+	hourUtc: 3,
+	keep: 14,
+};
 
 /** One point-in-time snapshot of a mailbox, kept in R2 and listed in the directory. */
 export interface MailboxBackup {

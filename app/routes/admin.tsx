@@ -641,8 +641,8 @@ function MailboxBackups({ mailbox }: { mailbox: Mailbox }) {
 		<div className="border-t bg-mail-canvas/50 px-9 py-3">
 			<p className="text-muted-foreground mb-2 flex items-center gap-1.5 text-xs">
 				<Download className="size-3.5" aria-hidden /> Point-in-time snapshots: messages as mbox plus settings, labels, filters,
-				blocked senders and contacts. One runs daily; the newest 14 are kept. Restores add missing mail and never delete newer
-				mail.
+				blocked senders and contacts. The schedule and retention are set in Advanced → Backups; Restores add missing mail and
+				never delete newer mail.
 			</p>
 			<ul className="mb-3 flex flex-col gap-1">
 				{backups?.length === 0 && <li className="text-muted-foreground text-sm">No snapshots yet.</li>}
@@ -857,6 +857,7 @@ const AUDIT_LABELS: Record<AuditEntry["action"], string> = {
 	"webhook.tested": "Tested a webhook",
 	"webhook.delivery_retried": "Retried a webhook delivery",
 	"backup.created": "Created a snapshot",
+	"backup.settings": "Changed the backup schedule",
 	"backup.deleted": "Deleted a snapshot",
 	"backup.downloaded": "Downloaded a backup",
 	"backup.restored": "Restored a backup",

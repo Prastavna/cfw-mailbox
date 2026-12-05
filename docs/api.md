@@ -28,6 +28,8 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | POST | `/api/admin/update/seen` `{version}` | admin: clears the Advanced dot for that release |
 | GET | `/api/admin/audit?limit=100&action=&actor=&target=&q=&since=&until=&before=` | admin: the newest administrative changes (actor, action, target, non-secret detail), filtered and at most 5000 |
 | GET | `/api/admin/audit/export?format=csv\|json&…` | admin: the same filtered log as a downloadable file |
+| GET | `/api/admin/backups/settings` | admin: the deployment-wide snapshot schedule (`enabled`, `hourUtc`, `keep`) |
+| PUT | `/api/admin/backups/settings` `{enabled?, hourUtc?, keep?}` | admin: saves the schedule; `hourUtc` is 0–23 and `keep` is 1–90 |
 | GET | `/api/admin/mailboxes/:id/backups` | admin: point-in-time snapshots for one mailbox, newest first |
 | POST | `/api/admin/mailboxes/:id/backups` | admin: queues a manual snapshot; answers `202 {backup}` (an active snapshot is returned instead of starting a second) |
 | GET | `/api/admin/mailboxes/:id/backups/:backupId/download` | admin: the snapshot as a ZIP of `manifest.json` and `messages.mbox` |
@@ -226,7 +228,7 @@ Imported mail keeps its original `Date` and Message-ID, threads by `In-Reply-To`
 
 ## Mailbox snapshots and restore
 
-A snapshot is self-contained: `manifest.json` (settings, user labels, filters, blocked senders, saved contacts and counts) plus `messages.mbox` (every message except drafts and the outbox, with `X-Mailbox-Labels` and `X-Mailbox-Received-At` headers). It is stored in R2 under `backups/<mailbox>/<backup>/`. The Worker queues one automatic snapshot per mailbox a day at 03:00 UTC and keeps the newest 14; **Back up now** on the admin page queues one manually. A mailbox never has two queued or running snapshots.
+A snapshot is self-contained: `manifest.json` (settings, user labels, filters, blocked senders, saved contacts and counts) plus `messages.mbox` (every message except drafts and the outbox, with `X-Mailbox-Labels` and `X-Mailbox-Received-At` headers). It is stored in R2 under `backups/<mailbox>/<backup>/`. `GET/PUT /api/admin/backups/settings` sets the deployment-wide schedule: automatic snapshots on or off, the UTC hour they run, and how many successful snapshots to keep (14 by default). The Worker wakes hourly and only the selected hour takes snapshots; **Back up now** on the admin page queues one manually. A mailbox never has two queued or running snapshots.
 
 `POST /api/admin/mailboxes/:id/backups/:backupId/restore` merges rather than replaces: messages are imported through the ordinary job path and de-duplicated by Message-ID, so mail that arrived after the snapshot stays, and a second restore adds nothing. With `metadata: true` (the default) it also puts back the manifest's mailbox settings, user labels and colours, filters (old label IDs are mapped to the restored ones), blocked senders and saved contacts. The restore is an import job, so its progress is at `GET /api/mailboxes/:id/imports/:importId` and it can be paused or cancelled; cancelling never deletes the snapshot. The mbox is not deleted when the job finishes.
 

@@ -1,16 +1,17 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { KeyRound, RefreshCw, Upload, Webhook } from "lucide-react";
+import { Archive, KeyRound, RefreshCw, Upload, Webhook } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { UpdateInfo } from "../../shared/api";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/components/ui/tabs";
 import { useMailboxContext } from "~/lib/mailbox-context";
 import { ApiTokensPanel } from "~/components/advanced/ApiTokensPanel";
+import { BackupSettingsPanel } from "~/components/advanced/BackupSettingsPanel";
 import { ImportPanel } from "~/components/advanced/ImportPanel";
 import { UpdatePanel } from "~/components/advanced/UpdatePanel";
 import { WebhooksPanel } from "~/components/advanced/WebhooksPanel";
 import { apiFetch, queryKeys, useUpdateStatus } from "~/lib/api";
 
-type AdvancedTab = "import" | "tokens" | "webhooks" | "update";
+type AdvancedTab = "import" | "tokens" | "webhooks" | "backups" | "update";
 
 /**
  * /mail/:mailboxId/advanced: the deployment-facing corner of a mailbox.
@@ -73,6 +74,11 @@ export default function AdvancedRoute() {
 							</TabsTrigger>
 						)}
 						{admin && (
+							<TabsTrigger value="backups" className="gap-1.5 rounded-t-md rounded-b-none px-3 py-2">
+								<Archive className="size-4" aria-hidden /> Backups
+							</TabsTrigger>
+						)}
+						{admin && (
 							<TabsTrigger value="update" className="gap-1.5 rounded-t-md rounded-b-none px-3 py-2">
 								<RefreshCw className="size-4" aria-hidden /> Update
 							</TabsTrigger>
@@ -98,6 +104,11 @@ export default function AdvancedRoute() {
 					{admin && (
 						<TabsContent value="webhooks" className="mt-0">
 							<WebhooksPanel mailboxId={mailbox.id} />
+						</TabsContent>
+					)}
+					{admin && (
+						<TabsContent value="backups" className="mt-0">
+							<BackupSettingsPanel />
 						</TabsContent>
 					)}
 					{admin && (
