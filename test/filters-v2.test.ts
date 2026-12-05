@@ -1,8 +1,9 @@
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { MailFilter, ThreadPage } from "../shared/api";
+import type { CreateApiTokenResponse, MailFilter, ThreadPage } from "../shared/api";
 import { handleInbound } from "../workers/email/inbound";
 import { transport } from "../workers/email/outbound";
+import { getRegistry } from "../workers/registry/RegistryDO";
 import { eml, inbound, makeMailbox } from "./helpers";
 
 const BASE = "http://localhost";
@@ -102,5 +103,41 @@ describe("forwarding filters", () => {
 		expect((await filter("from:news@example.test", { forwardTo: "archive@else.test" })).status).toBe(201);
 		expect(outbox).toHaveLength(0);
 		expect(await subjects("INBOX")).toEqual(["Old"]);
+	});
+
+	it("stops a removed member's forwarding rule", async () => {
+		const { mb, api, deliver } = await setup();
+		const member = `member-${crypto.randomUUID().slice(0, 8)}@else.test`;
+		expect((await getRegistry(env).setMember(mb.id, member, "member")).ok).toBe(true);
+		const token = (
+			await (
+				await send("/api/tokens", {
+					name: "Member filters",
+					email: member,
+					scopes: ["mail:organize"],
+					mailboxIds: [mb.id],
+				})
+			).json<CreateApiTokenResponse>()
+		).token;
+
+		const created = await call(`${api}/filters`, {
+			method: "POST",
+			headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+			body: JSON.stringify({ query: "from:news@example.test", actions: { forwardTo: "archive@else.test" } }),
+		});
+		expect(created.status).toBe(201);
+		const filterId = (await created.json<{ filter: MailFilter }>()).filter.id;
+
+		await deliver({ subject: "Before removal", messageId: "fw4@x.test", from: "News <news@example.test>", text: "Hi" });
+		expect(outbox).toHaveLength(1);
+
+		// Losing membership pauses the rule and removes its external destination.
+		expect((await call(`/api/admin/mailboxes/${mb.id}/members/${encodeURIComponent(member)}`, { method: "DELETE" })).status).toBe(204);
+		const filters = await get<MailFilter[]>(`${api}/filters`);
+		expect(filters.find((f) => f.id === filterId)).toMatchObject({ enabled: false, actions: { forwardTo: null } });
+
+		outbox = [];
+		await deliver({ subject: "After removal", messageId: "fw5@x.test", from: "News <news@example.test>", text: "Hi" });
+		expect(outbox).toHaveLength(0);
 	});
 });

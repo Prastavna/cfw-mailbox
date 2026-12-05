@@ -712,8 +712,8 @@ export class MailboxDO extends DurableObject<Env> {
 		const screening = this.screenerEnabled();
 		const own = screening ? await this.ownAddresses() : null;
 		const senderIsLocal = screening ? !!(await getRegistry(this.env).resolveAddress(input.from.address)) : false;
-		/** Addresses a matching filter wants a copy sent to; sent after the transaction commits. */
-		let forwardTo: string[] = [];
+		/** Addresses a matching filter wants a copy sent to, and who saved the rule; sent after the transaction commits. */
+		let forwardTo: { to: string; author: string | null }[] = [];
 		/** Set when a filter routed this message to somebody, told about after the commit. */
 		let autoAssigned: { threadId: string; to: string; subject: string } | null = null;
 		const result = this.ctx.storage.transactionSync((): IngestResult => {
@@ -796,7 +796,7 @@ export class MailboxDO extends DurableObject<Env> {
 
 		if (result.status === "stored") {
 			this.broadcast({ type: "threads.changed", threadIds: [result.threadId, ...(result.merged ?? [])] });
-			if (forwardTo.length) await this.forwardCopies(input.id, forwardTo);
+			if (forwardTo.length) await this.forwardCopies(input.id, await this.authorizedForwardTargets(forwardTo));
 			if (autoAssigned && !input.imported) await this.announceAssignment(autoAssigned);
 			// A filter may have sent it to Trash, which starts the 30-day clock.
 			await this.scheduleAlarm();
@@ -2191,15 +2191,27 @@ export class MailboxDO extends DurableObject<Env> {
 		return ids;
 	}
 
-	/** Stops filters routing to somebody who can no longer work in the mailbox. */
+	/**
+	 * Stops a member's filters from outliving their access: rules they authored
+	 * are paused and lose every externally directed action (forwarding and
+	 * routing), and any rule routing mail to them no longer does.
+	 */
 	async clearFilterAssignments(address: string): Promise<number> {
 		const wanted = normalizeAddress(address);
-		const rows = this.sql.exec<{ id: string; actions: string }>("SELECT id, actions FROM filters").toArray();
+		const rows = this.sql
+			.exec<{ id: string; actions: string; created_by: string | null }>("SELECT id, actions, created_by FROM filters")
+			.toArray();
 		let changed = 0;
 		for (const row of rows) {
 			const actions = normalizeFilterActions(JSON.parse(row.actions));
-			if (actions.assignTo !== wanted) continue;
-			actions.assignTo = null;
+			const authored = !!row.created_by && normalizeAddress(row.created_by) === wanted;
+			const assigned = actions.assignTo === wanted;
+			if (!authored && !assigned) continue;
+			if (assigned) actions.assignTo = null;
+			if (authored) {
+				actions.forwardTo = null;
+				this.sql.exec("UPDATE filters SET enabled = 0 WHERE id = ?", row.id);
+			}
 			this.sql.exec("UPDATE filters SET actions = ? WHERE id = ?", JSON.stringify(actions), row.id);
 			changed++;
 		}
@@ -5196,7 +5208,12 @@ export class MailboxDO extends DurableObject<Env> {
 		return ok({ query: query.trim(), actions: normalized });
 	}
 
-	async createFilter(query: string, actions: FilterActions, applyToExisting: boolean): Promise<Result<{ filter: MailFilter; applied: number }>> {
+	async createFilter(
+		query: string,
+		actions: FilterActions,
+		applyToExisting: boolean,
+		createdBy: string | null = null,
+	): Promise<Result<{ filter: MailFilter; applied: number }>> {
 		const checked = this.checkFilter(query, actions);
 		if (!checked.ok) return checked;
 		const normalized = checked.value.actions;
@@ -5213,12 +5230,13 @@ export class MailboxDO extends DurableObject<Env> {
 			createdAt: Date.now(),
 		};
 		this.sql.exec(
-			"INSERT INTO filters (id, query, actions, enabled, position, created_at) VALUES (?, ?, ?, 1, ?, ?)",
+			"INSERT INTO filters (id, query, actions, enabled, position, created_at, created_by) VALUES (?, ?, ?, 1, ?, ?, ?)",
 			filter.id,
 			filter.query,
 			JSON.stringify(normalized),
 			filter.position,
 			filter.createdAt,
+			createdBy ? normalizeAddress(createdBy) : null,
 		);
 
 		let applied = 0;
@@ -5365,8 +5383,15 @@ export class MailboxDO extends DurableObject<Env> {
 	 * happens after the transaction, because it uses the network. Call inside a
 	 * transaction.
 	 */
-	private applyFilters(messageId: string): { forwards: string[]; assigned: { threadId: string; to: string; subject: string } | null } {
-		const filters = this.sql.exec<{ query: string; actions: string }>("SELECT query, actions FROM filters WHERE enabled = 1 ORDER BY position, created_at, rowid").toArray();
+	private applyFilters(messageId: string): {
+		forwards: { to: string; author: string | null }[];
+		assigned: { threadId: string; to: string; subject: string } | null;
+	} {
+		const filters = this.sql
+			.exec<{ query: string; actions: string; created_by: string | null }>(
+				"SELECT query, actions, created_by FROM filters WHERE enabled = 1 ORDER BY position, created_at, rowid",
+			)
+			.toArray();
 		const thread = this.sql
 			.exec<{ id: string; subject: string }>(
 				"SELECT t.id, t.subject FROM threads t JOIN messages m ON m.thread_id = t.id WHERE m.id = ?",
@@ -5374,7 +5399,7 @@ export class MailboxDO extends DurableObject<Env> {
 			)
 			.toArray()[0];
 		const now = Date.now();
-		const forwards: string[] = [];
+		const forwards: { to: string; author: string | null }[] = [];
 		let assigned: { threadId: string; to: string; subject: string } | null = null;
 		for (const f of filters) {
 			if (!this.filterMatches(f.query, messageId)) continue;
@@ -5389,7 +5414,12 @@ export class MailboxDO extends DurableObject<Env> {
 				);
 			}
 			for (const l of remove) this.sql.exec("DELETE FROM message_labels WHERE message_id = ? AND label_id = ?", messageId, l);
-			if (actions.forwardTo && !forwards.includes(actions.forwardTo)) forwards.push(actions.forwardTo);
+			if (actions.forwardTo) {
+				const to = normalizeAddress(actions.forwardTo);
+				if (to && !forwards.some((target) => target.to === to)) {
+					forwards.push({ to, author: f.created_by ? normalizeAddress(f.created_by) : null });
+				}
+			}
 			// Routing only fills a conversation nobody owns yet, and the first matching
 			// rule wins; a reply must not steal work from the person already on it.
 			if (actions.assignTo && thread && !assigned) {
@@ -5403,6 +5433,27 @@ export class MailboxDO extends DurableObject<Env> {
 			}
 		}
 		return { forwards, assigned };
+	}
+
+	/**
+	 * Re-checks a forwarding rule's author at delivery time, mirroring the
+	 * queued-send check: a rule saved by somebody who has since lost access
+	 * stops forwarding even if its removal handler did not run.
+	 */
+	private async authorizedForwardTargets(targets: { to: string; author: string | null }[]): Promise<string[]> {
+		const mailboxId = this.ctx.id.name;
+		if (!mailboxId || !targets.length) return [];
+		const registry = getRegistry(this.env);
+		const admins = adminEmails(this.env);
+		const allowed: string[] = [];
+		for (const target of targets) {
+			if (target.author) {
+				const role = await registry.roleFor(mailboxId, target.author, admins.has(target.author));
+				if (!role || role === "viewer") continue;
+			}
+			allowed.push(target.to);
+		}
+		return allowed;
 	}
 
 	/**

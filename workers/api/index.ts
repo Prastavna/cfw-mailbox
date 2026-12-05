@@ -1551,7 +1551,9 @@ mailbox.post("/filters", async (c) => {
 	const { query, actions, applyToExisting } = await parseBody(c.req.raw, FilterBody);
 	const mailboxId = c.req.param("mailboxId")!;
 	await checkFilterAssignee(c, actions);
-	const result = unwrap(await mailboxStub(c).createFilter(query, actions, applyToExisting));
+	const result = unwrap(
+		await mailboxStub(c).createFilter(query, actions, applyToExisting, c.get("identity").email),
+	);
 	await audit(c, "filter.created", result.filter.id, {
 		mailboxId,
 		query: result.filter.query.slice(0, 300),
