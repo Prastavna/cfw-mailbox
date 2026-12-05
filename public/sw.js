@@ -199,6 +199,27 @@ function notificationFor(data) {
 			},
 		};
 	}
+	if (data?.type === "snooze") {
+		const thread = data.threadId ? `/inbox/${encodeURIComponent(data.threadId)}` : "/inbox";
+		return {
+			title: String(data.title || "Snoozed mail is back"),
+			options: {
+				body: String(data.body ?? ""),
+				tag: data.threadId ? `thread:${data.threadId}` : `snooze:${data.mailboxId}`,
+				data: { url: `/mail/${encodeURIComponent(data.mailboxId)}${thread}` },
+			},
+		};
+	}
+	if (data?.type === "approval") {
+		return {
+			title: String(data.title || "Approval needed"),
+			options: {
+				body: String(data.body ?? ""),
+				tag: `approval:${data.approvalId}`,
+				data: { url: `/mail/${encodeURIComponent(data.mailboxId)}/approvals` },
+			},
+		};
+	}
 	return {
 		title: String(data?.title || "Mail"),
 		options: { body: String(data?.body ?? ""), tag: "test", data: { url: "/" } },

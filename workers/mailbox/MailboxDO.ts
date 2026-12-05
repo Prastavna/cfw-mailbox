@@ -89,6 +89,7 @@ import {
 import type { WebhookEvent, WebhookEventData, WebhookEventDetail, WebhookEventType, WebhookFolder } from "../../shared/webhooks";
 import { DELIVERY_WEBHOOK_TYPES } from "../webhooks/delivery";
 import { webhookEnqueue } from "../webhooks/registry-client";
+import { notifyApproval, notifySnoozed } from "../push/notify";
 
 /** Everything needed to store one message. Blobs are already in R2. */
 export interface IngestInput {
@@ -2772,7 +2773,28 @@ export class MailboxDO extends DurableObject<Env> {
 			row.decided_at,
 			row.error,
 		);
-		return ok(this.detailOf(row)!);
+		const detail = this.detailOf(row)!;
+		const mailboxId = this.ctx.id.name;
+		if (mailboxId) {
+			const own = await this.ownAddresses();
+			if (own) {
+				// Waiting keeps a test (and an agent's response) honest about whether
+				// the notification went out; notifyApproval never throws.
+				await notifyApproval(
+					this.env,
+					{ id: mailboxId, address: own.address },
+					{ id: row.id, threadId: detail.threadId, subject: detail.subject, to: detail.to },
+				);
+			}
+		}
+		this.emitEvent(
+			"approval.requested",
+			row.draft_id,
+			{ approvalId: row.id, requestedBy: row.requested_by_token ?? row.requested_by },
+			row.id,
+		);
+		this.flushWebhooksSoon();
+		return ok(detail);
 	}
 
 	/** Editing a pending approval edits the draft behind it, so preview and send agree. */
@@ -2949,7 +2971,8 @@ export class MailboxDO extends DurableObject<Env> {
 	 * what's due and re-arms for the earliest next thing.
 	 */
 	async alarm(): Promise<void> {
-		this.wakeSnoozes();
+		const woken = this.wakeSnoozes();
+		if (woken.length) await this.notifySnoozeWake(woken);
 		this.pruneOutbox();
 		await this.purgeExpired();
 		const due = this.sql
@@ -3596,7 +3619,7 @@ export class MailboxDO extends DurableObject<Env> {
 		this.refreshThreadLabels(threadId);
 	}
 
-	private wakeSnoozes(): void {
+	private wakeSnoozes(): string[] {
 		const woken = this.ctx.storage.transactionSync(() => {
 			const due = this.sql
 				.exec<{ thread_id: string }>("SELECT thread_id FROM snoozes WHERE until <= ? LIMIT ?", Date.now(), MAX_BATCH)
@@ -3607,6 +3630,21 @@ export class MailboxDO extends DurableObject<Env> {
 			return ids;
 		});
 		if (woken.length) this.broadcast({ type: "threads.changed", threadIds: woken });
+		return woken;
+	}
+
+	private async notifySnoozeWake(threadIds: string[]): Promise<void> {
+		const mailboxId = this.ctx.id.name;
+		if (!mailboxId) return;
+		const own = await this.ownAddresses();
+		if (!own) return;
+		const threads = this.sql
+			.exec<{ id: string; subject: string }>(
+				"SELECT id, subject FROM threads WHERE id IN (SELECT value FROM json_each(?))",
+				JSON.stringify(threadIds),
+			)
+			.toArray();
+		await notifySnoozed(this.env, { id: mailboxId, address: own.address }, threads);
 	}
 
 	// ---- Emptying Trash and Spam ----------------------------------------------------

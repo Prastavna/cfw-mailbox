@@ -54,6 +54,23 @@ function fitPayload(payload: PushPayload): Uint8Array<ArrayBuffer> {
 	}
 }
 
+/** Encrypts a payload for every browser that subscribed to this mailbox. */
+async function notifyMailbox(
+	env: Env,
+	mailbox: { id: string; address: string },
+	payload: PushPayload,
+	options: { topic?: string; ttlSeconds?: number } = {},
+): Promise<void> {
+	const registry = getRegistry(env);
+	const targets = await registry.pushTargets(mailbox.id, [...adminEmails(env)]);
+	if (!targets.length) return;
+	const vapid = await registry.vapidKeys();
+	const outcomes = await Promise.all(
+		targets.map((target) => sendPush(target, payload, vapid, `mailto:${mailbox.address}`, options)),
+	);
+	await Promise.all(targets.map((target, i) => (outcomes[i] === "gone" ? registry.removePushSubscription(target.endpoint) : null)));
+}
+
 /**
  * Tells every browser subscribed to this mailbox that a message arrived. Never throws: a
  * notification that can't be sent must not fail delivery.
@@ -64,23 +81,78 @@ export async function notifyNewMail(
 	message: { threadId: string; from: EmailAddress; subject: string; snippet: string },
 ): Promise<void> {
 	try {
-		const registry = getRegistry(env);
-		const targets = await registry.pushTargets(mailbox.id, [...adminEmails(env)]);
-		if (!targets.length) return;
-		const vapid = await registry.vapidKeys();
-		const payload: PushPayload = {
-			type: "mail",
-			mailboxId: mailbox.id,
-			mailboxAddress: mailbox.address,
-			threadId: message.threadId,
-			title: message.from.name || message.from.address || "New message",
-			body: [message.subject || "(no subject)", message.snippet].filter(Boolean).join("\n"),
-		};
-		const outcomes = await Promise.all(
-			targets.map((t) => sendPush(t, payload, vapid, `mailto:${mailbox.address}`, { topic: message.threadId.replace(/-/g, "") })),
+		await notifyMailbox(
+			env,
+			mailbox,
+			{
+				type: "mail",
+				mailboxId: mailbox.id,
+				mailboxAddress: mailbox.address,
+				threadId: message.threadId,
+				title: message.from.name || message.from.address || "New message",
+				body: [message.subject || "(no subject)", message.snippet].filter(Boolean).join("\n"),
+			},
+			{ topic: message.threadId.replace(/-/g, "") },
 		);
-		await Promise.all(targets.map((t, i) => (outcomes[i] === "gone" ? registry.removePushSubscription(t.endpoint) : null)));
 	} catch (err) {
 		console.warn("New-mail notification failed", String(err));
+	}
+}
+
+/**
+ * Tells the mailbox's browsers that snoozed conversations came back. One
+ * conversation opens itself; several produce one summary notification.
+ */
+export async function notifySnoozed(
+	env: Env,
+	mailbox: { id: string; address: string },
+	threads: { id: string; subject: string }[],
+): Promise<void> {
+	if (!threads.length) return;
+	try {
+		const one = threads.length === 1 ? threads[0]! : null;
+		const payload: PushPayload = {
+			type: "snooze",
+			mailboxId: mailbox.id,
+			mailboxAddress: mailbox.address,
+			threadId: one?.id ?? null,
+			title: one ? one.subject || "(no subject)" : `${threads.length} snoozed conversations are back`,
+			body: one
+				? "This conversation is back in your Inbox."
+				: threads
+						.slice(0, 3)
+						.map((thread) => thread.subject || "(no subject)")
+						.join("\n"),
+		};
+		await notifyMailbox(env, mailbox, payload, { topic: one ? one.id.replace(/-/g, "") : `snooze-${mailbox.id}` });
+	} catch (err) {
+		console.warn("Snooze notification failed", String(err));
+	}
+}
+
+/** Tells the mailbox's browsers that an agent's send is waiting for a person. */
+export async function notifyApproval(
+	env: Env,
+	mailbox: { id: string; address: string },
+	approval: { id: string; threadId: string | null; subject: string; to: EmailAddress[] },
+): Promise<void> {
+	try {
+		const recipients = approval.to.map((address) => address.address).join(", ");
+		await notifyMailbox(
+			env,
+			mailbox,
+			{
+				type: "approval",
+				mailboxId: mailbox.id,
+				mailboxAddress: mailbox.address,
+				approvalId: approval.id,
+				threadId: approval.threadId,
+				title: "Approval needed",
+				body: [approval.subject || "(no subject)", recipients ? `To: ${recipients}` : ""].filter(Boolean).join("\n"),
+			},
+			{ topic: `approval-${approval.id}` },
+		);
+	} catch (err) {
+		console.warn("Approval notification failed", String(err));
 	}
 }

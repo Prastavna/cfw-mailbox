@@ -12,6 +12,7 @@ export const WEBHOOK_EVENT_TYPES = [
 	"message.bounced",
 	"message.opened",
 	"message.clicked",
+	"approval.requested",
 ] as const;
 
 export type WebhookEventType = (typeof WEBHOOK_EVENT_TYPES)[number];
@@ -23,6 +24,7 @@ export const WEBHOOK_EVENT_INFO: Record<WebhookEventType, { label: string; descr
 	"message.bounced": { label: "Bounced", description: "A delivery report says the message could not be delivered." },
 	"message.opened": { label: "Opened", description: "The tracking pixel of a sent message was fetched." },
 	"message.clicked": { label: "Link clicked", description: "Someone followed a tracked link in a sent message." },
+	"approval.requested": { label: "Approval requested", description: "An API token's send is waiting for a person to approve it." },
 };
 
 /** The folder a message is in, as a single word for consumers. */
@@ -39,6 +41,10 @@ export interface WebhookEventDetail {
 	url?: string;
 	/** What Email Service called the sent message. */
 	providerMessageId?: string;
+	/** The held send an `approval.requested` event is about. */
+	approvalId?: string;
+	/** The token (or legacy MCP label) that asked to send. */
+	requestedBy?: string;
 }
 
 /** The message a webhook event is about. */

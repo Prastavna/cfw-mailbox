@@ -119,7 +119,7 @@ With `screener: true`, mail from an unknown sender is filed under `SCREENER` ins
 
 ## Webhooks
 
-`POST /api/webhooks` accepts `events` as a non-empty subset of `message.received`, `message.sent`, `message.delivery_failed`, `message.bounced`, `message.opened` and `message.clicked`. `mailboxIds: []` (or omitted) follows every mailbox; otherwise the endpoint only hears about the listed mailboxes. The URL must be `https://` on port 443 and a public host name: IP literals, localhost, private names, `*.internal`, throwaway development hosts, and this deployment's own host are refused when the endpoint is saved and again before every attempt.
+`POST /api/webhooks` accepts `events` as a non-empty subset of `message.received`, `message.sent`, `message.delivery_failed`, `message.bounced`, `message.opened`, `message.clicked` and `approval.requested`. `mailboxIds: []` (or omitted) follows every mailbox; otherwise the endpoint only hears about the listed mailboxes. The URL must be `https://` on port 443 and a public host name: IP literals, localhost, private names, `*.internal`, throwaway development hosts, and this deployment's own host are refused when the endpoint is saved and again before every attempt.
 
 Every request is `POST` with a JSON body and these headers:
 
@@ -131,7 +131,7 @@ Every request is `POST` with a JSON body and these headers:
 | `X-Mailbox-Attempt` | `1` … `6` |
 | `X-Mailbox-Signature` | `v1=<hex HMAC-SHA256(secret, "<timestamp>.<raw body>")>` |
 
-The body is `{id, type, created_at, mailbox, data}`; `data` carries the message's IDs, sender, recipients, subject, snippet, attachment flag, labels, folder and spam flag, plus `detail` (`recipient`, `reason`, `url`, `providerMessageId`) where the event has one. It never contains the message body. A screened message still produces `message.received`, with `SCREENER` in `labels` and `folder: "screener"`; mail from a blocked sender produces no event.
+The body is `{id, type, created_at, mailbox, data}`; `data` carries the message's IDs, sender, recipients, subject, snippet, attachment flag, labels, folder and spam flag, plus `detail` (`recipient`, `reason`, `url`, `providerMessageId`, `approvalId`, `requestedBy`) where the event has one. It never contains the message body. A screened message still produces `message.received`, with `SCREENER` in `labels` and `folder: "screener"`; mail from a blocked sender produces no event. An `approval.requested` event describes the held draft (`data.id` is the draft's message ID) with `detail.approvalId` and `detail.requestedBy`.
 
 A `2xx` settles the delivery. Anything else is retried after 1 minute, 5 minutes, 30 minutes, 2 hours and 6 hours, then marked `failed`. An endpoint disables itself after 20 consecutive failed attempts spread over at least 12 hours; a success resets the streak.
 

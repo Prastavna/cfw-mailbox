@@ -136,7 +136,7 @@ Mail is an installable web app. Chrome and Edge offer **Install** in the address
 
 Settings → **This device** holds settings that are yours alone and only apply to the browser you're in:
 
-- **New mail notifications** for this mailbox, even when Mail is closed. You're notified about messages that land unread in the Inbox, not ones a filter archives, deletes or marks as read. Use **Send a test notification** to check it works. On iPhone and iPad, notifications only work in the installed app (iOS 16.4 or later).
+- **Notifications** for this mailbox, even when Mail is closed: new mail that lands unread in the Inbox (not mail a filter archives, deletes or marks as read), snoozed conversations coming back, and an API token's send waiting under **Approvals**. Use **Send a test notification** to check it works. On iPhone and iPad, notifications only work in the installed app (iOS 16.4 or later).
 - **Offline mail** keeps your newest 50 Inbox conversations, and everything you open, on this device, so you can read them without a connection. It refreshes every few minutes while you're online. Turning it off deletes what was saved, and signing in as someone else in the same browser starts afresh. Don't use it on a shared computer. Writing and other changes still need a connection.
 
 ### Keyboard shortcuts

@@ -570,6 +570,25 @@ export type PushPayload =
 			/** Subject, then a line of the message. */
 			body: string;
 	  }
+	| {
+			type: "snooze";
+			mailboxId: string;
+			mailboxAddress: string;
+			/** The conversation that came back, or null when several did. */
+			threadId: string | null;
+			title: string;
+			body: string;
+	  }
+	| {
+			type: "approval";
+			mailboxId: string;
+			mailboxAddress: string;
+			approvalId: string;
+			/** The draft's conversation, when it already has one. */
+			threadId: string | null;
+			title: string;
+			body: string;
+	  }
 	| { type: "test"; title: string; body: string };
 
 /** GET /api/push: what a browser needs to subscribe. */

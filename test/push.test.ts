@@ -1,7 +1,9 @@
 import { env, exports } from "cloudflare:workers";
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { PushConfig, PushPayload, PushSubscriptionState } from "../shared/api";
+import type { CreateApiTokenResponse, DraftDetail, PushConfig, PushPayload, PushSubscriptionState, ThreadPage } from "../shared/api";
 import { handleInbound } from "../workers/email/inbound";
+import { getMailbox } from "../workers/mailbox/MailboxDO";
 import { pushTransport } from "../workers/push/notify";
 import { encryptPayload, fromBase64Url, isAllowedPushEndpoint, toBase64Url, vapidAuthorization, generateVapidKeys } from "../workers/push/webpush";
 import { getRegistry } from "../workers/registry/RegistryDO";
@@ -194,5 +196,74 @@ describe("new-mail notifications", () => {
 		expect(sent[0]!.headers.get("authorization")).toContain("vapid t=");
 		const claims = JSON.parse(new TextDecoder().decode(fromBase64Url(sent[0]!.headers.get("authorization")!.split(/[ .,]/)[2]!)));
 		expect(claims.sub).toBe(`mailto:${TEST_ADMIN}`);
+	});
+});
+
+describe("mailbox activity notifications", () => {
+	it("notifies subscribers when a snoozed conversation comes back", async () => {
+		const mb = await makeMailbox();
+		const browser = await fakeBrowser();
+		await send("/api/push/subscription", { subscription: browser.subscription, mailboxIds: [mb.id] }, "PUT");
+		const { message } = inbound(eml({ to: mb.address, subject: "Later", messageId: "snooze-push@x.test", text: "Back soon" }), mb.address);
+		await handleInbound(message, env);
+
+		const page = await (await call(`/api/mailboxes/${mb.id}/threads?label=INBOX`)).json<ThreadPage>();
+		const threadId = page.threads[0]!.id;
+		expect((await send(`/api/mailboxes/${mb.id}/threads/snooze`, { threadIds: [threadId], until: Date.now() + 3_600_000 })).status).toBe(200);
+		sent = [];
+
+		await runInDurableObject(getMailbox(env, mb.id), (_instance, state) => state.storage.sql.exec("UPDATE snoozes SET until = 0"));
+		await runDurableObjectAlarm(getMailbox(env, mb.id));
+
+		expect(sent).toHaveLength(1);
+		expect(JSON.parse(await browser.decrypt(sent[0]!.body))).toMatchObject({
+			type: "snooze",
+			mailboxId: mb.id,
+			threadId,
+			title: "Later",
+		});
+	});
+
+	it("notifies subscribers when a token's send needs approval, and emits a webhook event", async () => {
+		const mb = await makeMailbox();
+		const browser = await fakeBrowser();
+		await send("/api/push/subscription", { subscription: browser.subscription, mailboxIds: [mb.id] }, "PUT");
+
+		const token = await (
+			await send("/api/tokens", {
+				name: "Agent",
+				email: TEST_ADMIN,
+				scopes: ["mail:read", "mail:draft", "mail:send"],
+			})
+		).json<CreateApiTokenResponse>();
+		const draft = await (
+			await send(`/api/mailboxes/${mb.id}/drafts`, {
+				to: [{ name: "Bob", address: "bob@else.test" }],
+				subject: "Held for review",
+				html: "<p>Body</p>",
+			})
+		).json<DraftDetail>();
+		const held = await call(`/api/mailboxes/${mb.id}/drafts/${draft.id}/send`, {
+			method: "POST",
+			headers: { authorization: `Bearer ${token.token}`, "content-type": "application/json" },
+			body: "{}",
+		});
+		expect(held.status).toBe(202);
+		const { approvalId } = await held.json<{ approvalId: string }>();
+
+		expect(sent).toHaveLength(1);
+		expect(JSON.parse(await browser.decrypt(sent[0]!.body))).toMatchObject({
+			type: "approval",
+			mailboxId: mb.id,
+			approvalId,
+			title: "Approval needed",
+			body: "Held for review\nTo: bob@else.test",
+		});
+
+		const events = (await getMailbox(env, mb.id).eventsSince(0)).events.map((row) => JSON.parse(row.payload) as { type: string; data: unknown });
+		expect(events.find((event) => event.type === "approval.requested")).toMatchObject({
+			type: "approval.requested",
+			data: { id: draft.id, subject: "Held for review", detail: { approvalId, requestedBy: "Agent" } },
+		});
 	});
 });
