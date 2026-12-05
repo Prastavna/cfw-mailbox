@@ -57,11 +57,11 @@ describe("audit coverage and filters", () => {
 			target: "big-detail",
 			detail: { big: "x".repeat(20_000), list: Array.from({ length: 200 }, (_, i) => i) },
 		});
-		const entries = await getRegistry(env).listAudit(200);
+		const entries: AuditEntry[] = await getRegistry(env).listAudit(200);
 		const big = entries.find((entry) => entry.target === "big-detail");
-		expect(typeof big?.detail?.big).toBe("string");
-		expect((big?.detail?.big as string).length).toBeLessThanOrEqual(513);
-		expect(big?.detail?.list).toHaveLength(20);
+		const bigText = typeof big?.detail?.big === "string" ? big.detail.big : "";
+		expect(bigText.length).toBeLessThanOrEqual(513);
+		expect(Array.isArray(big?.detail?.list) ? big.detail.list : []).toHaveLength(20);
 
 		// A row written before the fix (or by another writer) with broken JSON must
 		// not take the whole log down.
