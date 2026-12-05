@@ -7,6 +7,7 @@ import {
 	MAILBOX_BACKUP_FORMAT,
 	SCHEDULE_MARGIN_MS,
 	SEND_LIMITS,
+	IMPORT_LIMITS,
 	DEFAULT_RETENTION,
 	THREAD_MENTIONS_MAX,
 	THREAD_NOTES_MAX,
@@ -589,6 +590,8 @@ function toImportJob(row: ImportRow): ImportJob {
 
 /** The R2 multipart upload ID for a job still uploading (not a column: it is transient). */
 const IMPORT_UPLOAD_KEY = "import:upload:";
+/** An upload abandoned for this long is aborted and its parts removed. */
+const IMPORT_UPLOAD_TTL_MS = 24 * 60 * 60 * 1000;
 /** Messages and source bytes handled per alarm run; the next run continues from the cursor. */
 const IMPORT_BATCH_MESSAGES = 20;
 export const IMPORT_BATCH_BYTES = 4 * 1024 * 1024;
@@ -877,6 +880,8 @@ export class MailboxDO extends DurableObject<Env> {
 			now,
 		);
 		await this.ctx.storage.put(IMPORT_UPLOAD_KEY + id, upload.uploadId);
+		// Wake up in a day if the upload is abandoned, so its parts don't linger.
+		await this.scheduleAlarm();
 		return { job: toImportJob(this.importRow(id)!), uploadId: upload.uploadId };
 	}
 
@@ -888,12 +893,45 @@ export class MailboxDO extends DurableObject<Env> {
 		return { job: toImportJob(row), uploadId, r2Key: row.r2_key };
 	}
 
-	/** The upload is complete: queue the job and wake the alarm that reads it. */
+	/** The upload is complete: measure it, queue it and wake the alarm that reads it. */
 	async completeImport(id: string): Promise<Result<ImportJob>> {
 		const row = this.importRow(id);
 		if (!row) return fail("not_found", "Import not found");
 		if (row.status !== "uploading") return fail("conflict", "This upload was already finished");
-		this.sql.exec("UPDATE imports SET status = 'queued', updated_at = ? WHERE id = ?", Date.now(), id);
+		// The declared size in the create request is a client claim. R2 knows what
+		// was actually assembled, so enforce the per-kind cap on that measurement.
+		const head = await this.env.BUCKET.head(row.r2_key);
+		if (!head) {
+			this.sql.exec(
+				"UPDATE imports SET status = 'failed', error = ?, updated_at = ? WHERE id = ?",
+				"The uploaded file is missing. Start the import again.",
+				Date.now(),
+				id,
+			);
+			await this.ctx.storage.delete(IMPORT_UPLOAD_KEY + id);
+			return fail("not_found", "The uploaded file is missing. Start the import again.");
+		}
+		// A single .eml over 25 MB is still accepted and skipped by the job (an mbox
+		// may hold such a message); the job-level cap is what an oversized upload
+		// must not outrun.
+		const cap = row.kind === "zip" ? MAX_IMPORT_ZIP_BYTES : IMPORT_LIMITS.maxBytes;
+		if (head.size > cap) {
+			await this.env.BUCKET.delete(row.r2_key).catch(() => {});
+			await this.ctx.storage.delete(IMPORT_UPLOAD_KEY + id);
+			const message =
+				row.kind === "zip"
+					? "ZIP files can be at most 100 MB. Import the .eml files one by one instead."
+					: "Import files can be at most 2 GB.";
+			this.sql.exec(
+				"UPDATE imports SET status = 'failed', size = ?, error = ?, updated_at = ? WHERE id = ?",
+				head.size,
+				message,
+				Date.now(),
+				id,
+			);
+			return fail("too_large", message);
+		}
+		this.sql.exec("UPDATE imports SET status = 'queued', size = ?, updated_at = ? WHERE id = ?", head.size, Date.now(), id);
 		await this.ctx.storage.delete(IMPORT_UPLOAD_KEY + id);
 		await this.scheduleAlarm();
 		return ok(toImportJob(this.importRow(id)!));
@@ -947,6 +985,30 @@ export class MailboxDO extends DurableObject<Env> {
 
 	private importStillRunning(id: string): boolean {
 		return this.sql.exec<{ status: string }>("SELECT status FROM imports WHERE id = ?", id).toArray()[0]?.status === "running";
+	}
+
+	/** Aborts multipart uploads whose job has sat in `uploading` past the TTL. */
+	private async expireStalledUploads(): Promise<void> {
+		const cutoff = Date.now() - IMPORT_UPLOAD_TTL_MS;
+		const rows = this.sql
+			.exec<{ id: string; r2_key: string }>("SELECT id, r2_key FROM imports WHERE status = 'uploading' AND created_at < ?", cutoff)
+			.toArray();
+		for (const row of rows) {
+			const uploadId = await this.ctx.storage.get<string>(IMPORT_UPLOAD_KEY + row.id);
+			if (uploadId) {
+				await this.env.BUCKET.resumeMultipartUpload(row.r2_key, uploadId)
+					.abort()
+					.catch(() => {});
+			}
+			await this.env.BUCKET.delete(row.r2_key).catch(() => {});
+			await this.ctx.storage.delete(IMPORT_UPLOAD_KEY + row.id);
+			this.sql.exec(
+				"UPDATE imports SET status = 'cancelled', error = ?, updated_at = ? WHERE id = ? AND status = 'uploading'",
+				"The upload was not finished in time",
+				Date.now(),
+				row.id,
+			);
+		}
 	}
 
 	/**
@@ -1015,6 +1077,18 @@ export class MailboxDO extends DurableObject<Env> {
 
 	private async importEml(row: ImportRow, counters: { imported: number; skipped: number; failed: number }): Promise<void> {
 		if (parseCursor(row.cursor) > 0) {
+			await this.finishImport(row, "done");
+			return;
+		}
+		const head = await this.env.BUCKET.head(row.r2_key);
+		if (!head) {
+			await this.finishImport(row, "failed", "The uploaded file is missing. Start the import again.");
+			return;
+		}
+		// Check the stored size before reading the whole object into memory.
+		if (head.size > MAX_IMPORT_MESSAGE_BYTES) {
+			counters.skipped++;
+			this.writeImportProgress(row.id, head.size, counters);
 			await this.finishImport(row, "done");
 			return;
 		}
@@ -3951,21 +4025,32 @@ export class MailboxDO extends DurableObject<Env> {
 		for (const { id } of due) await this.deliver(id);
 		// A few personalized copies at a time; the next alarm carries on where this one stopped.
 		await this.processMailMergeBatch().catch((err) => console.warn("Mail merge batch failed", String(err)));
-		// A bounded import slice; the status (still running) re-arms the alarm for the rest.
+		// Abandoned uploads are aborted with their multipart parts, then a bounded
+		// import slice runs; its status re-arms the alarm for the rest.
+		await this.expireStalledUploads().catch((err) => console.warn("Import upload cleanup failed", String(err)));
 		await this.processImportBatch().catch((err) => console.warn("Import batch failed", String(err)));
 		await this.flushWebhookEvents().catch((err) => console.warn("Webhook fan-out failed", String(err)));
 		await this.scheduleAlarm();
 	}
 
 	private async scheduleAlarm(): Promise<void> {
-		const { send, snooze, purge, outbox, importing, merging } = this.sql
-			.exec<{ send: number | null; snooze: number | null; purge: number | null; outbox: number | null; importing: number; merging: number }>(
+		const { send, snooze, purge, outbox, importing, uploading, merging } = this.sql
+			.exec<{
+				send: number | null;
+				snooze: number | null;
+				purge: number | null;
+				outbox: number | null;
+				importing: number;
+				uploading: number | null;
+				merging: number;
+			}>(
 				`SELECT
 					(SELECT MIN(m.send_at) FROM messages m JOIN message_labels ml ON ml.message_id = m.id AND ml.label_id = 'OUTBOX') AS send,
 					(SELECT MIN(until) FROM snoozes) AS snooze,
 					(SELECT MIN(coalesce(added_at, 0)) FROM message_labels WHERE label_id IN ('TRASH', 'SPAM')) AS purge,
 					(SELECT MIN(created_at) FROM outbox_events) AS outbox,
 					EXISTS (SELECT 1 FROM imports WHERE status IN ('queued', 'running')) AS importing,
+					(SELECT MIN(created_at) FROM imports WHERE status = 'uploading') AS uploading,
 					EXISTS (
 						SELECT 1 FROM mail_merges m
 						WHERE m.cancelled_at IS NULL
@@ -3997,6 +4082,8 @@ export class MailboxDO extends DurableObject<Env> {
 			outbox === null ? null : outbox + OUTBOX_RETENTION_MS + 60_000,
 			// Run the next import slice now; the job re-arms itself until it finishes.
 			importing ? Date.now() : null,
+			// Abort an upload nobody finished, together with its multipart parts.
+			uploading === null ? null : uploading + IMPORT_UPLOAD_TTL_MS,
 			// Space merge batches so a long list doesn't go out in one burst.
 			merging ? Date.now() + MERGE_INTERVAL_MS : null,
 			retentionNext,

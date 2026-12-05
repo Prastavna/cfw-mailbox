@@ -387,6 +387,23 @@ describe("importing mail", () => {
 	});
 });
 
+describe("import size measurement", () => {
+	it("records the assembled object's size, not the client's declared size", async () => {
+		const mb = await makeMailbox();
+		const bytes = encode(eml({ to: mb.address, subject: "Measured", messageId: "measured@x.test" }));
+		const base = `/api/mailboxes/${mb.id}/imports`;
+		// The create request claims a single byte; the server must use the real object.
+		const created = await (await send(base, { kind: "eml", filename: "small.eml", size: 1 })).json<CreateImportResponse>();
+		const put = await call(`${base}/${created.importId}/parts/1`, { method: "PUT", body: bytes.slice().buffer as ArrayBuffer });
+		expect(put.status).toBe(200);
+		const done = await send(`${base}/${created.importId}/complete`, {
+			parts: [{ partNumber: 1, etag: (await put.json<{ etag: string }>()).etag }],
+		});
+		expect(done.status).toBe(200);
+		expect((await done.json<ImportJob>()).size).toBe(bytes.byteLength);
+	});
+});
+
 describe("import helpers", () => {
 	it("undoes mboxrd quoting and drops the separator line", () => {
 		const message = encode("From alice@sender.test Mon Jan  1 00:00:00 2024\nFrom: a@b.test\n\n>From here\n>>From there\n");
