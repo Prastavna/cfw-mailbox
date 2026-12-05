@@ -4139,6 +4139,13 @@ export class MailboxDO extends DurableObject<Env> {
 				return fail("rejected", "The sender no longer has access to this mailbox");
 			}
 		}
+		// The From address was checked when the draft was saved and queued; an
+		// alias may have moved to another mailbox while this send waited.
+		const fromAddress = normalizeAddress(row.from_address);
+		if (fromAddress !== normalizeAddress(entry.address) && !entry.aliases.includes(fromAddress)) {
+			this.parkOutbox(id, "This message's From address is no longer one of this mailbox's addresses");
+			return fail("rejected", "This message's From address is no longer one of this mailbox's addresses");
+		}
 
 		this.inFlight.add(id);
 		const attempt = row.send_attempts + 1;

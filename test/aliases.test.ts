@@ -1,8 +1,10 @@
 import { env, exports } from "cloudflare:workers";
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Alias, Domain, DraftDetail, Mailbox, MailboxSettings, Me, ThreadDetail, ThreadPage } from "../shared/api";
 import { handleInbound } from "../workers/email/inbound";
 import { transport } from "../workers/email/outbound";
+import { getMailbox } from "../workers/mailbox/MailboxDO";
 import { getRegistry } from "../workers/registry/RegistryDO";
 import { eml, inbound, makeMailbox } from "./helpers";
 
@@ -200,6 +202,38 @@ describe("sending from an alias", () => {
 		).json<DraftDetail>();
 		await getRegistry(env).deleteAlias(alias);
 		expect((await send(`/api/mailboxes/${mailbox.id}/drafts/${fromAlias.id}/send`, {})).status).toBe(400);
+	});
+
+	it("does not deliver a queued message from an alias that moved away", async () => {
+		const mailbox = await makeMailbox();
+		const other = await sibling(mailbox);
+		const registry = getRegistry(env);
+		const alias = `moving-${crypto.randomUUID().slice(0, 6)}@${mailbox.domain}`;
+		await registry.createAlias(alias, mailbox.id);
+		await send(`/api/mailboxes/${mailbox.id}/settings`, { undoSendSeconds: 30 }, "PATCH");
+
+		const draft = await (
+			await send(`/api/mailboxes/${mailbox.id}/drafts`, {
+				from: alias,
+				to: [{ name: "Bob", address: "bob@else.test" }],
+				subject: "Queued from a moving alias",
+				html: "<p>Hi</p>",
+			})
+		).json<DraftDetail>();
+		expect((await send(`/api/mailboxes/${mailbox.id}/drafts/${draft.id}/send`, {})).status).toBe(200);
+
+		// The alias is deleted and re-created on another mailbox before delivery.
+		expect((await call(`/api/admin/aliases/${encodeURIComponent(alias)}`, { method: "DELETE" })).status).toBe(204);
+		expect((await registry.createAlias(alias, other.id)).ok).toBe(true);
+
+		// Jump past the undo-send window, then run the alarm that attempts delivery.
+		await runInDurableObject(getMailbox(env, mailbox.id), (_instance, state) => {
+			state.storage.sql.exec("UPDATE messages SET send_at = ? WHERE id = ?", Date.now() - 1000, draft.id);
+		});
+		await runDurableObjectAlarm(getMailbox(env, mailbox.id));
+		expect(outbox).toHaveLength(0);
+		const parked = await get<DraftDetail>(`/api/mailboxes/${mailbox.id}/drafts/${draft.id}`);
+		expect(parked.sendError).toMatch(/no longer one of this mailbox's addresses/);
 	});
 
 	it("sends from its alias with the mailbox's display name", async () => {
