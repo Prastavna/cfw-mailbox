@@ -114,7 +114,7 @@ describe("forwarding filters", () => {
 				await send("/api/tokens", {
 					name: "Member filters",
 					email: member,
-					scopes: ["mail:organize"],
+					scopes: ["mail:organize", "mailboxes:manage"],
 					mailboxIds: [mb.id],
 				})
 			).json<CreateApiTokenResponse>()
