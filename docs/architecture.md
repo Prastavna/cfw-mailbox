@@ -62,6 +62,12 @@ A user label name may contain `/`, up to three segments. `createLabel` validates
 
 Renaming a label renames its whole subtree in one transaction, keeping each child's tail, and refuses if any new name would collide. Deleting a label deletes the subtree's `message_labels` and `thread_labels` rows and then the labels themselves; conversations and filters are otherwise untouched (a filter whose label vanishes keeps its other actions). Old snapshots and mbox imports work unchanged: label names are just strings, and imported names with slashes are created with their parents.
 
+## Mail merge
+
+A merge is a row in `mail_merges` (subject and body template, From, creator) plus one `mail_merge_recipients` row per address. Nothing is sent when the request returns: the alarm creates a message for five recipients at a time (`MERGE_BATCH`), hands each to the ordinary `deliver` path (so aliases, Reply-To, the Sent copy, retries and the delivery ledger all behave normally), then re-arms 30 seconds later (`MERGE_INTERVAL_MS`). A small list finishes in the first request because the same batch runs immediately on creation.
+
+The template is filled with `shared/merge.ts`: `{{name}}`, `{{first}}`, `{{email}}` and `{{company}}`. Values are HTML-escaped in the body, so a contact name can't inject markup; `{{company}}` comes from the saved contact at creation time. Recipient status is computed from the message behind it (SENT, OUTBOX, or failed/draft), not stored twice, so a retry that later succeeds is reported correctly. Cancelling sets `cancelled_at` and deletes messages that haven't been handed to Email Service; messages already sent are untouched. Each copy is its own conversation under Sent.
+
 ## Retention and Trash cleanup
 
 A mailbox can clean itself up by age. The policy is `MailboxSettings.retention`, stored with the other settings and restored from a snapshot: whether it is on, an archive age, a trash age, and whether starred conversations are exempt. Enabling or changing it only schedules the next pass a day out; **Clean up now** forces one immediately.

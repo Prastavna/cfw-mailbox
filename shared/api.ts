@@ -925,6 +925,52 @@ export const SEND_LIMITS = {
 	subjectChars: 998,
 } as const;
 
+// ---- Mail merge -----------------------------------------------------------------
+
+export type MailMergeRecipientStatus = "pending" | "sending" | "sent" | "failed" | "cancelled";
+
+export interface MailMergeRecipient {
+	name: string;
+	address: string;
+	status: MailMergeRecipientStatus;
+	/** Why the send failed, when it did. */
+	error: string | null;
+}
+
+export interface MailMergeSummary {
+	id: string;
+	subject: string;
+	total: number;
+	sent: number;
+	pending: number;
+	sending: number;
+	failed: number;
+	cancelled: number;
+	createdAt: number;
+	cancelledAt: number | null;
+	/** "running" until every message is sent or stopped. */
+	status: "running" | "done" | "cancelled";
+}
+
+export interface MailMerge extends MailMergeSummary {
+	recipients: MailMergeRecipient[];
+}
+
+export interface CreateMailMergeRequest {
+	/** May contain {{name}}, {{first}}, {{email}} and {{company}}. */
+	subject: string;
+	html: string;
+	recipients: { name: string; address: string }[];
+	/** One of the mailbox's own addresses; the composer's From line. */
+	from?: string;
+}
+
+export const MAIL_MERGE_LIMITS = {
+	recipients: 500,
+	subjectChars: 200,
+	htmlChars: 200_000,
+} as const;
+
 // ---- Notifications ---------------------------------------------------------------
 
 /** What the server pushes to a browser (encrypted end to end); the service worker shows it. */

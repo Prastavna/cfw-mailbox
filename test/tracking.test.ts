@@ -355,6 +355,9 @@ describe("migration", () => {
 			// v25 added contact groups.
 			sql.exec("DROP TABLE contact_group_members");
 			sql.exec("DROP TABLE contact_groups");
+			// v26 added mail merge.
+			sql.exec("DROP TABLE mail_merge_recipients");
+			sql.exec("DROP TABLE mail_merges");
 			// v19 added analytics indexes on tables that already existed.
 			for (const index of ["idx_messages_sent_at", "idx_messages_received_at", "idx_messages_from", "idx_delivery_events_type"]) {
 				sql.exec(`DROP INDEX IF EXISTS ${index}`);
@@ -381,6 +384,7 @@ describe("migration", () => {
 			expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'idempotency_keys'").toArray()).toHaveLength(1);
 			expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'thread_notes'").toArray()).toHaveLength(1);
 			expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'contact_groups'").toArray()).toHaveLength(1);
+			expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'mail_merges'").toArray()).toHaveLength(1);
 			const threadColumns = sql
 				.exec<{ name: string }>("PRAGMA table_info(threads)")
 				.toArray()

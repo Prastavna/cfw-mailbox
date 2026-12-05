@@ -89,6 +89,9 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | GET | `/api/mailboxes/:id/address-book/groups[?q=&limit=]` | mailbox member (mailing lists, as summaries with `memberCount`) |
 | POST | `/api/mailboxes/:id/address-book/groups` `{name, members}` | mailbox member |
 | GET/PUT/DELETE | `/api/mailboxes/:id/address-book/groups/:groupId` | mailbox member (GET returns the members; DELETE leaves contacts alone) |
+| GET/POST | `/api/mailboxes/:id/mail-merges` `{subject, html, recipients, from?}` | mailbox member (starts a personalized send; returns its progress) |
+| GET | `/api/mailboxes/:id/mail-merges/:mergeId` | mailbox member (recipient-by-recipient status) |
+| POST | `/api/mailboxes/:id/mail-merges/:mergeId/cancel` | mailbox member (stops recipients not yet sent) |
 | GET/POST | `/api/mailboxes/:id/filters` `{query, actions, applyToExisting?}` | mailbox member (`actions` adds `forwardTo`, `neverSpam` and `assignTo`; forwarding is skipped for addresses this deployment delivers locally, and `assignTo` must be a member, an owner or the caller) |
 | POST | `/api/mailboxes/:id/filters/preview` `{query}` | mailbox member (counts matching conversations and returns up to three subjects; changes nothing) |
 | DELETE | `/api/mailboxes/:id/filters/:filterId` | mailbox member |

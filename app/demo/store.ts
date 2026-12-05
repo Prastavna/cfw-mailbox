@@ -30,6 +30,9 @@ import {
 	type MailboxSettings,
 	type MailboxUsage,
 	type MailFilter,
+	type MailMerge,
+	type MailMergeSummary,
+	type CreateMailMergeRequest,
 	type RetentionPreview,
 	type RetentionRunResult,
 	type RetentionSettings,
@@ -63,6 +66,7 @@ import { deliverySummary, latestStatus, type DeliveryEvent, type DeliveryEventTy
 import { htmlToText, makeSnippet, normalizeSubject } from "../../workers/email/parse";
 import { dataUrlSize } from "./files";
 import { isValidAddress, normalizeAddress } from "../../shared/address";
+import { renderMergeHtml, renderMergeTemplate } from "../../shared/merge";
 import type { VCardContact } from "../../shared/vcard";
 
 /**
@@ -183,6 +187,7 @@ export class DemoMailbox {
 	contacts = new Map<string, { name: string; address: string; sent: number; received: number; last: number }>();
 	savedContacts: SavedContact[] = [];
 	groups: ContactGroup[] = [];
+	mailMerges: MailMerge[] = [];
 	approvals: StoredApproval[] = [];
 	settings: MailboxSettings = {
 		signature: "",
@@ -1693,6 +1698,90 @@ export class DemoMailbox {
 		this.changed([m.threadId]);
 		this.onSent?.(m);
 		return { status: "sent", draftId: id, threadId: m.threadId, sendAt: now, tracking: "off" };
+	}
+
+	// ---- Mail merge --------------------------------------------------------------------
+
+	createMailMerge(request: CreateMailMergeRequest): MailMerge {
+		const subject = request.subject.replace(/[\r\n]+/g, " ").trim();
+		if (!subject) throw new HttpError(400, "Add a subject for the merge");
+		if (!request.html.trim()) throw new HttpError(400, "Add a message body");
+		const seen = new Set<string>();
+		const recipients: MailMerge["recipients"] = [];
+		for (const person of request.recipients) {
+			const address = normalizeAddress(person.address ?? "");
+			if (!address) continue;
+			if (!isValidAddress(address)) throw new HttpError(400, `"${address}" isn't a valid email address`);
+			if (seen.has(address)) continue;
+			seen.add(address);
+			recipients.push({ name: (person.name ?? "").trim(), address, status: "pending", error: null });
+		}
+		if (!recipients.length) throw new HttpError(400, "Add at least one recipient");
+		if (recipients.length > 500) throw new HttpError(400, "A mail merge can have at most 500 recipients");
+		const from = this.assertFrom(request.from ?? this.address);
+		const companyFor = (address: string) => this.savedContacts.find((c) => c.emails.includes(address))?.company ?? "";
+		const now = Date.now();
+		for (const recipient of recipients) {
+			const person = { name: recipient.name, address: recipient.address, company: companyFor(recipient.address) };
+			const draft = this.createDraft({
+				to: [{ name: recipient.name, address: recipient.address }],
+				subject: renderMergeTemplate(subject, person),
+				html: renderMergeHtml(request.html, person),
+				from,
+			});
+			// The demo has no alarm; one turn of the timer stands in for a paced batch.
+			this.sendDraft(draft.id, Date.now() + 1);
+			recipient.status = "sent";
+		}
+		const merge: MailMerge = {
+			id: `merge-${uid().slice(0, 8)}`,
+			subject,
+			total: recipients.length,
+			sent: recipients.length,
+			pending: 0,
+			sending: 0,
+			failed: 0,
+			cancelled: 0,
+			createdAt: now,
+			cancelledAt: null,
+			status: "done",
+			recipients,
+		};
+		this.mailMerges.unshift(merge);
+		return merge;
+	}
+
+	listMailMerges(): MailMergeSummary[] {
+		return this.mailMerges.map((merge) => ({
+			id: merge.id,
+			subject: merge.subject,
+			total: merge.total,
+			sent: merge.sent,
+			pending: merge.pending,
+			sending: merge.sending,
+			failed: merge.failed,
+			cancelled: merge.cancelled,
+			createdAt: merge.createdAt,
+			cancelledAt: merge.cancelledAt,
+			status: merge.status,
+		}));
+	}
+
+	getMailMerge(id: string): MailMerge | null {
+		return this.mailMerges.find((merge) => merge.id === id) ?? null;
+	}
+
+	cancelMailMerge(id: string): MailMerge {
+		const merge = this.mailMerges.find((item) => item.id === id);
+		if (!merge) throw new HttpError(404, "Mail merge not found");
+		if (merge.cancelledAt) return merge;
+		for (const recipient of merge.recipients) if (recipient.status !== "sent") recipient.status = "cancelled";
+		merge.cancelledAt = Date.now();
+		merge.status = "cancelled";
+		merge.cancelled = merge.recipients.filter((r) => r.status === "cancelled").length;
+		merge.pending = 0;
+		merge.sending = 0;
+		return merge;
 	}
 
 	// ---- Agent send approvals ----------------------------------------------------------------

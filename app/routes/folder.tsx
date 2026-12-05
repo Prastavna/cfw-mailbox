@@ -1,6 +1,7 @@
 import { Mail } from "lucide-react";
 import { useEffect } from "react";
 import { Outlet, useMatch, useParams, useSearchParams } from "react-router";
+import { MailMergeBanner } from "~/components/mail/MailMergeBanner";
 import { ThreadList } from "~/components/mail/ThreadList";
 import { SplitPane } from "~/components/mail/SplitPane";
 import { useMediaQuery } from "~/hooks/use-media-query";
@@ -36,22 +37,27 @@ export default function FolderRoute() {
 	}
 
 	const list = (
-		<ThreadList
-			key={`${mailbox.id}:${query !== undefined ? `search:${query}` : resolved.labelId}`}
-			mailboxId={mailbox.id}
-			mailboxAddress={mailbox.address}
-			folderSegment={folder}
-			labelId={resolved.labelId}
-			folderName={resolved.name}
-			labels={labels}
-			actions={actions}
-			composer={composer}
-			readOnly={readOnly}
-			query={query}
-			shortcutsEnabled={!reading}
-			activeThreadId={thread?.params.threadId}
-			compact={split === "vertical"}
-		/>
+		<div className="flex h-full min-h-0 flex-col">
+			{resolved.labelId === "OUTBOX" && <MailMergeBanner mailboxId={mailbox.id} />}
+			<div className="min-h-0 flex-1">
+				<ThreadList
+					key={`${mailbox.id}:${query !== undefined ? `search:${query}` : resolved.labelId}`}
+					mailboxId={mailbox.id}
+					mailboxAddress={mailbox.address}
+					folderSegment={folder}
+					labelId={resolved.labelId}
+					folderName={resolved.name}
+					labels={labels}
+					actions={actions}
+					composer={composer}
+					readOnly={readOnly}
+					query={query}
+					shortcutsEnabled={!reading}
+					activeThreadId={thread?.params.threadId}
+					compact={split === "vertical"}
+				/>
+			</div>
+		</div>
 	);
 
 	if (split === "none") return reading ? <Outlet context={context} /> : list;

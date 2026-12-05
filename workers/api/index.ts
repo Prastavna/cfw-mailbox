@@ -2,6 +2,7 @@ import { type Context, Hono } from "hono";
 import { z } from "zod";
 import {
 	ADDRESS_BOOK_LIMITS,
+	MAIL_MERGE_LIMITS,
 	type ApiToken,
 	type ApprovalCount,
 	type ApprovalDetail,
@@ -22,6 +23,8 @@ import {
 	type MailFilter,
 	type FilterPreview,
 	type Label,
+	type MailMerge,
+	type MailMergeSummary,
 	type MailboxSettings,
 	type MailboxUsage,
 	type Me,
@@ -400,6 +403,15 @@ const ContactGroupBody = z.object({
 const ContactGroupsQuery = z.object({
 	q: z.string().max(200).default(""),
 	limit: z.coerce.number().int().min(1).max(ADDRESS_BOOK_LIMITS.groups).default(ADDRESS_BOOK_LIMITS.groups),
+});
+const MailMergeBody = z.object({
+	subject: z.string().min(1, "Add a subject").max(MAIL_MERGE_LIMITS.subjectChars),
+	html: z.string().min(1, "Add a message body").max(MAIL_MERGE_LIMITS.htmlChars),
+	recipients: z
+		.array(z.object({ name: z.string().max(ADDRESS_BOOK_LIMITS.groupMemberName).default(""), address: z.string().min(1).max(320) }))
+		.min(1, "Add at least one recipient")
+		.max(MAIL_MERGE_LIMITS.recipients),
+	from: z.string().max(320).optional(),
 });
 const OtherContactsQuery = z.object({
 	q: z.string().max(200).default(""),
@@ -1473,6 +1485,24 @@ mailbox.put("/address-book/groups/:groupId", async (c) => {
 mailbox.delete("/address-book/groups/:groupId", async (c) => {
 	unwrap(await mailboxStub(c).deleteContactGroup(c.req.param("groupId")));
 	return c.body(null, 204);
+});
+mailbox.get("/mail-merges", async (c) => c.json<MailMergeSummary[]>(await mailboxStub(c).listMailMerges()));
+mailbox.get("/mail-merges/:mergeId", async (c) => {
+	const merge = await mailboxStub(c).getMailMerge(c.req.param("mergeId"));
+	if (!merge) throw new HttpError(404, "Mail merge not found");
+	return c.json<MailMerge>(merge);
+});
+mailbox.post("/mail-merges", async (c) => {
+	const request = await parseBody(c.req.raw, MailMergeBody);
+	const mailboxId = c.req.param("mailboxId")!;
+	const entry = await getRegistry(c.env).getMailbox(mailboxId);
+	if (!entry) throw new HttpError(404, "Mailbox not found");
+	const sender = { name: entry.displayName, address: entry.address };
+	const result = unwrap(await mailboxStub(c).createMailMerge({ sender, actor: c.get("identity").email, request }));
+	return c.json<MailMerge>(result, 201);
+});
+mailbox.post("/mail-merges/:mergeId/cancel", async (c) => {
+	return c.json<MailMerge>(unwrap(await mailboxStub(c).cancelMailMerge(c.req.param("mergeId"))));
 });
 mailbox.get("/address-book/other", async (c) => {
 	const q = OtherContactsQuery.safeParse(c.req.query());

@@ -9,6 +9,29 @@ put `<!-- cfw-mailbox:security -->` anywhere in the release body. The dot beside
 Advanced turns red and the panel calls it a security update. Use it sparingly:
 an advisory is the reason someone updates on a Sunday.
 
+## [0.14.0] - 2026-12-06
+
+One message, many people, still personal.
+
+### Added
+
+- **Mail merge** from the composer's Send menu. Pick a group or paste
+  addresses; the current subject and body become the template, with
+  `{{name}}`, `{{first}}`, `{{email}}` and `{{company}}` filled in per person.
+  The dialog previews the first recipient before anything goes out.
+- The first five copies go immediately, then five about every 30 seconds.
+  **Scheduled** shows the running merge with its sent total and **Stop
+  remaining** cancels what hasn't been handed to Email Service. Copies that
+  already went stay in Sent, each in its own conversation.
+- Recipient status is per person (pending, sending, sent, failed, cancelled)
+  through `GET /mail-merges/:id`; cancelling never removes a sent message.
+
+### Note
+
+- Migration v26 adds `mail_merges` and `mail_merge_recipients`. Each copy
+  reuses the ordinary send path, so alias Reply-To, retries and the delivery
+  ledger still apply.
+
 ## [0.13.0] - 2026-12-06
 
 Labels can hold labels.

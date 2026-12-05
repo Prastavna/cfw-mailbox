@@ -1,10 +1,10 @@
 import type { Editor } from "@tiptap/react";
-import { Archive, AlertCircle, CalendarClock, ChevronDown, Ellipsis, Eye, Loader2, Maximize2, Minimize2, Minus, Paperclip, Trash2, Type, X } from "lucide-react";
+import { Archive, AlertCircle, CalendarClock, ChevronDown, Ellipsis, Eye, Loader2, Maximize2, Minimize2, Minus, Paperclip, Trash2, Type, Users, X } from "lucide-react";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { toast } from "sonner";
 import { isValidAddress } from "../../../../shared/address";
-import type { AttachmentInfo, CreateDraftRequest, DraftDetail, DraftFields, EmailAddress, MailboxAccess, SendResult } from "../../../../shared/api";
+import type { AttachmentInfo, CreateDraftRequest, DraftDetail, DraftFields, EmailAddress, MailboxAccess, MailMerge, SendResult } from "../../../../shared/api";
 import { SEND_LIMITS } from "../../../../shared/api";
 import { Button } from "~/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "~/components/ui/dropdown-menu";
@@ -30,6 +30,7 @@ import { FormattingToolbar, RichEditor } from "./RichEditor";
 import { RecipientInput, type RecipientInputHandle } from "./RecipientInput";
 
 import { SchedulePicker } from "./SchedulePicker";
+import { MailMergeDialog } from "./MailMergeDialog";
 
 /** Bottom-right stack of compose windows for the open mailbox. */
 export function ComposeDock({ mailbox }: { mailbox: MailboxAccess }) {
@@ -228,6 +229,7 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 	const [picking, setPicking] = useState(false);
 	/** A send waiting on "did you mean to attach something?". */
 	const [reminder, setReminder] = useState<{ at?: number; archive: boolean } | null>(null);
+	const [mergeTemplate, setMergeTemplate] = useState<{ subject: string; html: string; from: string } | null>(null);
 	const [editor, setEditor] = useState<Editor | null>(null);
 	const trackingReady = useExtensionReady("tracking");
 	const ready = useReadyExtensions();
@@ -471,8 +473,28 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 		}
 	};
 
-	const announceSent = (result: SendResult, archived = false) => {
-		const view = {
+	const startMerge = async (merge: MailMerge) => {
+		clearTimeout(timer.current);
+		dirty.current = false;
+		close(win.key);
+		await queue.current;
+		if (draftId.current) await draftsApi.discard(mailbox.id, draftId.current).catch(() => {});
+		const done = merge.status !== "running";
+		toast(
+			done
+				? `Mail merge sent ${merge.sent} ${merge.sent === 1 ? "message" : "messages"}.`
+				: `Mail merge started: ${merge.sent} of ${merge.total} sent. The rest are going out a few at a time.`,
+			{
+				action: {
+					label: done ? "View sent" : "View scheduled",
+					onClick: () => navigate(`/mail/${mailbox.id}/${done ? "sent" : "scheduled"}`),
+				},
+				duration: 10_000,
+			},
+		);
+	};
+
+	const announceSent = (result: SendResult, archived = false) => {		const view = {
 			label: "View message",
 			onClick: () => navigate(`/mail/${mailbox.id}/${result.status === "scheduled" ? "scheduled" : "sent"}/${result.threadId}`),
 		};
@@ -747,6 +769,15 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 							<DropdownMenuItem onSelect={() => void send(undefined, { archive: true })}>
 								<Archive className="size-4" /> Send and archive
 							</DropdownMenuItem>
+							<DropdownMenuSeparator />
+							<DropdownMenuItem
+								disabled={!editor}
+								onSelect={() => {
+									if (editor) setMergeTemplate({ subject, html: editor.getHTML(), from });
+								}}
+							>
+								<Users className="size-4" /> Mail merge…
+							</DropdownMenuItem>
 						</DropdownMenuContent>
 					</DropdownMenu>
 				</div>
@@ -790,6 +821,19 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 				</ToolbarButton>
 			</footer>
 			<SchedulePicker open={picking} onOpenChange={setPicking} onSchedule={(at) => void send(at)} />
+			{mergeTemplate && (
+				<MailMergeDialog
+					mailboxId={mailbox.id}
+					open
+					onOpenChange={(open) => {
+						if (!open) setMergeTemplate(null);
+					}}
+					subject={mergeTemplate.subject}
+					html={mergeTemplate.html}
+					from={mergeTemplate.from}
+					onStarted={(merge) => void startMerge(merge)}
+				/>
+			)}
 			<Dialog
 				open={!!reminder}
 				onOpenChange={(open) => {

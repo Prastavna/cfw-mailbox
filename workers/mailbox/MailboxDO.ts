@@ -40,6 +40,10 @@ import {
 	type MailboxBackupManifest,
 	type MailboxSettings,
 	type MailboxUsage,
+	type MailMerge,
+	type MailMergeRecipient,
+	type MailMergeSummary,
+	type CreateMailMergeRequest,
 	type MessageLabelChange,
 	type RetentionPreview,
 	type RetentionRunResult,
@@ -82,6 +86,7 @@ import { importKey, messageKeys, TEXT_LIMIT, INLINE_HTML_LIMIT } from "./keys";
 import { exportMbox } from "../email/export";
 import { putStream } from "../backup/r2";
 import { parseSearch } from "../../shared/search";
+import { renderMergeHtml, renderMergeTemplate } from "../../shared/merge";
 import { MAILBOX_MIGRATIONS, reindexFilenames, SystemLabel } from "./schema";
 import { compileSearch } from "./search";
 import * as addressBook from "./address-book";
@@ -460,6 +465,10 @@ const SEND_LEASE_MS = 10 * 60 * 1000;
 const RETRY_DELAYS_MS = [60_000, 5 * 60_000, 15 * 60_000];
 /** Messages delivered per alarm run; the alarm re-arms itself for the rest. */
 const SEND_BATCH = 10;
+/** Personalized copies sent per merge batch; the alarm comes back for the rest. */
+const MERGE_BATCH = 5;
+/** Gap between merge batches, so a long list is spread out. */
+const MERGE_INTERVAL_MS = 30_000;
 /** Ignore repeat pixel fetches for the same message within this window. */
 const OPEN_DEBOUNCE_MS = 60_000;
 
@@ -3840,6 +3849,8 @@ export class MailboxDO extends DurableObject<Env> {
 			)
 			.toArray();
 		for (const { id } of due) await this.deliver(id);
+		// A few personalized copies at a time; the next alarm carries on where this one stopped.
+		await this.processMailMergeBatch().catch((err) => console.warn("Mail merge batch failed", String(err)));
 		// A bounded import slice; the status (still running) re-arms the alarm for the rest.
 		await this.processImportBatch().catch((err) => console.warn("Import batch failed", String(err)));
 		await this.flushWebhookEvents().catch((err) => console.warn("Webhook fan-out failed", String(err)));
@@ -3847,14 +3858,19 @@ export class MailboxDO extends DurableObject<Env> {
 	}
 
 	private async scheduleAlarm(): Promise<void> {
-		const { send, snooze, purge, outbox, importing } = this.sql
-			.exec<{ send: number | null; snooze: number | null; purge: number | null; outbox: number | null; importing: number }>(
+		const { send, snooze, purge, outbox, importing, merging } = this.sql
+			.exec<{ send: number | null; snooze: number | null; purge: number | null; outbox: number | null; importing: number; merging: number }>(
 				`SELECT
 					(SELECT MIN(m.send_at) FROM messages m JOIN message_labels ml ON ml.message_id = m.id AND ml.label_id = 'OUTBOX') AS send,
 					(SELECT MIN(until) FROM snoozes) AS snooze,
 					(SELECT MIN(coalesce(added_at, 0)) FROM message_labels WHERE label_id IN ('TRASH', 'SPAM')) AS purge,
 					(SELECT MIN(created_at) FROM outbox_events) AS outbox,
-					EXISTS (SELECT 1 FROM imports WHERE status IN ('queued', 'running')) AS importing`,
+					EXISTS (SELECT 1 FROM imports WHERE status IN ('queued', 'running')) AS importing,
+					EXISTS (
+						SELECT 1 FROM mail_merges m
+						WHERE m.cancelled_at IS NULL
+						  AND EXISTS (SELECT 1 FROM mail_merge_recipients r WHERE r.merge_id = m.id AND r.message_id IS NULL)
+					) AS merging`,
 			)
 			.one();
 		// Retention is off unless a policy exists and is enabled; then it runs daily,
@@ -3881,6 +3897,8 @@ export class MailboxDO extends DurableObject<Env> {
 			outbox === null ? null : outbox + OUTBOX_RETENTION_MS + 60_000,
 			// Run the next import slice now; the job re-arms itself until it finishes.
 			importing ? Date.now() : null,
+			// Space merge batches so a long list doesn't go out in one burst.
+			merging ? Date.now() + MERGE_INTERVAL_MS : null,
 			retentionNext,
 		].filter((t): t is number => t !== null);
 		if (!times.length) {
@@ -4029,6 +4047,271 @@ export class MailboxDO extends DurableObject<Env> {
 		} finally {
 			this.inFlight.delete(id);
 		}
+	}
+
+	// ---- Mail merge ------------------------------------------------------------
+
+	/**
+	 * Starts a personalized send: one message per recipient, created a few at a
+	 * time by the alarm so a large list is paced rather than blasted out.
+	 */
+	async createMailMerge(input: { sender: EmailAddress; actor: string; request: CreateMailMergeRequest }): Promise<Result<MailMerge>> {
+		const { request } = input;
+		const subject = request.subject.replace(/[\r\n]+/g, " ").trim();
+		if (!subject) return fail("invalid", "Add a subject for the merge");
+		if (subject.length > 200) return fail("invalid", "The subject can be at most 200 characters");
+		const html = request.html.trim();
+		if (!html) return fail("invalid", "Add a message body");
+		if (html.length > 200_000) return fail("invalid", "The message is too long for a mail merge");
+
+		const recipients: { name: string; address: string; company: string }[] = [];
+		const seen = new Set<string>();
+		for (const person of request.recipients) {
+			const address = normalizeAddress(person.address ?? "");
+			if (!address) continue;
+			if (!isValidAddress(address)) return fail("invalid", `"${address}" isn't a valid email address`);
+			if (seen.has(address)) continue;
+			seen.add(address);
+			recipients.push({ name: (person.name ?? "").trim(), address, company: "" });
+		}
+		if (!recipients.length) return fail("invalid", "Add at least one recipient");
+		if (recipients.length > 500) return fail("invalid", "A mail merge can have at most 500 recipients");
+
+		const chosenFrom = await this.chosenFrom(request.from);
+		if (!chosenFrom.ok) return chosenFrom;
+
+		// Company is the only placeholder that lives in the address book.
+		const companies = this.sql
+			.exec<{ address: string; company: string }>(
+				`SELECT e.address, b.company FROM address_book_emails e JOIN address_book b ON b.id = e.contact_id
+				 WHERE e.address IN (SELECT value FROM json_each(?))`,
+				JSON.stringify(recipients.map((r) => r.address)),
+			)
+			.toArray();
+		for (const row of companies) {
+			const person = recipients.find((r) => r.address === row.address);
+			if (person) person.company = row.company;
+		}
+
+		const id = crypto.randomUUID();
+		const now = Date.now();
+		this.ctx.storage.transactionSync(() => {
+			this.sql.exec(
+				"INSERT INTO mail_merges (id, subject, html, from_address, from_name, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+				id,
+				subject,
+				html,
+				chosenFrom.value.address,
+				chosenFrom.value.name || input.sender.name,
+				normalizeAddress(input.actor),
+				now,
+			);
+			recipients.forEach((person, position) =>
+				this.sql.exec(
+					"INSERT INTO mail_merge_recipients (merge_id, address, name, company, position) VALUES (?, ?, ?, ?, ?)",
+					id,
+					person.address,
+					person.name,
+					person.company,
+					position,
+				),
+			);
+		});
+		// Start the first batch now, so a small list goes out immediately.
+		await this.processMailMergeBatch();
+		await this.scheduleAlarm();
+		return ok(this.readMailMerge(id)!);
+	}
+
+	async listMailMerges(): Promise<MailMergeSummary[]> {
+		return this.sql
+			.exec<{ id: string }>("SELECT id FROM mail_merges ORDER BY created_at DESC LIMIT 50")
+			.toArray()
+			.map((row) => this.readMailMerge(row.id))
+			.filter((merge): merge is MailMerge => !!merge)
+			.map((merge) => ({
+				id: merge.id,
+				subject: merge.subject,
+				total: merge.total,
+				sent: merge.sent,
+				pending: merge.pending,
+				sending: merge.sending,
+				failed: merge.failed,
+				cancelled: merge.cancelled,
+				createdAt: merge.createdAt,
+				cancelledAt: merge.cancelledAt,
+				status: merge.status,
+			}));
+	}
+
+	async getMailMerge(id: string): Promise<MailMerge | null> {
+		return this.readMailMerge(id);
+	}
+
+	/** Stops a merge: recipients not yet sent are cancelled and their messages removed. */
+	async cancelMailMerge(id: string): Promise<Result<MailMerge>> {
+		const merge = this.readMailMerge(id);
+		if (!merge) return fail("not_found", "Mail merge not found");
+		if (merge.cancelledAt !== null) return ok(merge);
+		const removable = this.sql
+			.exec<{ id: string }>(
+				`SELECT r.message_id AS id FROM mail_merge_recipients r
+				 WHERE r.merge_id = ? AND r.message_id IS NOT NULL
+				   AND NOT EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = r.message_id AND ml.label_id = 'SENT')`,
+				id,
+			)
+			.toArray()
+			.map((row) => row.id)
+			.filter((messageId) => !this.inFlight.has(messageId));
+		const { ids, keys } = this.ctx.storage.transactionSync(() => {
+			this.sql.exec("UPDATE mail_merges SET cancelled_at = ? WHERE id = ?", Date.now(), id);
+			return this.deleteMessages(removable);
+		});
+		for (let i = 0; i < keys.length; i += 1000) await this.env.BUCKET.delete(keys.slice(i, i + 1000));
+		if (ids.length) this.broadcast({ type: "threads.changed", threadIds: ids });
+		return ok(this.readMailMerge(id)!);
+	}
+
+	private readMailMerge(id: string): MailMerge | null {
+		const merge = this.sql
+			.exec<{
+				id: string;
+				subject: string;
+				created_at: number;
+				cancelled_at: number | null;
+			}>("SELECT id, subject, created_at, cancelled_at FROM mail_merges WHERE id = ?", id)
+			.toArray()[0];
+		if (!merge) return null;
+		const recipients: MailMergeRecipient[] = this.sql
+			.exec<{
+				name: string;
+				address: string;
+				message_id: string | null;
+				error: string | null;
+				sent: number;
+				outbox: number;
+			}>(
+				`SELECT r.name, r.address, r.message_id,
+					(SELECT send_error FROM messages x WHERE x.id = r.message_id) AS error,
+					EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = r.message_id AND ml.label_id = 'SENT') AS sent,
+					EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = r.message_id AND ml.label_id = 'OUTBOX') AS outbox
+				 FROM mail_merge_recipients r WHERE r.merge_id = ? ORDER BY r.position`,
+				id,
+			)
+			.toArray()
+			.map((row) => {
+				let status: MailMergeRecipient["status"];
+				if (row.sent) status = "sent";
+				else if (merge.cancelled_at !== null) status = "cancelled";
+				else if (!row.message_id) status = "pending";
+				else if (row.outbox) status = "sending";
+				else status = "failed";
+				return { name: row.name, address: row.address, status, error: row.error };
+			});
+		const count = (status: MailMergeRecipient["status"]) => recipients.filter((r) => r.status === status).length;
+		const sent = count("sent");
+		const pending = count("pending");
+		const sending = count("sending");
+		const failed = count("failed");
+		const cancelled = count("cancelled");
+		return {
+			id: merge.id,
+			subject: merge.subject,
+			total: recipients.length,
+			sent,
+			pending,
+			sending,
+			failed,
+			cancelled,
+			createdAt: merge.created_at,
+			cancelledAt: merge.cancelled_at,
+			status: merge.cancelled_at !== null ? "cancelled" : pending + sending > 0 ? "running" : "done",
+			recipients,
+		};
+	}
+
+	/** One alarm's worth of personalized sends from the oldest running merge. */
+	private async processMailMergeBatch(): Promise<void> {
+		const merge = this.sql
+			.exec<{ id: string; subject: string; html: string; from_address: string; from_name: string; created_by: string | null }>(
+				`SELECT m.* FROM mail_merges m
+				 WHERE m.cancelled_at IS NULL
+				   AND EXISTS (SELECT 1 FROM mail_merge_recipients r WHERE r.merge_id = m.id AND r.message_id IS NULL)
+				 ORDER BY m.created_at LIMIT 1`,
+			)
+			.toArray()[0];
+		if (!merge) return;
+		const recipients = this.sql
+			.exec<{ address: string; name: string; company: string }>(
+				"SELECT address, name, company FROM mail_merge_recipients WHERE merge_id = ? AND message_id IS NULL ORDER BY position LIMIT ?",
+				merge.id,
+				MERGE_BATCH,
+			)
+			.toArray();
+		for (const recipient of recipients) {
+			const cancelled = this.sql.exec("SELECT cancelled_at FROM mail_merges WHERE id = ?", merge.id).toArray()[0] as
+				| { cancelled_at: number | null }
+				| undefined;
+			if (!cancelled || cancelled.cancelled_at !== null) break;
+			await this.sendMergeRecipient(merge, recipient);
+		}
+	}
+
+	/** Builds and sends one personalized copy, reusing the ordinary send path. */
+	private async sendMergeRecipient(
+		merge: { id: string; subject: string; html: string; from_address: string; from_name: string; created_by: string | null },
+		recipient: { address: string; name: string; company: string },
+	): Promise<void> {
+		const person = { name: recipient.name, address: recipient.address, company: recipient.company };
+		const subject = renderMergeTemplate(merge.subject, person)
+			.replace(/[\r\n]+/g, " ")
+			.slice(0, SEND_LIMITS.subjectChars);
+		const html = renderMergeHtml(merge.html, person);
+		const id = crypto.randomUUID();
+		const now = Date.now();
+		const fields: DraftFields = {
+			to: [{ name: recipient.name, address: recipient.address }],
+			cc: [],
+			bcc: [],
+			subject,
+			html,
+			trackOpens: false,
+		};
+		this.ctx.storage.transactionSync(() => {
+			const threadId = this.createThread(fields);
+			this.insertMessage(threadId, {
+				id,
+				messageId: null,
+				inReplyTo: null,
+				references: [],
+				...fields,
+				from: { name: merge.from_name, address: merge.from_address },
+				replyTo: [],
+				sentAt: now,
+				receivedAt: now,
+				text: htmlToText(html).slice(0, TEXT_LIMIT),
+				htmlKey: null,
+				rawKey: null,
+				size: html.length,
+				authResults: null,
+				attachments: [],
+				labelIds: [SystemLabel.OUTBOX],
+			});
+			this.sql.exec(
+				"UPDATE messages SET send_at = ?, track_opens = 0, queued_by = ? WHERE id = ?",
+				now,
+				merge.created_by ? normalizeAddress(merge.created_by) : null,
+				id,
+			);
+			this.sql.exec(
+				"UPDATE mail_merge_recipients SET message_id = ? WHERE merge_id = ? AND address = ?",
+				id,
+				merge.id,
+				recipient.address,
+			);
+			this.recomputeThread(threadId);
+		});
+		await this.deliver(id);
 	}
 
 	// ---- Delivery ledger -------------------------------------------------------

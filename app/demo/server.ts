@@ -482,6 +482,14 @@ export function createDemoServer(world: DemoWorld) {
 	on("POST", "/mailboxes/:id/address-book/groups", async ({ params, body }) => mb(params[0]).saveContactGroup(null, await body()), 201);
 	on("PUT", "/mailboxes/:id/address-book/groups/:group", async ({ params, body }) => mb(params[0]).saveContactGroup(params[1]!, await body()));
 	on("DELETE", "/mailboxes/:id/address-book/groups/:group", ({ params }) => void mb(params[0]).deleteContactGroup(params[1]!));
+	on("GET", "/mailboxes/:id/mail-merges", ({ params }) => mb(params[0]).listMailMerges());
+	on("GET", "/mailboxes/:id/mail-merges/:merge", ({ params }) => {
+		const merge = mb(params[0]).getMailMerge(params[1]!);
+		if (!merge) throw new HttpError(404, "Mail merge not found");
+		return merge;
+	});
+	on("POST", "/mailboxes/:id/mail-merges", async ({ params, body }) => mb(params[0]).createMailMerge(await body()), 201);
+	on("POST", "/mailboxes/:id/mail-merges/:merge/cancel", ({ params }) => mb(params[0]).cancelMailMerge(params[1]!));
 	on("GET", "/mailboxes/:id/filters", ({ params }) => mb(params[0]).filters);
 	on("POST", "/mailboxes/:id/filters/preview", async ({ params, body }) => mb(params[0]).previewFilter((await body()).query));
 	on("POST", "/mailboxes/:id/filters", async ({ params, body }) => {

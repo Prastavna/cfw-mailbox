@@ -41,6 +41,10 @@ Compose like Gmail: rich text, attachments, a signature, and drafts that save th
 
 If the message says it has an attachment ("please find attached", "the enclosure") but nothing is attached, sending asks first: **Attach a file**, **Send anyway**, or **Keep editing**.
 
+### Mail merge
+
+**Mail merge…** in the arrow beside Send sends the same message to a group or a pasted list, once per person. The subject and body are the template: `{{name}}`, `{{first}}`, `{{email}}` and `{{company}}` are filled in for each recipient, and the dialog shows a preview for the first one. The first five go out at once, then five more about every 30 seconds; **Scheduled** shows the running merge and **Stop remaining** cancels whatever hasn't gone. Each copy is an ordinary sent message in its own conversation, so replies come back separately. The draft you were writing is discarded once the merge starts.
+
 ### Aliases, catch-all and the From line
 
 A mailbox can answer at more than one address. An admin adds **aliases** under **Manage mailboxes**: extra addresses on a domain this install serves that deliver to the same mailbox, with all its mail, labels, filters and settings. Each alias can have its own **display name**, used on mail sent from it (empty means the mailbox's name); replies delivered to an alias start from it automatically. A domain can also have one **catch-all** mailbox: mail to an address with no mailbox or alias on that domain lands there instead of being rejected. The catch-all is set per domain on the same admin page. Without one, an unknown address is still refused, which is what most deployments want.

@@ -624,4 +624,33 @@ export const MAILBOX_MIGRATIONS: readonly Migration[] = [
 			CREATE INDEX idx_contact_group_members_address ON contact_group_members(address);
 		`,
 	},
+	{
+		version: 26,
+		name: "mail merge",
+		sql: `
+			-- One personalized send per recipient, paced by the mailbox alarm. The
+			-- template is kept once; each recipient remembers whether its message
+			-- has been created yet.
+			CREATE TABLE mail_merges (
+				id TEXT PRIMARY KEY,
+				subject TEXT NOT NULL,
+				html TEXT NOT NULL,
+				from_address TEXT NOT NULL,
+				from_name TEXT NOT NULL DEFAULT '',
+				created_by TEXT,
+				created_at INTEGER NOT NULL,
+				cancelled_at INTEGER
+			);
+			CREATE TABLE mail_merge_recipients (
+				merge_id TEXT NOT NULL REFERENCES mail_merges(id) ON DELETE CASCADE,
+				address TEXT NOT NULL,
+				name TEXT NOT NULL DEFAULT '',
+				company TEXT NOT NULL DEFAULT '',
+				position INTEGER NOT NULL,
+				message_id TEXT,
+				PRIMARY KEY (merge_id, address)
+			) WITHOUT ROWID;
+			CREATE INDEX idx_mail_merge_recipients_message ON mail_merge_recipients(message_id);
+		`,
+	},
 ];
