@@ -9,6 +9,71 @@ put `<!-- cfw-mailbox:security -->` anywhere in the release body. The dot beside
 Advanced turns red and the panel calls it a security update. Use it sparingly:
 an advisory is the reason someone updates on a Sunday.
 
+## [0.3.0] - 2026-12-05
+
+This release closes the gaps that mattered in daily use and in administration:
+deleting a mailbox really erases it, long conversations stay bounded, a retried
+send cannot go twice, and one screen can read every mailbox. It also gives
+administrators an audit trail, domain health, and a directory backup.
+
+### Added
+
+- **Deleted mailboxes are erased.** Removing a mailbox leaves a registry
+  tombstone, and the alarm deletes its Durable Object database and every R2
+  object under `mailboxes/<id>/` and `imports/<id>/`. Failed attempts retry with
+  capped backoff, so a transient error cannot strand a deleted mailbox's mail.
+- **Empty Trash and Spam**, and **Select all N in folder** for archive, trash,
+  read/unread, labels and the other bulk actions. Folder-wide actions are
+  intentionally not undoable; per-page selections still are.
+- **Push notifications for snoozes and approvals**, plus an
+  `approval.requested` webhook event keyed by the approval ID. A click opens the
+  conversation, Inbox or Approvals.
+- **Idempotency keys** for `POST /drafts/:id/send` (`Idempotency-Key`) and the
+  MCP `send_draft`/`send_email` tools (`idempotencyKey`). A retry replays the
+  first answer; a failed send releases the key.
+- **Draft versions.** Every save bumps a version, and a stale tab gets `409`
+  instead of overwriting another window; the composer says **Draft changed
+  elsewhere**.
+- **Bounded thread reads.** A conversation returns its newest 50 messages and an
+  `earlierCursor`; the reader has **Load earlier messages**, and `get_thread`
+  accepts the cursor. Attachments load only for the page.
+- **Audit log** for domains, mailboxes, aliases, members, tokens and webhooks,
+  including the API token used and small non-secret details. The newest 5000
+  entries are kept and shown on the admin page.
+- **Domain health** on the admin page: mailbox and alias counts, the catch-all,
+  and whether mail has actually arrived or been sent. The check is local and
+  never queries DNS or a provider.
+- **Filters v2**: **forward a copy** to an address, and **never send it to
+  Spam**. Forwarding sends the original body and attachments after storage,
+  skips local addresses to prevent loops, and cannot fail delivery. Never-spam
+  lifts authentication failures but never an explicit block.
+- **Per-alias display names**, editable in *Manage mailboxes*. Mail sent from an
+  alias uses its name, falling back to the mailbox name; renaming an alias also
+  updates drafts that are already saved.
+- **Unified inbox and search.** The sidebar's **All inboxes** page shows one
+  inbox across every accessible mailbox, with folder browsing, cross-mailbox
+  search and correct paging.
+- **Backup and restore** for the directory: domains, mailboxes with IDs,
+  aliases, members and webhook endpoints. Restore is a validated, non-overwriting
+  merge with a dry run, and is recorded in the audit log.
+
+### Changed
+
+- **oxlint** now lints the project with warnings as errors, and CI runs the lint
+  and the Playwright end-to-end suite alongside the unit tests.
+- **`SECURITY.md`** documents the reporting route through GitHub private
+  vulnerability reporting, and the CI token is read-only with concurrency
+  limits.
+- **Printing** a conversation covers the loaded part of a long thread.
+
+### Fixed
+
+- A draft save that races another window can no longer overwrite it: the version
+  guard runs inside the `UPDATE` transaction.
+- A long thread no longer loads every body and attachment into one request.
+- End-to-end mailbox teardown tolerates a connection reset instead of failing
+  the run, and Vitest hooks get the same cold-start budget as tests.
+
 ## [0.2.0] - 2026-12-02
 
 Settings moves out of its dialog, the list exports what you select, and
