@@ -8,3 +8,12 @@ allowBuilds:
   # Pulled in by `agents` (via mimetext → @babel/runtime-corejs3). Its install script only
   # prints a funding message, so it's denied rather than run.
   core-js-pure: false
+
+# Pin vulnerable transitive versions forward; see `pnpm audit`.
+overrides:
+  cross-spawn: 7.1.2
+  ws: 8.23.1
+
+minimumReleaseAgeExclude:
+  - '@shadcn/registry@0.3.1'
+  - shadcn@4.24.1

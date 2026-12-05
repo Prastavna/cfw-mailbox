@@ -162,6 +162,12 @@ describe("parseAtom", () => {
 		expect(parseAtom(feed({ body: "Fix <b>bold</b> & lists" }))?.notes).toBe("Fix bold & lists");
 	});
 
+	it("never leaves markup behind, however the notes are nested or encoded", () => {
+		expect(parseAtom(feed({ body: "<scr<script>ipt>alert(1)</script>" }))?.notes).not.toContain("<");
+		expect(parseAtom(feed({ body: "<script>alert(1)</script>ok" }))?.notes).toBe("ok");
+		expect(parseAtom(feed({ body: "<style>body{}</style>ok" }))?.notes).toBe("ok");
+	});
+
 	it("drops a link that does not point at this repository's releases", () => {
 		expect(parseAtom(feed({ href: "https://example.test/phish" }))?.url).toBeNull();
 	});

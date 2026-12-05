@@ -142,14 +142,24 @@ function decodeXml(text: string): string {
 
 /** The start of the notes as one plain-text line, which is all the panel needs. */
 function summarize(html: string): string | null {
-	const text = html
-		.replace(/<!--[\s\S]*?-->/g, " ")
-		.replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, " ")
-		.replace(/<br\s*\/?>/gi, " ")
-		.replace(/<\/?(p|div|li|ul|ol|h[1-6]|blockquote|pre|tr|td|th|table)\b[^>]*>/gi, " ")
-		.replace(/<[^>]+>/g, "")
-		.replace(/&#160;/gi, " ");
-	const cleaned = decodeXml(text).replace(/\s+/g, " ").trim();
+	// Decode first: an escaped tag (`&lt;script&gt;`) would otherwise only turn
+	// into markup after the tag stripping had already run.
+	let text = decodeXml(html);
+	// Removing a sequence can reintroduce it (`<scr<script>ipt>` leaves
+	// `<script>`), so keep stripping until the text stops changing.
+	let previous: string;
+	do {
+		previous = text;
+		text = text
+			.replace(/<!--[\s\S]*?-->/g, " ")
+			.replace(/<(script|style)\b[\s\S]*?<\/\1\s*>/gi, " ")
+			.replace(/<br\s*\/?>/gi, " ")
+			.replace(/<\/?(p|div|li|ul|ol|h[1-6]|blockquote|pre|tr|td|th|table)\b[^>]*>/gi, " ")
+			.replace(/<[^>]*>/g, "");
+	} while (text !== previous);
+	// Notes are text, never markup: no tag opener may survive the passes above.
+	text = text.replace(/[<>]/g, " ");
+	const cleaned = text.replace(/\s+/g, " ").trim();
 	if (!cleaned) return null;
 	return cleaned.length > NOTES_MAX ? `${cleaned.slice(0, NOTES_MAX - 1).trimEnd()}…` : cleaned;
 }
