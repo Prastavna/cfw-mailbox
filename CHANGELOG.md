@@ -9,6 +9,36 @@ put `<!-- cfw-mailbox:security -->` anywhere in the release body. The dot beside
 Advanced turns red and the panel calls it a security update. Use it sparingly:
 an advisory is the reason someone updates on a Sunday.
 
+## [0.10.0] - 2026-12-05
+
+Meeting invitations now arrive as events, not as a file to download and
+import somewhere else.
+
+### Added
+
+- **Invitation cards.** A message carrying a `.ics` invitation shows the
+  event above its body: the local date and time (timezones and daylight
+  saving included), location, organizer and note. All-day events stay on
+  the right day, and recurring or cancelled invitations are marked.
+- **Add to Calendar.** One click saves the event to the personal Calendar
+  extension, with the invite's UID remembered so clicking again — or opening
+  the same invitation later — does not duplicate it. The card links back to
+  the calendar day.
+- **Accept / Maybe / Decline.** These open a reply to the organizer with a
+  proper `METHOD:REPLY` iCalendar file attached, and a short response in the
+  body. You can add a note and review it before sending, just like any reply.
+- Calendar events may now carry a `uid` from their invitation, and
+  `PATCH /api/extensions/calendar` accepts it.
+- Demo mail includes an invitation in the Q4 launch conversation.
+
+### Deliberate limits
+
+- Only the first `VEVENT` in a file is read. Recurring invitations add the
+  occurrence shown; series and exceptions are not expanded.
+- The response is sent from the address the invitation was delivered to
+  (or the mailbox's own address), not from an alias chosen afterwards.
+- Nothing is sent automatically: the response waits in the composer.
+
 ## [0.9.0] - 2026-12-05
 
 Aliases now have their own writing identity, not just a display name.

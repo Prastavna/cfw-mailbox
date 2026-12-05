@@ -184,6 +184,8 @@ export interface CalendarEvent {
 	title: string;
 	note: string;
 	createdAt: number;
+	/** The invite's UID, when the event came from a calendar invitation. */
+	uid?: string;
 }
 
 export interface CalendarSettings {

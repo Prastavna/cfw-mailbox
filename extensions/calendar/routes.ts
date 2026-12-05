@@ -21,6 +21,8 @@ const EventBody = z.object({
 	title: z.string().trim().min(1, "Give the event a title").max(CALENDAR_LIMITS.title, `A title is at most ${CALENDAR_LIMITS.title} characters`),
 	note: z.string().max(CALENDAR_LIMITS.note).default(""),
 	createdAt: z.number().int().nonnegative().optional(),
+	/** The source invitation's UID, so the same invite isn't saved twice. */
+	uid: z.string().max(1000).optional(),
 });
 
 const SettingsBody = z.object({

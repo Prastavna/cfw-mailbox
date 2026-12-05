@@ -27,6 +27,18 @@ export interface SeedAttachment {
 	/** Lines of text shown in the generated file. */
 	lines?: string[];
 	inlineId?: string;
+	/** A real event for a meeting invitation; without it the file is only text. */
+	calendar?: {
+		uid?: string;
+		/** iCalendar UTC times, e.g. 20261210T170000Z. */
+		start?: string;
+		end?: string;
+		title?: string;
+		location?: string;
+		/** "Name <address>" or a bare address. */
+		organizer?: string;
+		description?: string;
+	};
 }
 
 export interface SeedMessage {
@@ -194,6 +206,20 @@ const alex: SeedMailbox = {
 							filename: "Q4-launch-plan.pdf",
 							kind: "pdf",
 							lines: ["Q4 Launch Plan", "", "Launch date: 18 November", "Rollout: 5% -> 25% -> 100% over 48h", "Owners: Marcus (runbook), Sofia (comms), Priya (customers)", "Risks: cache warm-up, DNS TTLs"],
+						},
+						{
+							filename: "launch-review.ics",
+							kind: "calendar",
+							lines: ["Launch review"],
+							calendar: {
+								uid: "launch-review@northwind.example",
+								start: "20261210T170000Z",
+								end: "20261210T180000Z",
+								title: "Launch review",
+								location: "Meet · launch room",
+								organizer: "Priya Natarajan <priya@northwind.example>",
+								description: "Final sign-off before the Q4 launch.",
+							},
 						},
 					],
 				},

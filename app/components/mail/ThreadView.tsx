@@ -37,6 +37,7 @@ import { Skeleton } from "~/components/ui/skeleton";
 import { Actions, type MailActions } from "~/lib/actions";
 import { type InfiniteData, useQueryClient } from "@tanstack/react-query";
 import type { ThreadPage } from "../../../shared/api";
+import { isCalendarAttachment, type CalendarInvite, type InviteResponse } from "../../../shared/ics";
 import { apiFetch, messageEmlUrl, queryKeys, rawMessageUrl, useMailboxMembers, useThread } from "~/lib/api";
 import { listCursor, useShortcuts } from "~/lib/shortcuts";
 import { replyRecipients } from "~/lib/compose";
@@ -57,6 +58,7 @@ import { cn } from "~/lib/utils";
 import { ActionBar } from "./ActionBar";
 import { AssignmentMenu } from "./AssignmentMenu";
 import { AttachmentList } from "./AttachmentList";
+import { CalendarInviteCard } from "./CalendarInviteCard";
 import { DeliveryPanel } from "./DeliveryPanel";
 import { EmailBody } from "./EmailBody";
 import { SplitViewMenu } from "./SplitViewMenu";
@@ -369,6 +371,7 @@ export function ThreadView({ mailboxId, mailboxAddress, threadId, backHref, curr
 									}
 									onReply={(all) => void composer.reply(m, all)}
 									onForward={() => void composer.forward(m)}
+									onRsvp={(invite, response) => void composer.rsvp(m, invite, response)}
 									onBlockSender={(address) => void blockSender(address)}
 									isLast={i === messages.length - 1 && unsent.length === 0}
 								/>
@@ -419,16 +422,20 @@ interface MessageCardProps {
 	onToggleStar: () => void;
 	onReply: (all: boolean) => void;
 	onForward: () => void;
+	onRsvp: (invite: CalendarInvite, response: InviteResponse) => void;
 	onBlockSender: (address: string) => void;
 }
 
-function MessageCard({ mailboxId, me, message, readOnly, expanded, isLast, narrow, onToggle, onToggleStar, onReply, onForward, onBlockSender }: MessageCardProps) {
+function MessageCard({ mailboxId, me, message, readOnly, expanded, isLast, narrow, onToggle, onToggleStar, onReply, onForward, onRsvp, onBlockSender }: MessageCardProps) {
 	const [showDetails, setShowDetails] = useState(false);
 	const [contactOpen, setContactOpen] = useState(false);
 	const contact = useContactFor(mailboxId, message.from.address);
 	const fromMe = message.from.address.toLowerCase() === me.toLowerCase();
 	const starred = message.labelIds.includes("STARRED");
 	const hasFiles = message.attachments.some((a) => a.disposition === "attachment");
+	const invites = message.labelIds.includes("SENT")
+		? []
+		: message.attachments.filter((a) => a.disposition === "attachment" && isCalendarAttachment(a));
 
 	const avatar = (
 		<Avatar className="size-10 shrink-0">
@@ -572,6 +579,16 @@ function MessageCard({ mailboxId, me, message, readOnly, expanded, isLast, narro
 					<SpamNotice message={message} readOnly={readOnly} onBlock={() => onBlockSender(message.from.address)} />
 
 					<div className="mt-4">
+						{invites.map((attachment) => (
+							<CalendarInviteCard
+								key={attachment.id}
+								mailboxId={mailboxId}
+								message={message}
+								attachment={attachment}
+								readOnly={readOnly}
+								onRsvp={onRsvp}
+							/>
+						))}
 						<EmailBody mailboxId={mailboxId} message={message} />
 						<AttachmentList mailboxId={mailboxId} messageId={message.id} attachments={message.attachments} />
 					</div>

@@ -13,7 +13,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip
 import { useMediaQuery } from "~/hooks/use-media-query";
 import { ApiRequestError, attachmentUrl } from "~/lib/api";
 import { invalidAddresses, initialBody, splitDraftHtml } from "~/lib/compose";
-import { type ComposeWindow, draftsApi, useComposer, useComposeStore } from "~/lib/compose-store";
+import { type ComposeWindow, draftsApi, type GeneratedAttachment, useComposer, useComposeStore } from "~/lib/compose-store";
 import { renderEmailHtml } from "~/lib/email-html";
 import { useExtensionReady, useReadyExtensions, useTrackingSettings } from "~/lib/extensions";
 import { formatSize } from "~/lib/format";
@@ -55,6 +55,8 @@ interface Initial {
 	from: string;
 	/** Signatures by address, for a window opened on a new message. */
 	signatures?: Record<string, string>;
+	/** Files the app generated for the first save (an iCalendar reply). */
+	generatedAttachments?: GeneratedAttachment[];
 	parent?: CreateDraftRequest["parent"];
 	attachments: AttachmentInfo[];
 	/** The attachments are a forward's originals, not yet copied into a draft. */
@@ -242,6 +244,7 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 	const bodyTouched = useRef(false);
 	const swappingSignature = useRef(false);
 	const inherited = useRef(initial.inherited);
+	const generated = useRef<GeneratedAttachment[]>(initial.generatedAttachments ?? []);
 	const queue = useRef<Promise<unknown>>(Promise.resolve());
 	const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 	const latest = useRef({ to, cc, bcc, from, subject, trackOpens: initial.trackOpens });
@@ -308,6 +311,20 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 				} else {
 					const draft = await draftsApi.update(mailbox.id, draftId.current, { ...fields(), version: version.current });
 					version.current = draft.version;
+				}
+				// Generated files (an iCalendar reply) ride along with the first save.
+				const created = draftId.current;
+				if (created && generated.current.length) {
+					while (generated.current.length) {
+						const file = generated.current[0]!;
+						const uploaded = await draftsApi.upload(
+							mailbox.id,
+							created,
+							new File([file.content], file.filename, { type: file.mimeType }),
+						);
+						generated.current = generated.current.slice(1);
+						setAttachments((previous) => [...previous, uploaded]);
+					}
 				}
 				setStatus("saved");
 				return draftId.current;

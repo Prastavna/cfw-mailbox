@@ -79,4 +79,9 @@ describe("the calendar extension", () => {
 		const replaced = await settings({ events: [event({ title: "Only one" })] });
 		expect(replaced.body.events.map((e) => e.title)).toEqual(["Only one"]);
 	});
+
+	it("remembers the invitation a saved event came from", async () => {
+		const saved = await settings({ events: [event({ uid: "review-1@example.test" })] });
+		expect(saved.body.events[0]?.uid).toBe("review-1@example.test");
+	});
 });

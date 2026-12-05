@@ -60,6 +60,45 @@ export function png(label: string, seed: number): string {
 	return canvas.toDataURL("image/png");
 }
 
+/** Text values inside an iCalendar file. */
+function icsText(value: string): string {
+	return value.replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/,/g, "\\,").replace(/;/g, "\\;");
+}
+
+/** A person named in an ORGANIZER property. */
+function icsOrganizer(value: string): string {
+	const match = /^(.*?)\s*<([^>]+)>$/.exec(value.trim());
+	const name = match?.[1]?.trim() ?? "";
+	const address = (match?.[2] ?? value).trim();
+	return `ORGANIZER${name ? `;CN="${name.replace(/["\\]/g, (char) => `\\${char}`)}"` : ""}:mailto:${address}`;
+}
+
+function seedCalendarFile(a: SeedAttachment, seed: number): string {
+	const calendar = a.calendar;
+	const title = calendar?.title ?? a.lines?.[0] ?? a.filename;
+	const description = calendar?.description ?? a.lines?.slice(1).join(" ") ?? "";
+	return toDataUrl(
+		"text/calendar",
+		[
+			"BEGIN:VCALENDAR",
+			"VERSION:2.0",
+			"PRODID:-//cfw-mailbox demo//EN",
+			"METHOD:REQUEST",
+			"BEGIN:VEVENT",
+			`UID:${calendar?.uid ?? `demo-${seed}@example.com`}`,
+			`SUMMARY:${icsText(title)}`,
+			...(calendar?.start ? [`DTSTART:${calendar.start}`] : []),
+			...(calendar?.end ? [`DTEND:${calendar.end}`] : []),
+			...(calendar?.location ? [`LOCATION:${icsText(calendar.location)}`] : []),
+			...(calendar?.organizer ? [icsOrganizer(calendar.organizer)] : []),
+			...(description ? [`DESCRIPTION:${icsText(description)}`] : []),
+			"END:VEVENT",
+			"END:VCALENDAR",
+			"",
+		].join("\r\n"),
+	);
+}
+
 export function seedAttachmentFile(a: SeedAttachment, seed: number): { mimeType: string; dataUrl: string } {
 	switch (a.kind) {
 		case "pdf":
@@ -67,13 +106,7 @@ export function seedAttachmentFile(a: SeedAttachment, seed: number): { mimeType:
 		case "image":
 			return { mimeType: "image/png", dataUrl: png(a.filename.replace(/\.\w+$/, ""), seed) };
 		case "calendar":
-			return {
-				mimeType: "text/calendar",
-				dataUrl: toDataUrl(
-					"text/calendar",
-					`BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nSUMMARY:${a.lines?.[0] ?? a.filename}\r\nDESCRIPTION:${a.lines?.slice(1).join(" ") ?? ""}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n`,
-				),
-			};
+			return { mimeType: "text/calendar", dataUrl: seedCalendarFile(a, seed) };
 		case "text":
 			return { mimeType: "text/plain", dataUrl: toDataUrl("text/plain", (a.lines ?? []).join("\n")) };
 	}

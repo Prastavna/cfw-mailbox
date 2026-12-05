@@ -106,6 +106,10 @@ shared with the mailbox and doesn't sync anywhere. The same page can be opened
 from the sidebar, and an optional mini month at the bottom of the sidebar shows
 today's events and links into the full page. A user can keep 500 events.
 
+A calendar invitation in a message can be read and saved here in one click; its
+UID is kept, so the same event isn't added twice. Answering with **Accept**,
+**Maybe** or **Decline** opens a reply with an iCalendar response attached.
+
 ## Adding an extension
 
 Extensions are folders plus registry entries, and the types enforce the

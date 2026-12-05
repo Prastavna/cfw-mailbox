@@ -110,7 +110,7 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | GET/PUT | `/api/extensions/unsubscribe` `{enabled}` | signed in (own setting and history) |
 | GET | `/api/extensions/unsubscribe/info?mailboxId=&threadId=` | mailbox member (the newest received message's unsubscribe options) |
 | POST | `/api/extensions/unsubscribe/one-click` `{mailboxId, messageId}` | mailbox member (RFC 8058 POST to the sender's own link; viewers refused) |
-| GET/PUT | `/api/extensions/calendar` `{enabled, sidebar, events}` | signed in (own calendar; up to 500 events) |
+| GET/PUT | `/api/extensions/calendar` `{enabled, sidebar, events}` | signed in (own calendar; up to 500 events; an event may carry `uid` from its invitation) |
 | GET (public) | `/t/:mailboxId/:messageId.:signature.gif` | anyone with the URL (the Open Tracking pixel; no API auth) |
 | GET (public) | `/c/:mailboxId/:messageId.:signature?u=<target>` | anyone with the URL (the Click Tracking redirect; 302 to the target, no API auth) |
 | POST | `/api/mailboxes/:id/ai/summarize` `{threadId}` | mailbox member, AI on (streams plain text) |
