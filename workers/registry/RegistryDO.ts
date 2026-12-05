@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { and, asc, desc, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { drizzle, type DrizzleSqliteDODatabase } from "drizzle-orm/durable-sqlite";
-import type { Alias, ApiToken, Domain, Mailbox, MailboxAccess, MailboxRole, Member, Scope } from "../../shared/api";
+import type { Alias, ApiToken, AuditAction, AuditEntry, Domain, Mailbox, MailboxAccess, MailboxRole, Member, Scope } from "../../shared/api";
 import {
 	type WebhookDelivery,
 	type WebhookDeliverySummary,
@@ -28,6 +28,7 @@ import { webhookTransport } from "../webhooks/transport";
 import {
 	aliases,
 	apiTokens,
+	auditLog,
 	deletedMailboxes,
 	domains,
 	mailboxes,
@@ -43,6 +44,9 @@ import {
 } from "./schema";
 import { splitSubaddress } from "../email/subaddress";
 
+/** How many audit entries are kept; older rows are pruned on write. */
+const AUDIT_LOG_LIMIT = 5000;
+
 /**
  * The single, global directory: which domains this install serves, which
  * mailboxes exist, and who may open each one. Always addressed by the name
@@ -57,6 +61,59 @@ export class RegistryDO extends DurableObject<Env> {
 		super(ctx, env);
 		this.db = drizzle(ctx.storage);
 		ctx.blockConcurrencyWhile(async () => runMigrations(ctx.storage, REGISTRY_MIGRATIONS));
+	}
+
+	// ---- Audit log -------------------------------------------------------
+
+	/** Writes one administrative change and prunes the oldest past the cap. */
+	async recordAudit(input: {
+		action: AuditAction;
+		actor: string;
+		actorKind: "user" | "token";
+		actorToken?: string | null;
+		target: string;
+		detail?: Record<string, unknown> | null;
+	}): Promise<void> {
+		const now = Date.now();
+		this.db
+			.insert(auditLog)
+			.values({
+				id: crypto.randomUUID(),
+				action: input.action,
+				actor: normalizeAddress(input.actor),
+				actorKind: input.actorKind,
+				actorToken: input.actorToken ?? null,
+				target: input.target.slice(0, 320),
+				detail: input.detail && Object.keys(input.detail).length ? JSON.stringify(input.detail).slice(0, 4000) : null,
+				createdAt: now,
+			})
+			.run();
+		const count = this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM audit_log").one().n;
+		if (count > AUDIT_LOG_LIMIT + 500) {
+			this.ctx.storage.sql.exec(
+				"DELETE FROM audit_log WHERE id IN (SELECT id FROM audit_log ORDER BY created_at ASC, id ASC LIMIT ?)",
+				count - AUDIT_LOG_LIMIT,
+			);
+		}
+	}
+
+	async listAudit(limit = 100): Promise<AuditEntry[]> {
+		return this.db
+			.select()
+			.from(auditLog)
+			.orderBy(desc(auditLog.createdAt), desc(auditLog.id))
+			.limit(limit)
+			.all()
+			.map((row) => ({
+				id: row.id,
+				action: row.action as AuditAction,
+				actor: row.actor,
+				actorKind: row.actorKind as AuditEntry["actorKind"],
+				actorToken: row.actorToken,
+				target: row.target,
+				detail: row.detail ? (JSON.parse(row.detail) as Record<string, unknown>) : null,
+				createdAt: row.createdAt,
+			}));
 	}
 
 	// ---- Domains ---------------------------------------------------------

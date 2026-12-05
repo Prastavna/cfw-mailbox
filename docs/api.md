@@ -23,6 +23,7 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | GET/PUT/DELETE | `/api/admin/mailboxes/:id/members[/:email]` | admin |
 | GET | `/api/admin/update[?fresh=1]` | admin: the running version, the latest GitHub release, and the newest release this person has opened Advanced for; the GitHub answer is cached for six hours unless `fresh=1` |
 | POST | `/api/admin/update/seen` `{version}` | admin: clears the Advanced dot for that release |
+| GET | `/api/admin/audit?limit=100` | admin: the newest administrative changes (actor, action, target, non-secret detail), at most 200 |
 | GET | `/api/mailboxes/:id/labels` | mailbox member (with total/unread counts) |
 | GET | `/api/mailboxes/:id/threads?label=INBOX&cursor=&limit=` | mailbox member |
 | GET | `/api/mailboxes/:id/threads?q=from:alice budget&tz=-60` | mailbox member (search; `tz` is the browser's timezone offset) |

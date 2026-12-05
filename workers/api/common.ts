@@ -1,7 +1,8 @@
 import type { Context } from "hono";
 import type { z } from "zod";
-import type { MailboxRole } from "../../shared/api";
+import type { AuditAction, MailboxRole } from "../../shared/api";
 import type { Principal } from "../auth/principal";
+import { getRegistry } from "../registry/RegistryDO";
 import { HttpError } from "../lib/http";
 
 export type AppEnv = {
@@ -52,5 +53,30 @@ export async function rateLimit(limiter: RateLimit | undefined, key: string) {
 	if (!limiter) return;
 	const { success } = await limiter.limit({ key });
 	if (!success) throw new HttpError(429, "Too many requests. Wait a minute and try again.");
+}
+
+/**
+ * Records an administrative change. A failed write is logged and never fails
+ * the action itself: the audit trail is useful, not a gate.
+ */
+export async function audit(
+	c: Context<AppEnv>,
+	action: AuditAction,
+	target: string,
+	detail?: Record<string, unknown> | null,
+): Promise<void> {
+	const identity = c.get("identity");
+	try {
+		await getRegistry(c.env).recordAudit({
+			action,
+			actor: identity.email,
+			actorKind: identity.kind,
+			actorToken: identity.kind === "token" ? identity.tokenId : null,
+			target,
+			detail,
+		});
+	} catch (err) {
+		console.warn("Audit write failed", action, target, String(err));
+	}
 }
 

@@ -1,6 +1,6 @@
 import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import type { Me, Mailbox } from "../shared/api";
+import type { AuditEntry, Me, Mailbox } from "../shared/api";
 import { APP_VERSION } from "../shared/version";
 import { authenticate } from "../workers/auth/access";
 import { getMailbox } from "../workers/mailbox/MailboxDO";
@@ -92,6 +92,38 @@ describe("admin: domains and mailboxes", () => {
 
 		expect((await call(`/api/admin/mailboxes/${mailbox.id}/members/bob@team.test`, { method: "DELETE" })).status).toBe(204);
 		expect(await registry.roleFor(mailbox.id, "bob@team.test", false)).toBeNull();
+	});
+});
+
+describe("admin: audit log", () => {
+	it("records directory changes, newest first, with the actor", async () => {
+		const domain = `audit-${crypto.randomUUID().slice(0, 8)}.test`;
+		expect((await post("/api/admin/domains", { domain })).status).toBe(201);
+		const mailbox = await (
+			await post("/api/admin/mailboxes", { address: `owner@${domain}`, displayName: "Owner" })
+		).json<Mailbox>();
+		expect((await post(`/api/admin/mailboxes/${mailbox.id}/members`, { email: "viewer@elsewhere.test", role: "viewer" }, "PUT")).status).toBe(200);
+		expect((await call(`/api/admin/mailboxes/${mailbox.id}/members/viewer@elsewhere.test`, { method: "DELETE" })).status).toBe(204);
+
+		const entries = await (await call("/api/admin/audit?limit=20")).json<AuditEntry[]>();
+		expect(entries[0]).toMatchObject({
+			action: "member.removed",
+			actor: "admin@example.test",
+			actorKind: "user",
+			target: mailbox.id,
+			detail: { email: "viewer@elsewhere.test" },
+		});
+		expect(entries.map((e) => e.action)).toEqual(
+			expect.arrayContaining(["domain.added", "mailbox.created", "member.added", "member.removed"]),
+		);
+		expect(entries.find((e) => e.action === "domain.added")?.target).toBe(domain);
+		expect(entries.every((e) => e.actor === "admin@example.test")).toBe(true);
+
+		// A deleted domain keeps its audit trail.
+		expect((await call(`/api/admin/mailboxes/${mailbox.id}`, { method: "DELETE" })).status).toBe(204);
+		expect((await call(`/api/admin/domains/${domain}`, { method: "DELETE" })).status).toBe(204);
+		const after = await (await call("/api/admin/audit?limit=1")).json<AuditEntry[]>();
+		expect(after[0]).toMatchObject({ action: "domain.removed", target: domain });
 	});
 });
 

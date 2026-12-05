@@ -1,15 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, AtSign, ChevronDown, ChevronRight, Globe, Inbox, Plus, Trash2, UserPlus } from "lucide-react";
+import { ArrowLeft, AtSign, ChevronDown, ChevronRight, Globe, History, Inbox, Plus, Trash2, UserPlus } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
 import { toast } from "sonner";
-import type { Alias, Domain, Mailbox, MailboxRole, Member } from "../../shared/api";
+import type { Alias, AuditEntry, Domain, Mailbox, MailboxRole, Member } from "../../shared/api";
 import { ConfirmDialog } from "~/components/mail/LabelDialog";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { Label } from "~/components/ui/label";
 import { TooltipProvider } from "~/components/ui/tooltip";
 import { apiFetch, queryKeys, useMe } from "~/lib/api";
+import { formatRelativeShort } from "~/lib/format";
 import type { Route } from "./+types/admin";
 
 export function meta(_: Route.MetaArgs) {
@@ -21,6 +22,7 @@ const adminKeys = {
 	mailboxes: ["admin", "mailboxes"] as const,
 	members: (id: string) => ["admin", "members", id] as const,
 	aliases: (id: string) => ["admin", "aliases", id] as const,
+	audit: ["admin", "audit"] as const,
 };
 
 /** Admin screen: domains this install serves, mailboxes on them, and who can open each. */
@@ -56,6 +58,7 @@ export default function AdminPage() {
 				<main className="mx-auto flex max-w-4xl flex-col gap-6 px-4 pb-16">
 					<DomainsSection />
 					<MailboxesSection />
+					<AuditSection />
 				</main>
 			</div>
 		</TooltipProvider>
@@ -494,5 +497,62 @@ function Members({ mailbox }: { mailbox: Mailbox }) {
 				</Button>
 			</form>
 		</div>
+	);
+}
+
+// ---- Audit log ---------------------------------------------------------------
+
+const AUDIT_LABELS: Record<AuditEntry["action"], string> = {
+	"domain.added": "Added a domain",
+	"domain.removed": "Removed a domain",
+	"domain.catch_all": "Changed a domain's catch-all",
+	"mailbox.created": "Created a mailbox",
+	"mailbox.deleted": "Deleted a mailbox",
+	"alias.created": "Added an alias",
+	"alias.removed": "Removed an alias",
+	"alias.renamed": "Renamed an alias",
+	"member.added": "Changed a member",
+	"member.removed": "Removed a member",
+	"token.created": "Created an API token",
+	"token.revoked": "Revoked an API token",
+	"webhook.created": "Added a webhook",
+	"webhook.updated": "Changed a webhook",
+	"webhook.removed": "Removed a webhook",
+	"webhook.secret_rotated": "Rotated a webhook secret",
+	"backup.restored": "Restored a backup",
+};
+
+function AuditSection() {
+	const { data: entries } = useQuery({
+		queryKey: adminKeys.audit,
+		queryFn: () => apiFetch<AuditEntry[]>("/admin/audit?limit=100"),
+	});
+	return (
+		<Section title="Activity log" icon={History}>
+			<p className="text-muted-foreground mb-4 text-sm">
+				The newest {entries?.length ?? 0} administrative changes. Tokens act for the person they belong to, and their ID is shown
+				too. Mail itself is never recorded here.
+			</p>
+			{entries?.length === 0 ? (
+				<p className="text-muted-foreground text-sm">Nothing yet.</p>
+			) : (
+				<ul className="divide-y rounded-lg border">
+					{entries?.map((entry) => (
+						<li key={entry.id} className="flex flex-wrap items-baseline gap-x-2 gap-y-1 p-3 text-sm">
+							<span className="font-medium">{AUDIT_LABELS[entry.action] ?? entry.action}</span>
+							<span className="min-w-0 truncate font-mono text-xs text-muted-foreground">{entry.target}</span>
+							<span className="ml-auto text-xs text-muted-foreground" title={new Date(entry.createdAt).toLocaleString()}>
+								{formatRelativeShort(entry.createdAt)}
+							</span>
+							<span className="w-full text-xs text-muted-foreground">
+								{entry.actor}
+								{entry.actorKind === "token" && entry.actorToken ? ` via token ${entry.actorToken}` : ""}
+								{entry.detail && Object.keys(entry.detail).length ? ` — ${Object.entries(entry.detail).map(([k, v]) => `${k}: ${String(v)}`).join(", ")}` : ""}
+							</span>
+						</li>
+					))}
+				</ul>
+			)}
+		</Section>
 	);
 }

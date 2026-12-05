@@ -72,6 +72,41 @@ export interface Domain {
 	catchAllMailboxId: string | null;
 }
 
+/** A change made in the directory, for administrators to look back on. */
+export type AuditAction =
+	| "domain.added"
+	| "domain.removed"
+	| "domain.catch_all"
+	| "mailbox.created"
+	| "mailbox.deleted"
+	| "alias.created"
+	| "alias.removed"
+	| "alias.renamed"
+	| "member.added"
+	| "member.removed"
+	| "token.created"
+	| "token.revoked"
+	| "webhook.created"
+	| "webhook.updated"
+	| "webhook.removed"
+	| "webhook.secret_rotated"
+	| "backup.restored";
+
+export interface AuditEntry {
+	id: string;
+	action: AuditAction;
+	/** The signed-in person, or the person an API token acts for. */
+	actor: string;
+	actorKind: "user" | "token";
+	/** The token's ID when `actorKind` is "token". */
+	actorToken: string | null;
+	/** A domain, mailbox ID, alias address or other thing the action named. */
+	target: string;
+	/** Small, non-secret facts about the change (a role, a catch-all mailbox ID…). */
+	detail: Record<string, unknown> | null;
+	createdAt: number;
+}
+
 export interface Member {
 	mailboxId: string;
 	userEmail: string;

@@ -203,6 +203,29 @@ export const deletedMailboxes = sqliteTable(
 	(t) => [index("idx_deleted_mailboxes_due").on(t.nextAttemptAt)],
 );
 
+/**
+ * What administrators and their tokens changed in the directory. Deliberately
+ * append-only: an entry outlives the domain, mailbox or member it names, so the
+ * log still explains a removal after the thing is gone.
+ */
+export const auditLog = sqliteTable(
+	"audit_log",
+	{
+		id: text("id").primaryKey(),
+		action: text("action").notNull(),
+		actor: text("actor").notNull(),
+		actorKind: text("actor_kind").notNull(),
+		/** The API token's ID when a token made the change, not the person it acts for. */
+		actorToken: text("actor_token"),
+		/** What changed: a domain, mailbox ID, alias address, token ID, and so on. */
+		target: text("target").notNull(),
+		/** JSON, with small non-secret facts such as a role or a catch-all target. */
+		detail: text("detail"),
+		createdAt: integer("created_at").notNull(),
+	},
+	(t) => [index("idx_audit_created").on(t.createdAt)],
+);
+
 export const REGISTRY_MIGRATIONS: readonly Migration[] = [
 	{
 		version: 1,
@@ -399,6 +422,25 @@ export const REGISTRY_MIGRATIONS: readonly Migration[] = [
 				next_attempt_at INTEGER NOT NULL
 			);
 			CREATE INDEX idx_deleted_mailboxes_due ON deleted_mailboxes(next_attempt_at);
+		`,
+	},
+	{
+		version: 10,
+		name: "audit log",
+		sql: `
+			-- Who changed what in the directory. Rows are never updated or deleted
+			-- by hand; the registry prunes the oldest beyond a fixed cap.
+			CREATE TABLE audit_log (
+				id TEXT PRIMARY KEY,
+				action TEXT NOT NULL,
+				actor TEXT NOT NULL,
+				actor_kind TEXT NOT NULL,
+				actor_token TEXT,
+				target TEXT NOT NULL,
+				detail TEXT,
+				created_at INTEGER NOT NULL
+			);
+			CREATE INDEX idx_audit_created ON audit_log(created_at);
 		`,
 	},
 ];

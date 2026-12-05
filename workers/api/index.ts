@@ -6,6 +6,7 @@ import {
 	type ApprovalCount,
 	type ApprovalDetail,
 	type ApprovalSummary,
+	type AuditEntry,
 	type Contact,
 	type CreateApiTokenResponse,
 	type DraftDetail,
@@ -49,7 +50,7 @@ import { mailboxAiRoutes } from "../../extensions/ai/routes";
 import { extensionRoutes } from "../../extensions/routes";
 import { getTrackingSettings } from "../../extensions/tracking/routes";
 import { HttpError } from "../lib/http";
-import { type AppEnv, parseBody, parseOptionalBody, rateLimit } from "./common";
+import { type AppEnv, audit, parseBody, parseOptionalBody, rateLimit } from "./common";
 import { eventRoutes } from "./events";
 import { webhookRoutes } from "./webhooks";
 import { parseVCards, toVCards } from "../../shared/vcard";
@@ -477,16 +478,23 @@ admin.use("*", async (c, next) => {
 admin.get("/domains", async (c) => c.json(await getRegistry(c.env).listDomains()));
 admin.post("/domains", async (c) => {
 	const { domain } = await parseBody(c.req.raw, z.object({ domain: domainSchema }));
-	return c.json(unwrap(await getRegistry(c.env).addDomain(domain)), 201);
+	const created = unwrap(await getRegistry(c.env).addDomain(domain));
+	await audit(c, "domain.added", created.domain);
+	return c.json(created, 201);
 });
 admin.delete("/domains/:domain", async (c) => {
-	unwrap(await getRegistry(c.env).removeDomain(c.req.param("domain")));
+	const domain = c.req.param("domain");
+	unwrap(await getRegistry(c.env).removeDomain(domain));
+	await audit(c, "domain.removed", domain);
 	return c.body(null, 204);
 });
 // Where mail to an address with no mailbox or alias on this domain goes.
 admin.put("/domains/:domain/catch-all", async (c) => {
 	const { mailboxId } = await parseBody(c.req.raw, CatchAllBody);
-	return c.json(unwrap(await getRegistry(c.env).setCatchAll(c.req.param("domain"), mailboxId)));
+	const domain = c.req.param("domain");
+	const saved = unwrap(await getRegistry(c.env).setCatchAll(domain, mailboxId));
+	await audit(c, "domain.catch_all", domain, { mailboxId });
+	return c.json(saved);
 });
 
 // Extra addresses that deliver to a mailbox.
@@ -496,10 +504,14 @@ admin.get("/aliases", async (c) => {
 });
 admin.post("/aliases", async (c) => {
 	const { address, mailboxId } = await parseBody(c.req.raw, CreateAliasBody);
-	return c.json(unwrap(await getRegistry(c.env).createAlias(address, mailboxId)), 201);
+	const created = unwrap(await getRegistry(c.env).createAlias(address, mailboxId));
+	await audit(c, "alias.created", created.address, { mailboxId });
+	return c.json(created, 201);
 });
 admin.delete("/aliases/:address", async (c) => {
-	unwrap(await getRegistry(c.env).deleteAlias(c.req.param("address")));
+	const address = c.req.param("address");
+	unwrap(await getRegistry(c.env).deleteAlias(address));
+	await audit(c, "alias.removed", address);
 	return c.body(null, 204);
 });
 
@@ -507,7 +519,9 @@ admin.get("/mailboxes", async (c) => c.json(await getRegistry(c.env).listMailbox
 admin.post("/mailboxes", async (c) => {
 	const body = await parseBody(c.req.raw, CreateMailboxBody);
 	if (!domainOf(body.address)) throw new HttpError(400, "Invalid email address");
-	return c.json(unwrap(await getRegistry(c.env).createMailbox(body)), 201);
+	const created = unwrap(await getRegistry(c.env).createMailbox(body));
+	await audit(c, "mailbox.created", created.id, { address: created.address, domain: created.domain });
+	return c.json(created, 201);
 });
 admin.delete("/mailboxes/:id", async (c) => {
 	const id = c.req.param("id");
@@ -516,13 +530,17 @@ admin.delete("/mailboxes/:id", async (c) => {
 	await getMailbox(c.env, id).revokeSockets();
 	// Removing the row leaves a tombstone; the registry alarm then erases the mail.
 	unwrap(await getRegistry(c.env).deleteMailbox(id));
+	await audit(c, "mailbox.deleted", id);
 	return c.body(null, 204);
 });
 
 admin.get("/mailboxes/:id/members", async (c) => c.json(await getRegistry(c.env).listMembers(c.req.param("id"))));
 admin.put("/mailboxes/:id/members", async (c) => {
 	const { email, role } = await parseBody(c.req.raw, SetMemberBody);
-	return c.json(unwrap(await getRegistry(c.env).setMember(c.req.param("id"), email, role)));
+	const id = c.req.param("id");
+	const saved = unwrap(await getRegistry(c.env).setMember(id, email, role));
+	await audit(c, "member.added", id, { email: saved.userEmail, role: saved.role });
+	return c.json(saved);
 });
 admin.delete("/mailboxes/:id/members/:email", async (c) => {
 	const id = c.req.param("id");
@@ -531,7 +549,15 @@ admin.delete("/mailboxes/:id/members/:email", async (c) => {
 	// The former member's queued sends must not outlive their access.
 	await getMailbox(c.env, id).cancelQueuedSends(email);
 	await getMailbox(c.env, id).revokeSockets(email);
+	await audit(c, "member.removed", id, { email });
 	return c.body(null, 204);
+});
+
+// What administrators changed, newest first.
+admin.get("/audit", async (c) => {
+	const query = z.object({ limit: z.coerce.number().int().min(1).max(200).default(100) }).safeParse(c.req.query());
+	if (!query.success) throw new HttpError(400, query.error.issues.map((i) => i.message).join("; "));
+	return c.json<AuditEntry[]>(await getRegistry(c.env).listAudit(query.data.limit));
 });
 
 // Which release this is, and whether GitHub has a newer one.
@@ -577,13 +603,16 @@ api.post("/tokens", async (c) => {
 		createdBy: c.get("identity").email,
 		expiresAt: body.expiresInDays ? Date.now() + body.expiresInDays * 86_400_000 : null,
 	});
+	await audit(c, "token.created", tokenInfo.id, { email: tokenInfo.email, name: tokenInfo.name, scopes: tokenInfo.scopes });
 	return c.json<CreateApiTokenResponse>({ token: `${TOKEN_PREFIX}${id}_${secret}`, tokenInfo }, 201);
 });
 
 api.delete("/tokens/:id", async (c) => {
 	requireTokenAdmin(c);
-	const revoked = await getRegistry(c.env).revokeApiToken(c.req.param("id"));
+	const id = c.req.param("id");
+	const revoked = await getRegistry(c.env).revokeApiToken(id);
 	if (!revoked) throw new HttpError(404, "Token not found or already revoked");
+	await audit(c, "token.revoked", id);
 	return c.body(null, 204);
 });
 

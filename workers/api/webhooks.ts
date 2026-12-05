@@ -10,7 +10,7 @@ import { type OutboundUrlCheck, checkOutboundUrl } from "../../shared/outbound-u
 import { hasScope } from "../auth/principal";
 import { canStoreSecrets } from "../lib/crypto";
 import { HttpError } from "../lib/http";
-import { type AppEnv, parseBody } from "./common";
+import { type AppEnv, audit, parseBody } from "./common";
 import { getRegistry } from "../registry/RegistryDO";
 
 type Registry = ReturnType<typeof getRegistry>;
@@ -123,7 +123,9 @@ webhookRoutes.post("/", async (c) => {
 		createdBy: c.get("identity").email,
 	});
 	if (body.enabled === false) await registry.updateWebhookEndpoint(endpoint.id, { enabled: false });
-	return c.json({ endpoint: (await registry.getWebhookEndpoint(endpoint.id)) ?? endpoint, secret }, 201);
+	const saved = (await registry.getWebhookEndpoint(endpoint.id)) ?? endpoint;
+	await audit(c, "webhook.created", saved.id, { name: saved.name, url: saved.url });
+	return c.json({ endpoint: saved, secret }, 201);
 });
 
 webhookRoutes.get("/:id", async (c) => {
@@ -144,20 +146,25 @@ webhookRoutes.patch("/:id", async (c) => {
 	};
 	const endpoint = await registry.updateWebhookEndpoint(c.req.param("id"), patch);
 	if (!endpoint) throw new HttpError(404, "Webhook not found");
+	await audit(c, "webhook.updated", endpoint.id, { name: endpoint.name, url: endpoint.url, enabled: endpoint.enabled });
 	return c.json<WebhookEndpoint>(endpoint);
 });
 
 webhookRoutes.delete("/:id", async (c) => {
-	if (!(await getRegistry(c.env).deleteWebhookEndpoint(c.req.param("id")))) throw new HttpError(404, "Webhook not found");
+	const id = c.req.param("id");
+	if (!(await getRegistry(c.env).deleteWebhookEndpoint(id))) throw new HttpError(404, "Webhook not found");
+	await audit(c, "webhook.removed", id);
 	return c.body(null, 204);
 });
 
 webhookRoutes.post("/:id/rotate-secret", async (c) => {
 	if (!canStoreSecrets(c.env)) throw new HttpError(400, "Set the ENCRYPTION_KEY secret before rotating webhook secrets.");
 	const secret = newWebhookSecret();
-	if (!(await getRegistry(c.env).rotateWebhookSecret(c.req.param("id"), secret))) {
+	const id = c.req.param("id");
+	if (!(await getRegistry(c.env).rotateWebhookSecret(id, secret))) {
 		throw new HttpError(404, "Webhook not found");
 	}
+	await audit(c, "webhook.secret_rotated", id);
 	return c.json({ secret });
 });
 
