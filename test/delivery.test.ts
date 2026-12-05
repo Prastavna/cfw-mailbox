@@ -8,7 +8,7 @@ import { handleInbound } from "../workers/email/inbound";
 import { getMailbox } from "../workers/mailbox/MailboxDO";
 import { clickTrackingUrl, signClickToken, verifyClickToken } from "../extensions/tracking/click";
 import { handleClick, handleTracking } from "../extensions/tracking/route";
-import { inbound, makeMailbox } from "./helpers";
+import { eml, inbound, makeMailbox } from "./helpers";
 
 const BASE = "http://localhost";
 const call = (path: string, init?: RequestInit) => exports.default.fetch(new Request(`${BASE}${path}`, init));
@@ -381,6 +381,55 @@ describe("bounce reports", () => {
 		await send(`${api}/drafts/${draft.id}/send`, {});
 		await deliver(mb, dsn({ to: mb.address, originalId: "not-ours@else.test", status: "5.1.1" }));
 		expect((await delivery(draft.id)).body!.status).toBe("sent");
+	});
+
+	it("does not let a report bounce a message this mailbox received", async () => {
+		const { mb, list, detail, delivery } = await setup(0);
+		await deliver(
+			mb,
+			eml({ to: mb.address, from: "Alice <alice@sender.test>", subject: "Already here", messageId: "received-forged@x.test" }),
+		);
+		const thread = (await list("INBOX"))[0]!;
+		const received = (await detail(thread.id)).messages.find((m) => m.messageId === "received-forged@x.test")!;
+
+		// A correspondent who knows the received Message-ID names it in a bounce.
+		await deliver(mb, dsn({ to: mb.address, originalId: "received-forged@x.test", status: "5.1.1" }));
+		const after = await delivery(received.id);
+		expect(after.body!.status).not.toBe("bounced");
+		expect(after.body!.events.filter((event) => event.type === "bounced")).toHaveLength(0);
+	});
+
+	it("caps the outcomes one report can add", async () => {
+		const { mb, api, createDraft, list, delivery, sentMessage } = await setup(0);
+		const draft = await createDraft({ to: [{ name: "Bob", address: "bob@else.test" }], subject: "Many recipients" });
+		await send(`${api}/drafts/${draft.id}/send`, {});
+		const message = await sentMessage((await list("SENT"))[0]!.id);
+		const blocks = Array.from(
+			{ length: 300 },
+			(_, i) => `Final-Recipient: rfc822; r${i}@else.test\r\nAction: failed\r\nStatus: 5.1.1\r\n`,
+		).join("\r\n");
+		const raw = [
+			"From: Mail Delivery System <MAILER-DAEMON@example.test>",
+			`To: ${mb.address}`,
+			"Subject: Undelivered Mail Returned to Sender",
+			"Message-ID: <dsn-many@example.test>",
+			"MIME-Version: 1.0",
+			'Content-Type: multipart/report; report-type=delivery-status; boundary="many"',
+			"",
+			"--many",
+			"Content-Type: message/delivery-status",
+			"",
+			"Reporting-MTA: dns; mx.example.test",
+			"Original-Message-ID: <sent-1@cfw.test>",
+			"",
+			blocks,
+			"--many--",
+			"",
+		].join("\r\n");
+		await deliver(mb, raw);
+		const after = await delivery(message.id);
+		expect(after.body!.status).toBe("bounced");
+		expect(after.body!.events.filter((event) => event.type === "bounced").length).toBeLessThanOrEqual(100);
 	});
 
 	it("deduplicates a redelivered report", async () => {

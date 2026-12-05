@@ -461,6 +461,8 @@ const VACATION_INTERVAL_MS = 4 * 24 * 60 * 60 * 1000;
 /** Most messages deleted per alarm run when emptying Trash/Spam; the alarm re-arms for the rest. */
 const PURGE_BATCH = 500;
 const MAX_FILTERS = 200;
+/** One bounce report may name at most this many recipients before the rest are ignored. */
+const MAX_DSN_RECIPIENTS = 100;
 /** While a message is being handed to Email Service it is leased for this long; a crash mid-send retries after it. */
 const SEND_LEASE_MS = 10 * 60 * 1000;
 /** Delays before retrying a send that failed for a temporary reason. */
@@ -4521,6 +4523,8 @@ export class MailboxDO extends DurableObject<Env> {
 		metadata?: Record<string, unknown> | null;
 		occurredAt?: number;
 		dedupeKey?: string | null;
+		/** Batch writers recompute once after inserting several events. */
+		deferStatus?: boolean;
 	}): string | null {
 		const eventId = crypto.randomUUID();
 		const inserted = this.sql.exec(
@@ -4556,6 +4560,15 @@ export class MailboxDO extends DurableObject<Env> {
 		}
 
 		if (input.type === "opened" || input.type === "clicked" || input.type === "attachment_downloaded") return eventId;
+		if (!input.deferStatus) this.refreshDeliveryStatus(input.messageId);
+		return eventId;
+	}
+
+	/**
+	 * Recomputes a message's status from its current send attempt. Batch writers
+	 * call this once after inserting their events instead of once per event.
+	 */
+	private refreshDeliveryStatus(messageId: string): void {
 		// A new send attempt starts at its newest `queued` event; earlier outcomes are
 		// history and must not keep a retried message looking failed.
 		const events = this.sql
@@ -4564,13 +4577,12 @@ export class MailboxDO extends DurableObject<Env> {
 				 WHERE email_id = ?1
 				   AND rowid >= coalesce((SELECT MAX(rowid) FROM delivery_events WHERE email_id = ?1 AND type = 'queued'), 0)
 				 ORDER BY occurred_at, rowid`,
-				input.messageId,
+				messageId,
 			)
 			.toArray()
 			.map((row) => ({ type: row.type, occurredAt: row.occurred_at }));
 		const status = latestStatus(events);
-		this.sql.exec("UPDATE messages SET delivery_status = ? WHERE id = ?", status, input.messageId);
-		return eventId;
+		this.sql.exec("UPDATE messages SET delivery_status = ? WHERE id = ?", status, messageId);
 	}
 
 	// ---- Webhook outbox --------------------------------------------------------
@@ -4810,14 +4822,26 @@ export class MailboxDO extends DurableObject<Env> {
 	}): Promise<number> {
 		const original = input.originalMessageId.replace(/^<|>$/g, "").trim();
 		if (!original) return 0;
+		// Bounce only mail this mailbox actually sent. A received message can carry
+		// our address and a matching Message-ID, but a report about it is not a send
+		// outcome and must not rewrite its delivery state or emit a bounce event.
 		const row = this.sql
-			.exec<{ id: string; thread_id: string }>("SELECT id, thread_id FROM messages WHERE message_id = ? LIMIT 1", original)
+			.exec<{ id: string; thread_id: string }>(
+				`SELECT m.id, m.thread_id FROM messages m
+				 WHERE m.message_id = ?1
+				   AND EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label_id = 'SENT')
+				 LIMIT 1`,
+				original,
+			)
 			.toArray()[0];
 		if (!row) return 0;
 
+		// A report is untrusted input; bound how many outcomes one message can add
+		// and recompute the status once after all of them, not once per entry.
+		const reports = input.reports.slice(0, MAX_DSN_RECIPIENTS);
 		const recorded = this.ctx.storage.transactionSync(() => {
 			let count = 0;
-			for (const report of input.reports) {
+			for (const report of reports) {
 				const family = /^([45])\./.exec(report.status)?.[1];
 				if (!family) continue;
 				this.recordDeliveryEvent({
@@ -4832,9 +4856,11 @@ export class MailboxDO extends DurableObject<Env> {
 					dedupeKey: input.reportMessageId
 						? `dsn:${input.reportMessageId}:${original}:${report.recipient ?? ""}:${report.status}`
 						: null,
+					deferStatus: true,
 				});
 				count++;
 			}
+			if (count) this.refreshDeliveryStatus(row.id);
 			return count;
 		});
 		if (recorded) this.broadcast({ type: "threads.changed", threadIds: [row.thread_id] });
