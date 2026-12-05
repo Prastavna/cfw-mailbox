@@ -9,6 +9,7 @@ import {
 	type AuditEntry,
 	type Contact,
 	type CreateApiTokenResponse,
+	type DomainHealth,
 	type DraftDetail,
 	type ImportContactsResult,
 	type OtherContact,
@@ -476,6 +477,75 @@ admin.use("*", async (c, next) => {
 });
 
 admin.get("/domains", async (c) => c.json(await getRegistry(c.env).listDomains()));
+
+// Setup checks that need no outside service: what the directory holds, and
+// whether mail has actually arrived or gone out yet.
+admin.get("/domains/health", async (c) => {
+	const registry = getRegistry(c.env);
+	const [domains, mailboxes, aliases] = await Promise.all([
+		registry.listDomains(),
+		registry.listMailboxes(),
+		registry.listAliases(),
+	]);
+	const maxOf = (values: (number | null)[]) =>
+		values.reduce<number | null>((latest, value) => (value === null ? latest : latest === null ? value : Math.max(latest, value)), null);
+	const health: DomainHealth[] = [];
+	for (const domain of domains) {
+		const boxes = mailboxes.filter((m) => m.domain === domain.domain);
+		const activity = await Promise.all(
+			boxes.map(async (m) => {
+				try {
+					return await getMailbox(c.env, m.id).activity();
+				} catch (err) {
+					console.warn("Mailbox activity lookup failed", m.id, String(err));
+					return { lastReceivedAt: null, lastSentAt: null };
+				}
+			}),
+		);
+		const lastReceivedAt = maxOf(activity.map((a) => a.lastReceivedAt));
+		const lastSentAt = maxOf(activity.map((a) => a.lastSentAt));
+		const aliasCount = aliases.filter((a) => domainOf(a.address) === domain.domain).length;
+		const catchAll = domain.catchAllMailboxId ? boxes.find((m) => m.id === domain.catchAllMailboxId) : undefined;
+		health.push({
+			domain: domain.domain,
+			mailboxCount: boxes.length,
+			aliasCount,
+			lastReceivedAt,
+			lastSentAt,
+			checks: [
+				{
+					id: "mailboxes",
+					label: "Mailboxes",
+					state: boxes.length ? "ok" : "warn",
+					detail: boxes.length ? `${boxes.length} mailbox${boxes.length === 1 ? "" : "es"}` : "Add at least one mailbox on this domain.",
+				},
+				{
+					id: "receiving",
+					label: "Receiving",
+					state: lastReceivedAt === null ? "info" : "ok",
+					detail:
+						lastReceivedAt === null
+							? "No mail received yet. Turn on Email Routing and point this domain's MX record at Cloudflare."
+							: "Mail has arrived.",
+				},
+				{
+					id: "sending",
+					label: "Sending",
+					state: lastSentAt === null ? "info" : "ok",
+					detail: lastSentAt === null ? "No mail sent from this domain yet. Onboard it to Email Service before sending." : "Mail has been sent.",
+				},
+				{
+					id: "catch_all",
+					label: "Catch-all",
+					state: catchAll ? "ok" : "info",
+					detail: catchAll ? `Goes to ${catchAll.address}.` : "Off: mail to unknown addresses on this domain is rejected.",
+				},
+				{ id: "aliases", label: "Aliases", state: "info", detail: aliasCount ? `${aliasCount} alias${aliasCount === 1 ? "" : "es"}` : "No aliases." },
+			],
+		});
+	}
+	return c.json<DomainHealth[]>(health);
+});
 admin.post("/domains", async (c) => {
 	const { domain } = await parseBody(c.req.raw, z.object({ domain: domainSchema }));
 	const created = unwrap(await getRegistry(c.env).addDomain(domain));

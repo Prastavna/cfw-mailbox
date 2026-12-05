@@ -1,10 +1,12 @@
 import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import type { AuditEntry, Me, Mailbox } from "../shared/api";
+import type { AuditEntry, DomainHealth, Me, Mailbox } from "../shared/api";
 import { APP_VERSION } from "../shared/version";
 import { authenticate } from "../workers/auth/access";
+import { handleInbound } from "../workers/email/inbound";
 import { getMailbox } from "../workers/mailbox/MailboxDO";
 import { getRegistry } from "../workers/registry/RegistryDO";
+import { eml, inbound } from "./helpers";
 
 const BASE = "http://localhost";
 
@@ -124,6 +126,34 @@ describe("admin: audit log", () => {
 		expect((await call(`/api/admin/domains/${domain}`, { method: "DELETE" })).status).toBe(204);
 		const after = await (await call("/api/admin/audit?limit=1")).json<AuditEntry[]>();
 		expect(after[0]).toMatchObject({ action: "domain.removed", target: domain });
+	});
+});
+
+describe("admin: domain health", () => {
+	it("turns receiving and catching on once they actually happen", async () => {
+		const domain = `health-${crypto.randomUUID().slice(0, 8)}.test`;
+		await post("/api/admin/domains", { domain });
+		const mailbox = await (
+			await post("/api/admin/mailboxes", { address: `hello@${domain}`, displayName: "Hello" })
+		).json<Mailbox>();
+
+		const find = async () => (await (await call("/api/admin/domains/health")).json<DomainHealth[]>()).find((h) => h.domain === domain)!;
+		let health = await find();
+		expect(health).toMatchObject({ mailboxCount: 1, aliasCount: 0, lastReceivedAt: null, lastSentAt: null });
+		expect(health.checks.find((c) => c.id === "mailboxes")?.state).toBe("ok");
+		expect(health.checks.find((c) => c.id === "receiving")?.state).toBe("info");
+		expect(health.checks.find((c) => c.id === "catch_all")?.detail).toMatch(/rejected/);
+
+		const { message } = inbound(eml({ to: mailbox.address, messageId: "health@sender.test", text: "Hi" }), mailbox.address);
+		await handleInbound(message, env);
+
+		health = await find();
+		expect(health.lastReceivedAt).not.toBeNull();
+		expect(health.checks.find((c) => c.id === "receiving")?.state).toBe("ok");
+
+		expect((await post(`/api/admin/domains/${domain}/catch-all`, { mailboxId: mailbox.id }, "PUT")).status).toBe(200);
+		health = await find();
+		expect(health.checks.find((c) => c.id === "catch_all")).toMatchObject({ state: "ok", detail: `Goes to ${mailbox.address}.` });
 	});
 });
 

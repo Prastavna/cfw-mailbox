@@ -16,6 +16,7 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | POST | `/api/webhooks/deliveries/:deliveryId/retry` | admin or `webhooks:manage`; queues and tries it once now |
 | GET (SSE) | `/api/events?mailbox=&since=` | signed in with `mail:read` (repeatable `mailbox`, or every accessible one, at most 20) |
 | GET/POST/DELETE | `/api/admin/domains[/:domain]` | admin |
+| GET | `/api/admin/domains/health` | admin: per-domain setup checks (mailbox count, aliases, catch-all, whether mail has actually arrived or been sent) |
 | PUT | `/api/admin/domains/:domain/catch-all` `{mailboxId \| null}` | admin (the mailbox must be on that domain) |
 | GET/POST | `/api/admin/aliases[?mailboxId=]` `{address, mailboxId}` | admin (aliases on a served domain; the address must not be a mailbox or another alias) |
 | DELETE | `/api/admin/aliases/:address` | admin |

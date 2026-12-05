@@ -2074,6 +2074,24 @@ export class MailboxDO extends DurableObject<Env> {
 	}
 
 	/**
+	 * When this mailbox last received and last sent real mail. Used for the
+	 * directory's domain health: seeing a message is the only local proof that
+	 * inbound routing or outbound sending is working.
+	 */
+	activity(): { lastReceivedAt: number | null; lastSentAt: number | null } {
+		const row = this.sql
+			.exec<{ received: number | null; sent: number | null }>(
+				`SELECT
+					(SELECT MAX(m.received_at) FROM messages m
+					  WHERE NOT EXISTS (SELECT 1 FROM message_labels x WHERE x.message_id = m.id AND x.label_id IN ('SENT', 'DRAFT', 'OUTBOX'))) AS received,
+					(SELECT MAX(m.sent_at) FROM messages m
+					  WHERE EXISTS (SELECT 1 FROM message_labels x WHERE x.message_id = m.id AND x.label_id = 'SENT')) AS sent`,
+			)
+			.one();
+		return { lastReceivedAt: row.received, lastSentAt: row.sent };
+	}
+
+	/**
 	 * Aggregates one local-day window of the mailbox: sent and received cohorts,
 	 * the delivery ledger's outcomes, engagement, inbound folders/authentication
 	 * and local storage.

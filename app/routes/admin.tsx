@@ -3,7 +3,7 @@ import { ArrowLeft, AtSign, ChevronDown, ChevronRight, Globe, History, Inbox, Pl
 import { useState } from "react";
 import { Link } from "react-router";
 import { toast } from "sonner";
-import type { Alias, AuditEntry, Domain, Mailbox, MailboxRole, Member } from "../../shared/api";
+import type { Alias, AuditEntry, Domain, DomainHealth, Mailbox, MailboxRole, Member } from "../../shared/api";
 import { ConfirmDialog } from "~/components/mail/LabelDialog";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
@@ -11,6 +11,7 @@ import { Label } from "~/components/ui/label";
 import { TooltipProvider } from "~/components/ui/tooltip";
 import { apiFetch, queryKeys, useMe } from "~/lib/api";
 import { formatRelativeShort } from "~/lib/format";
+import { cn } from "~/lib/utils";
 import type { Route } from "./+types/admin";
 
 export function meta(_: Route.MetaArgs) {
@@ -23,6 +24,7 @@ const adminKeys = {
 	members: (id: string) => ["admin", "members", id] as const,
 	aliases: (id: string) => ["admin", "aliases", id] as const,
 	audit: ["admin", "audit"] as const,
+	health: ["admin", "health"] as const,
 };
 
 /** Admin screen: domains this install serves, mailboxes on them, and who can open each. */
@@ -89,6 +91,7 @@ function useInvalidateAll() {
 function DomainsSection() {
 	const { data: domains } = useQuery({ queryKey: adminKeys.domains, queryFn: () => apiFetch<Domain[]>("/admin/domains") });
 	const { data: mailboxes } = useQuery({ queryKey: adminKeys.mailboxes, queryFn: () => apiFetch<Mailbox[]>("/admin/mailboxes") });
+	const { data: health } = useQuery({ queryKey: adminKeys.health, queryFn: () => apiFetch<DomainHealth[]>("/admin/domains/health") });
 	const invalidate = useInvalidateAll();
 	const [domain, setDomain] = useState("");
 	const [removing, setRemoving] = useState<string | null>(null);
@@ -131,32 +134,60 @@ function DomainsSection() {
 			</p>
 			<ul className="mb-4 divide-y rounded-lg border">
 				{domains?.length === 0 && <li className="text-muted-foreground p-3 text-sm">No domains yet.</li>}
-				{domains?.map((d) => (
-					<li key={d.domain} className="flex flex-wrap items-center gap-x-3 gap-y-2 p-3 text-sm">
-						<span className="font-medium">{d.domain}</span>
-						<label className="ml-auto flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-							Catch-all
-							<select
-								aria-label={`Catch-all for ${d.domain}`}
-								value={d.catchAllMailboxId ?? ""}
-								onChange={(e) => setCatchAll.mutate({ domain: d.domain, mailboxId: e.target.value || null })}
-								className="h-7 min-w-0 max-w-[14rem] rounded-md border bg-transparent px-1 text-xs"
-							>
-								<option value="">None (reject)</option>
-								{mailboxes
-									?.filter((m) => m.domain === d.domain)
-									.map((m) => (
-										<option key={m.id} value={m.id}>
-											{m.address}
-										</option>
+				{domains?.map((d) => {
+					const info = health?.find((h) => h.domain === d.domain);
+					return (
+						<li key={d.domain} className="p-3 text-sm">
+							<div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+								<span className="font-medium">{d.domain}</span>
+								<label className="ml-auto flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+									Catch-all
+									<select
+										aria-label={`Catch-all for ${d.domain}`}
+										value={d.catchAllMailboxId ?? ""}
+										onChange={(e) => setCatchAll.mutate({ domain: d.domain, mailboxId: e.target.value || null })}
+										className="h-7 min-w-0 max-w-[14rem] rounded-md border bg-transparent px-1 text-xs"
+									>
+										<option value="">None (reject)</option>
+										{mailboxes
+											?.filter((m) => m.domain === d.domain)
+											.map((m) => (
+												<option key={m.id} value={m.id}>
+													{m.address}
+												</option>
+											))}
+									</select>
+								</label>
+								<Button variant="ghost" size="icon-sm" onClick={() => setRemoving(d.domain)} aria-label={`Remove ${d.domain}`}>
+									<Trash2 className="size-4" />
+								</Button>
+							</div>
+							{info && (
+								<div className="mt-2 flex flex-wrap gap-1.5 text-xs">
+									{info.checks.map((check) => (
+										<span
+											key={check.id}
+											className={cn(
+												"rounded-full border px-2 py-0.5",
+												check.state === "ok" && "border-green-600/30 bg-green-600/10 text-green-800 dark:text-green-300",
+												check.state === "warn" && "border-amber-600/30 bg-amber-600/10 text-amber-800 dark:text-amber-300",
+												check.state === "info" && "border-border bg-muted/50 text-muted-foreground",
+											)}
+											title={check.detail}
+										>
+											{check.label}:{" "}
+											{check.id === "receiving" || check.id === "sending"
+												? check.state === "ok"
+													? `seen ${formatRelativeShort(check.id === "receiving" ? info.lastReceivedAt! : info.lastSentAt!)}`
+													: "not yet"
+												: check.detail}
+										</span>
 									))}
-							</select>
-						</label>
-						<Button variant="ghost" size="icon-sm" onClick={() => setRemoving(d.domain)} aria-label={`Remove ${d.domain}`}>
-							<Trash2 className="size-4" />
-						</Button>
-					</li>
-				))}
+								</div>
+							)}
+						</li>
+					);
+				})}
 			</ul>
 			<form
 				className="flex items-end gap-2"

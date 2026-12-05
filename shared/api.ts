@@ -72,8 +72,7 @@ export interface Domain {
 	catchAllMailboxId: string | null;
 }
 
-/** A change made in the directory, for administrators to look back on. */
-export type AuditAction =
+/** A change made in the directory, for administrators to look back on. */export type AuditAction =
 	| "domain.added"
 	| "domain.removed"
 	| "domain.catch_all"
@@ -105,6 +104,26 @@ export interface AuditEntry {
 	/** Small, non-secret facts about the change (a role, a catch-all mailbox ID…). */
 	detail: Record<string, unknown> | null;
 	createdAt: number;
+}
+
+/** One readiness check shown on the admin page for a domain. */
+export interface DomainCheck {
+	id: "mailboxes" | "receiving" | "sending" | "catch_all" | "aliases";
+	label: string;
+	state: "ok" | "warn" | "info";
+	detail: string;
+}
+
+/** What the directory knows about a domain's setup, without calling any outside service. */
+export interface DomainHealth {
+	domain: string;
+	mailboxCount: number;
+	aliasCount: number;
+	/** Newest inbound mail seen in any mailbox on the domain (ms since epoch), if any. */
+	lastReceivedAt: number | null;
+	/** Newest message sent from any mailbox on the domain (ms since epoch), if any. */
+	lastSentAt: number | null;
+	checks: DomainCheck[];
 }
 
 export interface Member {
