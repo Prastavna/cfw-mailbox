@@ -248,17 +248,17 @@ describe("sending from an alias", () => {
 		expect((await send(`/api/mailboxes/${mailbox.id}/drafts/${draft.id}/send`, {})).status).toBe(200);
 		expect(outbox[0]!.from).toEqual({ name: "Billing Team", email: alias });
 
-		// The admin can rename it; a draft saved from the alias picks the new name up on send.
-		expect((await send(`/api/admin/aliases/${encodeURIComponent(alias)}`, { displayName: "Accounts" }, "PATCH")).status).toBe(200);
-		const renamed = await (
+		// The admin can rename it; a draft saved under the old name sends with the new one.
+		const saved = await (
 			await send(`/api/mailboxes/${mailbox.id}/drafts`, {
 				from: alias,
 				to: [{ name: "Bob", address: "bob@else.test" }],
-				subject: "Renamed alias",
+				subject: "Saved before the rename",
 				html: "<p>Hi</p>",
 			})
 		).json<DraftDetail>();
-		expect((await send(`/api/mailboxes/${mailbox.id}/drafts/${renamed.id}/send`, {})).status).toBe(200);
+		expect((await send(`/api/admin/aliases/${encodeURIComponent(alias)}`, { displayName: "Accounts" }, "PATCH")).status).toBe(200);
+		expect((await send(`/api/mailboxes/${mailbox.id}/drafts/${saved.id}/send`, {})).status).toBe(200);
 		expect(outbox[1]!.from).toEqual({ name: "Accounts", email: alias });
 	});
 });

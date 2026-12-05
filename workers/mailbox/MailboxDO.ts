@@ -3179,7 +3179,8 @@ export class MailboxDO extends DurableObject<Env> {
 		// the message was queued: the mailbox may be gone, or the sender may have lost access.
 		const mailboxId = this.ctx.id.name;
 		const registry = getRegistry(this.env);
-		if (!mailboxId || !(await registry.getMailbox(mailboxId))) {
+		const entry = mailboxId ? await registry.getMailbox(mailboxId) : null;
+		if (!mailboxId || !entry) {
 			this.parkOutbox(id, "The mailbox was deleted");
 			return fail("not_found", "The mailbox was deleted");
 		}
@@ -3209,7 +3210,11 @@ export class MailboxDO extends DurableObject<Env> {
 				};
 			}
 			const outgoing: OutgoingMessage = {
-				from: { name: row.from_name ?? "", address: row.from_address },
+				// The directory is authoritative: a renamed alias changes a saved draft's name too.
+				from: {
+					name: entry.aliasNames?.[row.from_address] || entry.displayName || row.from_name || "",
+					address: row.from_address,
+				},
 				to: JSON.parse(row.to),
 				cc: JSON.parse(row.cc),
 				bcc: JSON.parse(row.bcc),
