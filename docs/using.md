@@ -10,7 +10,7 @@ To take mail out of the app, tick conversations in the list and open **More acti
 
 ## Reading
 
-Click a conversation to open it, as in Gmail. The split-view button at the right of the list toolbar can keep the conversation list on screen instead: **Vertical split** puts it beside the open conversation and **Horizontal split** puts it above. Drag the divider between the panes to resize them; it stops at a sensible minimum and maximum, remembers its place, and a double-click returns it to the default. The split choice is remembered in this browser; below 1024 pixels wide the app shows one screen at a time. Secondary folders (**Important**, **Scheduled**, **All Mail**, **Spam**, **Screener** and **Trash**) wait under **More** in the sidebar, which unfolds on its own when you open one of them.
+Click a conversation to open it, as in Gmail. A very long conversation opens at its newest 50 messages; **Load earlier messages** at the top fetches the next page. The split-view button at the right of the list toolbar can keep the conversation list on screen instead: **Vertical split** puts it beside the open conversation and **Horizontal split** puts it above. Drag the divider between the panes to resize them; it stops at a sensible minimum and maximum, remembers its place, and a double-click returns it to the default. The split choice is remembered in this browser; below 1024 pixels wide the app shows one screen at a time. Secondary folders (**Important**, **Scheduled**, **All Mail**, **Spam**, **Screener** and **Trash**) wait under **More** in the sidebar, which unfolds on its own when you open one of them.
 
 ## Search
 

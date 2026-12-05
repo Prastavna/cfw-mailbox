@@ -237,8 +237,10 @@ export interface MessageDetail {
 
 export interface ThreadDetail {
 	thread: ThreadSummary;
-	/** Oldest first. */
+	/** Oldest first; the newest page of a very long conversation. */
 	messages: MessageDetail[];
+	/** Pass as `?before=` to load the messages older than this page; null when there are none. */
+	earlierCursor: string | null;
 }
 
 /** Sent over /api/mailboxes/:id/events when something in the mailbox changes. */

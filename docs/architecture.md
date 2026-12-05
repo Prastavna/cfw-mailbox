@@ -50,6 +50,10 @@ For an mbox, `nextMboxMessage()` reads a window from the cursor, finds the next 
 
 Each message is parsed with `postal-mime` and stored through `importMessage`, which skips filters, the Screener, vacation replies, push and webhooks. The stored ID is `imp_` plus a truncated SHA-256 of the Message-ID (or of the bytes when there is no Message-ID), and an existing Message-ID is checked first, so a re-run is a no-op. `Date` is clamped like inbound mail and also used as `received_at`, which keeps old conversations in their original order. Labels come from `X-Gmail-Labels`/`X-Mailbox-Labels` and the mbox status flags; unknown names become user labels, and reserved system names are ignored. Threading deliberately turns off `findThreads`' `Re:` subject fallback because old mail's subjects collide too often.
 
+## Reading a conversation
+
+`MailboxDO.getThread` returns the newest 50 messages of a conversation, oldest first, plus an `earlierCursor` for the page before it. The query uses `(sent_at, received_at, id)` as a keyset, so loading earlier pages stays an index scan and never loads a thousand bodies (or their R2 HTML) into one request. The reader shows **Load earlier messages** while a cursor remains. Attachments are fetched only for the messages in the page.
+
 ## How sending works
 
 1. A draft is a message with the `DRAFT` label, saved as you type. Every save bumps its `version`, and a save carrying an older version is refused, so two open tabs can't overwrite each other. A reply or forward joins the original's thread and records `In-Reply-To`/`References`; a forward also copies the original's attachments. The quoted text is kept out of the editor and appended as one block marked `gmail_quote`, so it folds away in Gmail and here.

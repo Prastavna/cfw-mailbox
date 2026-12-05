@@ -682,7 +682,11 @@ mailbox.get("/threads", async (c) => {
 });
 
 mailbox.get("/threads/:threadId", async (c) => {
-	const thread = await mailboxStub(c).getThread(c.req.param("threadId"));
+	const before = c.req.query("before");
+	if (before !== undefined && (before.length > 200 || !/^\d+_\d+_.+$/.test(before))) {
+		throw new HttpError(400, "Invalid earlier-page cursor");
+	}
+	const thread = await mailboxStub(c).getThread(c.req.param("threadId"), before);
 	if (!thread) throw new HttpError(404, "Thread not found");
 	return c.json<ThreadDetail>(thread);
 });

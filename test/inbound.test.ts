@@ -26,6 +26,42 @@ const threads = (mb: Mailbox, label = "INBOX", extra = "") =>
 const thread = (mb: Mailbox, id: string) => json<ThreadDetail>(`/api/mailboxes/${mb.id}/threads/${id}`);
 const objectCount = async (mb: Mailbox) => (await env.BUCKET.list({ prefix: `mailboxes/${mb.id}/` })).objects.length;
 
+describe("long conversations", () => {
+	it("opens the newest page and loads earlier ones with the cursor", async () => {
+		const mb = await makeMailbox();
+		for (let i = 1; i <= 55; i++) {
+			await deliver(mb, {
+				subject: i === 1 ? "Long thread" : `Re: Long thread`,
+				messageId: `long-${i}@x.test`,
+				...(i > 1 ? { inReplyTo: "long-1@x.test", references: ["long-1@x.test"] } : {}),
+				date: new Date(Date.UTC(2026, 0, 1, 0, i)).toUTCString(),
+				text: `Message ${i}`,
+			});
+		}
+		const page = await threads(mb);
+		expect(page.threads).toHaveLength(1);
+		const threadId = page.threads[0]!.id;
+
+		const latest = await thread(mb, threadId);
+		expect(latest.messages).toHaveLength(50);
+		expect(latest.earlierCursor).not.toBeNull();
+		expect(latest.messages[0]!.text?.trim()).toBe("Message 6");
+
+		const earlier = await json<ThreadDetail>(
+			`/api/mailboxes/${mb.id}/threads/${threadId}?before=${encodeURIComponent(latest.earlierCursor!)}`,
+		);
+		expect(earlier.messages.map((m) => m.text?.trim())).toEqual(["Message 1", "Message 2", "Message 3", "Message 4", "Message 5"]);
+		expect(earlier.earlierCursor).toBeNull();
+
+		const all = [...earlier.messages, ...latest.messages];
+		expect(all).toHaveLength(55);
+		expect(new Set(all.map((m) => m.id)).size).toBe(55);
+
+		expect((await call(`/api/mailboxes/${mb.id}/threads/${threadId}?before=not-a-cursor`)).status).toBe(400);
+		expect((await call(`/api/mailboxes/${mb.id}/threads/${threadId}?before=${"x".repeat(201)}`)).status).toBe(400);
+	});
+});
+
 describe("receiving mail", () => {
 	it("stores a message in the inbox as unread", async () => {
 		const mb = await makeMailbox();

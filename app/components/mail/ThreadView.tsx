@@ -22,7 +22,7 @@ import {
 import { toast } from "sonner";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
-import type { Label, MessageDetail } from "../../../shared/api";
+import type { Label, MessageDetail, ThreadDetail } from "../../../shared/api";
 import { Avatar, AvatarFallback } from "~/components/ui/avatar";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
@@ -37,7 +37,7 @@ import { Skeleton } from "~/components/ui/skeleton";
 import { Actions, type MailActions } from "~/lib/actions";
 import { type InfiniteData, useQueryClient } from "@tanstack/react-query";
 import type { ThreadPage } from "../../../shared/api";
-import { messageEmlUrl, queryKeys, rawMessageUrl, useThread } from "~/lib/api";
+import { apiFetch, messageEmlUrl, queryKeys, rawMessageUrl, useThread } from "~/lib/api";
 import { listCursor, useShortcuts } from "~/lib/shortcuts";
 import { replyRecipients } from "~/lib/compose";
 import { printThread } from "~/lib/print";
@@ -88,7 +88,38 @@ const FOLD_THRESHOLD = 3;
 
 export function ThreadView({ mailboxId, mailboxAddress, threadId, backHref, currentLabelId, labels, actions, composer, listKey, hrefFor, readOnly = false }: ThreadViewProps) {
 	const { data, isPending, isError, error } = useThread(mailboxId, threadId);
-	const all = data?.messages ?? [];
+	const [older, setOlder] = useState<MessageDetail[]>([]);
+	const [olderCursor, setOlderCursor] = useState<string | null>(null);
+	const [loadedEarlier, setLoadedEarlier] = useState(false);
+	const [loadingEarlier, setLoadingEarlier] = useState(false);
+	// A long conversation loads its newest page first; earlier pages are prepended.
+	useEffect(() => {
+		setOlder([]);
+		setOlderCursor(null);
+		setLoadedEarlier(false);
+		setLoadingEarlier(false);
+	}, [threadId]);
+	const all = [...older, ...(data?.messages ?? [])];
+	const beforeCursor = loadedEarlier ? olderCursor : (data?.earlierCursor ?? null);
+	const loadEarlier = async () => {
+		if (!beforeCursor || loadingEarlier) return;
+		setLoadingEarlier(true);
+		try {
+			const page = await apiFetch<ThreadDetail>(
+				`/mailboxes/${mailboxId}/threads/${threadId}?before=${encodeURIComponent(beforeCursor)}`,
+			);
+			setOlder((previous) => {
+				const seen = new Set(previous.map((m) => m.id));
+				return [...page.messages.filter((m) => !seen.has(m.id)), ...previous];
+			});
+			setOlderCursor(page.earlierCursor);
+			setLoadedEarlier(true);
+		} catch (err) {
+			toast.error(`Couldn't load earlier messages: ${(err as Error).message}`);
+		} finally {
+			setLoadingEarlier(false);
+		}
+	};
 	// Drafts (and messages waiting to send) sit below the conversation, like Gmail.
 	const messages = all.filter((m) => !isUnsent(m));
 	const unsent = all.filter(isUnsent);
@@ -276,6 +307,13 @@ export function ThreadView({ mailboxId, mailboxAddress, threadId, backHref, curr
 							</Suspense>
 						)}
 
+						{beforeCursor && (
+							<div className="flex justify-center px-4 py-2 sm:pl-[72px]">
+								<Button variant="outline" size="sm" className="rounded-full" onClick={() => void loadEarlier()} disabled={loadingEarlier}>
+									{loadingEarlier ? "Loading earlier messages…" : "Load earlier messages"}
+								</Button>
+							</div>
+						)}
 						{messages.map((m, i) => {
 							if (fold && i >= fold.from && i < fold.to) {
 								if (i !== fold.from) return null;

@@ -297,6 +297,25 @@ function toThreadSummary(row: ThreadRow): ThreadSummary {
 	};
 }
 
+/** How many messages of one conversation are sent at a time; the rest load on demand. */
+const THREAD_PAGE = 50;
+
+/** Oldest loaded message of a thread page, for loading what came before it. */
+function encodeMessageCursor(row: { sent_at: number; received_at: number; id: string }): string {
+	return `${row.sent_at}_${row.received_at}_${row.id}`;
+}
+
+function decodeMessageCursor(cursor: string | undefined): { sentAt: number; receivedAt: number; id: string } | null {
+	if (!cursor) return null;
+	const first = cursor.indexOf("_");
+	const second = cursor.indexOf("_", first + 1);
+	if (first <= 0 || second <= first) return null;
+	const sentAt = Number(cursor.slice(0, first));
+	const receivedAt = Number(cursor.slice(first + 1, second));
+	const id = cursor.slice(second + 1);
+	return Number.isFinite(sentAt) && Number.isFinite(receivedAt) && id ? { sentAt, receivedAt, id } : null;
+}
+
 function encodeCursor(row: { last_message_at: number; id: string }): string {
 	return `${row.last_message_at}_${row.id}`;
 }
@@ -1571,10 +1590,17 @@ export class MailboxDO extends DurableObject<Env> {
 		return this.sql.exec<{ thread_id: string }>("SELECT thread_id FROM messages WHERE id = ?", messageId).toArray()[0]?.thread_id ?? null;
 	}
 
-	async getThread(threadId: string): Promise<ThreadDetail | null> {
+	/**
+	 * One page of a conversation, newest first in the query and oldest first in
+	 * the result. `before` (from `earlierCursor`) asks for the page before the
+	 * oldest loaded message, so a very long thread never loads all bodies at once.
+	 */
+	async getThread(threadId: string, before?: string): Promise<ThreadDetail | null> {
 		const thread = this.sql.exec<ThreadRow>(`SELECT ${THREAD_COLUMNS} FROM threads t WHERE t.id = ?`, threadId).toArray()[0];
 		if (!thread) return null;
 
+		const cursor = decodeMessageCursor(before);
+		const cursorArgs = cursor ? [cursor.sentAt, cursor.sentAt, cursor.receivedAt, cursor.receivedAt, cursor.id] : [];
 		const rows = this.sql
 			.exec<MessageRow>(
 				`SELECT m.id, m.thread_id, m.message_id, m.from_address, m.from_name, m."to", m.cc, m.bcc, m.reply_to,
@@ -1586,20 +1612,33 @@ export class MailboxDO extends DurableObject<Env> {
 				 FROM messages m
 				 LEFT JOIN message_opens o ON o.message_id = m.id
 				 WHERE m.thread_id = ?
-				 ORDER BY m.sent_at ASC, m.received_at ASC`,
+				   ${
+						cursor
+							? "AND (m.sent_at < ? OR (m.sent_at = ? AND (m.received_at < ? OR (m.received_at = ? AND m.id < ?))))"
+							: ""
+					}
+				 ORDER BY m.sent_at DESC, m.received_at DESC, m.id DESC
+				 LIMIT ?`,
 				threadId,
+				...cursorArgs,
+				THREAD_PAGE + 1,
 			)
 			.toArray();
-		const attachments = this.sql
-			.exec<AttachmentRow>(
-				`SELECT a.* FROM attachments a JOIN messages m ON m.id = a.message_id WHERE m.thread_id = ? ORDER BY a.rowid`,
-				threadId,
-			)
-			.toArray();
+		const page = rows.slice(0, THREAD_PAGE).reverse();
+		const earliest = page[0];
+		const earlierCursor = rows.length > THREAD_PAGE && earliest ? encodeMessageCursor(earliest) : null;
+		const attachments = page.length
+			? this.sql
+					.exec<AttachmentRow>(
+						"SELECT a.* FROM attachments a WHERE a.message_id IN (SELECT value FROM json_each(?)) ORDER BY a.rowid",
+						JSON.stringify(page.map((m) => m.id)),
+					)
+					.toArray()
+			: [];
 		const engagement = this.deliveryEngagement(threadId);
 
 		const messages = await Promise.all(
-			rows.map(async (m): Promise<MessageDetail> => {
+			page.map(async (m): Promise<MessageDetail> => {
 				let html = m.html_body;
 				if (!html && m.html_key) html = (await (await this.env.BUCKET.get(m.html_key))?.text()) ?? null;
 				const labelIds = m.label_ids ? m.label_ids.split(",").sort() : [];
@@ -1647,7 +1686,7 @@ export class MailboxDO extends DurableObject<Env> {
 				};
 			}),
 		);
-		return { thread: toThreadSummary(thread), messages };
+		return { thread: toThreadSummary(thread), messages, earlierCursor };
 	}
 
 	async getAttachment(messageId: string, attachmentId: string): Promise<StoredAttachment | null> {

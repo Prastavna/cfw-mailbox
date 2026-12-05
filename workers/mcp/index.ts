@@ -123,6 +123,7 @@ function threadSummary(t: ThreadSummary) {
 function threadDetail(detail: ThreadDetail, includeHtml: boolean) {
 	return {
 		thread: threadSummary(detail.thread),
+		earlierCursor: detail.earlierCursor,
 		messages: detail.messages.map((m) => ({
 			id: m.id,
 			from: people([m.from])[0],
@@ -210,17 +211,18 @@ function buildServer(env: Env, principal: Principal): McpServer {
 		"get_thread",
 		{
 			description:
-				"Read a whole conversation, oldest message first. Set includeHtml to get the original HTML as well as text.",
+				"Read a conversation, oldest message first. The newest 50 messages are returned; use earlierCursor with `before` for more. Set includeHtml to get the original HTML as well as text.",
 			inputSchema: z.object({
 				mailboxId: mailboxArg,
 				threadId: z.string().min(1),
 				includeHtml: z.boolean().default(false),
+				before: z.string().max(200).optional().describe("earlierCursor from a previous page"),
 			}),
 		},
-		async ({ mailboxId, threadId, includeHtml }) =>
+		async ({ mailboxId, threadId, includeHtml, before }) =>
 			run(async () => {
 				const { stub } = await access(env, principal, mailboxId, "read");
-				const detail = await stub.getThread(threadId);
+				const detail = await stub.getThread(threadId, before);
 				if (!detail) throw new Error("Conversation not found");
 				return threadDetail(detail, includeHtml);
 			}),

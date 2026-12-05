@@ -54,7 +54,7 @@ Cursor (`.cursor/mcp.json`):
 | `list_mailboxes` | The mailboxes you can open, with your role |
 | `list_threads` | Conversations in a folder (`INBOX`, `SENT`, `SPAM`, `ALL`, …) |
 | `search_threads` | Gmail-style search (`from:`, `subject:`, `has:attachment`, `after:`, …) |
-| `get_thread` | A whole conversation, oldest first; `includeHtml` for the original HTML |
+| `get_thread` | A conversation, oldest first (newest 50 messages; `earlierCursor` with `before` for more); `includeHtml` for the original HTML |
 | `list_labels` | Labels with unread and total counts |
 | `create_draft` | Save a draft, optionally as a reply in an existing conversation |
 | `update_draft` | Change a draft |

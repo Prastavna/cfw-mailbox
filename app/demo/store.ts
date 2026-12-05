@@ -375,7 +375,7 @@ export class DemoMailbox {
 		const thread = this.summary(threadId);
 		if (!thread) return null;
 		const messages = this.messagesOf(threadId).sort((a, b) => a.sentAt - b.sentAt || a.receivedAt - b.receivedAt);
-		return { thread, messages: messages.map((m) => this.detail(m)) };
+		return { thread, messages: messages.map((m) => this.detail(m)), earlierCursor: null };
 	}
 
 	detail(m: StoredMessage): MessageDetail {

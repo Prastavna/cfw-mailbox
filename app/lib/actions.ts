@@ -105,6 +105,7 @@ export function useMailActions(mailboxId: string) {
 					const labelIds = applyDelta(detail.thread.labelIds, add, remove);
 					return {
 						thread: { ...detail.thread, labelIds, unread: labelIds.includes("UNREAD") },
+						earlierCursor: detail.earlierCursor,
 						messages: detail.messages.map((m, i) => {
 							const latestOnly = add.filter((l) => (l !== "STARRED" && l !== "UNREAD") || i === last);
 							return { ...m, labelIds: applyDelta(m.labelIds, latestOnly, remove) };
