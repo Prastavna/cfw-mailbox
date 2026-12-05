@@ -17,7 +17,6 @@ const ADMIN = env.ADMIN_EMAILS.split(",")[0]!;
 const call = (path: string, init?: RequestInit) => exports.default.fetch(new Request(`${BASE}${path}`, init));
 const send = (path: string, body: unknown, method = "POST") =>
 	call(path, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-const get = async <T>(path: string) => (await call(path)).json<T>();
 const as = (email: string, path: string) => api.fetch(new Request(`${BASE}${path}`), { ...env, DEV_USER_EMAIL: email });
 
 /** The analytics response for a mailbox, with a raw query string (e.g. `?days=7&tz=0`). */

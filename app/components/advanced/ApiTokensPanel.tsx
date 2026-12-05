@@ -18,7 +18,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "~/components/ui/input";
 import { Label as FieldLabel } from "~/components/ui/label";
 import { ConfirmDialog } from "~/components/mail/LabelDialog";
-import { apiFetch, queryKeys, useMe } from "~/lib/api";
+import { apiFetch, useMe } from "~/lib/api";
 
 const tokensKey = ["tokens"] as const;
 const adminMailboxesKey = ["admin", "mailboxes"] as const;
@@ -38,7 +38,7 @@ function emptyDraft(email: string): TokenDraft {
 	return { name: "", email, scopes: ["mail:read", "mail:draft"], mailboxIds: [], expiresInDays: "" };
 }
 
-export function ApiTokensPanel({ mailboxId }: { mailboxId: string }) {
+export function ApiTokensPanel() {
 	const queryClient = useQueryClient();
 	const { data: me } = useMe();
 	const tokens = useQuery({ queryKey: tokensKey, queryFn: () => apiFetch<ApiToken[]>("/tokens") });

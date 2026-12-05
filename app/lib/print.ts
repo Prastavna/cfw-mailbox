@@ -30,7 +30,7 @@ function bodyFor(message: MessageDetail, mailboxId: string, parser: DOMParser): 
 	});
 	const parsed = parser.parseFromString(rendered.document, "text/html");
 	// Remote images would be tracking pixels; inline images point at this app.
-	for (const img of [...parsed.body.querySelectorAll("img")]) {
+	for (const img of parsed.body.querySelectorAll("img")) {
 		const src = img.getAttribute("src") ?? "";
 		if (/^\s*(https?:)?\/\//i.test(src)) img.remove();
 	}

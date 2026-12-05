@@ -42,7 +42,7 @@ const encoder = new TextEncoder();
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** `mailboxId:outboxId[,mailboxId:outboxId…]`, the only thing in `id:`. */
-function parseCursors(value: string | undefined, since: number): Map<string, number> {
+function parseCursors(value: string | undefined): Map<string, number> {
 	const cursors = new Map<string, number>();
 	for (const part of (value ?? "").split(",")) {
 		const at = part.lastIndexOf(":");
@@ -96,7 +96,7 @@ eventRoutes.get("/", async (c) => {
 	const watched = await watchedMailboxes(c);
 	const identity = c.get("identity");
 	const isAdmin = isAdminPerson(identity, adminEmails(c.env));
-	const cursors = parseCursors(lastEventId, Math.trunc(since));
+	const cursors = parseCursors(lastEventId);
 	// Every watched mailbox starts at its own cursor, or at `since`.
 	for (const id of watched) if (!cursors.has(id)) cursors.set(id, Math.trunc(since));
 

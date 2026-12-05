@@ -6,6 +6,8 @@
 	"scripts": {
 		"build": "react-router build",
 		"dev": "react-router dev",
+		"lint": "oxlint --deny-warnings",
+		"lint:fix": "oxlint --fix",
 		"typecheck": "wrangler types --strict-vars=false && react-router typegen && tsc -b",
 		"deploy": "pnpm run build && wrangler deploy",
 		"preview": "pnpm run build && vite preview",
@@ -63,6 +65,7 @@
 		"@types/node": "^22",
 		"@types/react": "^19.2.18",
 		"@types/react-dom": "^19.2.7",
+		"oxlint": "^1.96.0",
 		"tailwindcss": "^4.2.2",
 		"typescript": "^5.9.3",
 		"vite": "^8.0.3",

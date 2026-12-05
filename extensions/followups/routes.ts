@@ -5,7 +5,6 @@ import {
 	FOLLOW_UP_LIMITS,
 	type FollowUp,
 	type FollowUpsSettings,
-	type FollowUpsSettingsUpdate,
 	type FollowUpStatus,
 } from "../../shared/extensions";
 import { type AppEnv, parseBody } from "../../workers/api/common";

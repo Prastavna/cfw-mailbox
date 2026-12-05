@@ -92,7 +92,7 @@ export default function AdvancedRoute() {
 					</TabsContent>
 					{admin && (
 						<TabsContent value="tokens" className="mt-0">
-							<ApiTokensPanel mailboxId={mailbox.id} />
+							<ApiTokensPanel />
 						</TabsContent>
 					)}
 					{admin && (

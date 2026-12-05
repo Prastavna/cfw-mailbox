@@ -1,0 +1,35 @@
+{
+	"$schema": "./node_modules/oxlint/configuration_schema.json",
+	"plugins": ["eslint", "typescript", "unicorn", "import", "oxc"],
+	"categories": {
+		"correctness": "error"
+	},
+	"env": {
+		"browser": true,
+		"node": true,
+		"worker": true,
+		"es2024": true
+	},
+	"rules": {
+		"no-control-regex": "off",
+		"no-unused-vars": [
+			"error",
+			{
+				"argsIgnorePattern": "^_",
+				"varsIgnorePattern": "^_",
+				"caughtErrorsIgnorePattern": "^_",
+				"ignoreRestSiblings": true
+			}
+		],
+		"unicorn/prefer-string-starts-ends-with": "error",
+		"unicorn/no-useless-spread": "error"
+	},
+	"ignorePatterns": [
+		"build/**",
+		".wrangler/**",
+		".react-router/**",
+		"worker-configuration.d.ts",
+		"test-results/**",
+		"playwright-report/**"
+	]
+}

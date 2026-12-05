@@ -92,8 +92,11 @@ export const test = base.extend<{ mailbox: TestMailbox; consoleErrors: string[] 
 		await use({ id: created.id, address: created.address, domain });
 		// Leave the app first, so it doesn't refetch a mailbox that's being deleted.
 		await page.goto("about:blank");
-		await request.delete(`/api/admin/mailboxes/${created.id}`);
-		await request.delete(`/api/admin/domains/${domain}`);
+		// Cleanup must not fail a test that already passed: a dev server under load
+		// can reset this connection while the deletion is still being applied. Each
+		// test has its own domain and mailbox, so a failed cleanup leaks nothing shared.
+		await request.delete(`/api/admin/mailboxes/${created.id}`).catch(() => null);
+		await request.delete(`/api/admin/domains/${domain}`).catch(() => null);
 	},
 	consoleErrors: [
 		async ({ page }, use) => {

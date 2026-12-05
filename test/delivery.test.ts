@@ -8,7 +8,7 @@ import { handleInbound } from "../workers/email/inbound";
 import { getMailbox } from "../workers/mailbox/MailboxDO";
 import { clickTrackingUrl, signClickToken, verifyClickToken } from "../extensions/tracking/click";
 import { handleClick, handleTracking } from "../extensions/tracking/route";
-import { eml, inbound, makeMailbox } from "./helpers";
+import { inbound, makeMailbox } from "./helpers";
 
 const BASE = "http://localhost";
 const call = (path: string, init?: RequestInit) => exports.default.fetch(new Request(`${BASE}${path}`, init));
@@ -376,7 +376,7 @@ describe("bounce reports", () => {
 	});
 
 	it("ignores a report for a message this mailbox never sent", async () => {
-		const { mb, api, createDraft, list, delivery } = await setup(0);
+		const { mb, api, createDraft, delivery } = await setup(0);
 		const draft = await createDraft({ to: [{ name: "Bob", address: "bob@else.test" }], subject: "Other" });
 		await send(`${api}/drafts/${draft.id}/send`, {});
 		await deliver(mb, dsn({ to: mb.address, originalId: "not-ours@else.test", status: "5.1.1" }));

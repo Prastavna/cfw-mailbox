@@ -1,4 +1,4 @@
-import { Loader2, RotateCcw, Sparkles, Square, X } from "lucide-react";
+import { RotateCcw, Sparkles, Square, X } from "lucide-react";
 import { useCallback, useEffect } from "react";
 import type { ThreadPanelProps } from "../registry";
 import { Button } from "~/components/ui/button";

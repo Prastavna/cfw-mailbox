@@ -65,12 +65,15 @@ Checks:
 
 ```bash
 pnpm run check:isolation  # only one domain, one remote, no other repositories
+pnpm run lint             # oxlint; warnings fail
 pnpm test                 # unit and integration tests in workerd
 pnpm run typecheck
 pnpm run build
 pnpm exec playwright install chromium   # once
 pnpm test:e2e             # end-to-end, against its own `pnpm dev` on port 5180
 ```
+
+CI runs all of these, including the end-to-end suite, on every push and pull request.
 
 The end-to-end tests keep their data in `.wrangler/e2e-state` and create a fresh mailbox per test, so they never touch your dev mail. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to use a Chromium you already have. The AI Assistant tests talk to a scripted, OpenAI-compatible fake provider that the test run starts on port 5181 (`e2e/fake-llm.ts`), so they need no key. The dev server they start has no remote bindings, so they don't need a Cloudflare login either (Workers AI isn't available there).
 

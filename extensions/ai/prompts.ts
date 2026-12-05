@@ -17,7 +17,7 @@ const who = (a: EmailAddress) => (a.name ? `${a.name} <${a.address}>` : a.addres
 /** Drops quoted history ("On … wrote:" and "> " lines): earlier messages are already in the thread. */
 function stripQuoted(text: string): string {
 	const lines = text.split(/\r?\n/);
-	const cut = lines.findIndex((l, i) => /^On .+wrote:\s*$/.test(l) || /^-{2,}\s*Original Message\s*-{2,}/i.test(l) || (/^From: /.test(l) && i > 0 && lines[i - 1]?.trim() === ""));
+	const cut = lines.findIndex((l, i) => /^On .+wrote:\s*$/.test(l) || /^-{2,}\s*Original Message\s*-{2,}/i.test(l) || (l.startsWith("From: ") && i > 0 && lines[i - 1]?.trim() === ""));
 	return (cut > 0 ? lines.slice(0, cut) : lines).filter((l) => !l.startsWith(">")).join("\n").trim();
 }
 
