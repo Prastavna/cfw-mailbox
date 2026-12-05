@@ -36,5 +36,7 @@ export default defineConfig({
 		// The first request in each file cold-starts the Worker (which now bundles the AI SDK);
 		// with every file starting at once, that can take longer than the 5 s default.
 		testTimeout: 20_000,
+		// Extension fixtures do the same cold start inside beforeEach.
+		hookTimeout: 20_000,
 	},
 });
