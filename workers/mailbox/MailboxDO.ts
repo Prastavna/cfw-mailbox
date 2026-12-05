@@ -26,6 +26,7 @@ import {
 	type SpamSignals,
 	DEFAULT_VACATION,
 	type FilterActions,
+	type FilterPreview,
 	type MailFilter,
 	type DraftDetail,
 	type DraftFields,
@@ -144,8 +145,9 @@ export interface IngestInput {
 }
 
 export type IngestResult =
-	/** `notify`: the message is still unread in the Inbox after filters, so browsers should hear about it. */
-	| { status: "stored"; threadId: string; merged?: string[]; notify?: { snippet: string } }
+	/** `notify`: the message is still unread in the Inbox after filters, so browsers should hear about it.
+	 * `exclude`: people who get a more specific notification (an assignment) instead. */
+	| { status: "stored"; threadId: string; merged?: string[]; notify?: { snippet: string; exclude?: string[] } }
 	| { status: "duplicate"; threadId: string }
 	| { status: "full" };
 
@@ -568,6 +570,21 @@ function errorText(err: unknown): string {
 	return err instanceof Error ? err.message : String(err);
 }
 
+/** A filter's actions with every field present, including ones stored before a field existed. */
+function normalizeFilterActions(a: Partial<FilterActions>): FilterActions {
+	return {
+		archive: a.archive ?? false,
+		markRead: a.markRead ?? false,
+		star: a.star ?? false,
+		important: a.important ?? false,
+		trash: a.trash ?? false,
+		labelId: a.labelId ?? null,
+		forwardTo: a.forwardTo ?? null,
+		neverSpam: a.neverSpam ?? false,
+		assignTo: a.assignTo ? normalizeAddress(a.assignTo) : null,
+	};
+}
+
 /** The label changes a filter makes. */
 function filterDelta(a: FilterActions): { add: string[]; remove: string[] } {
 	const add: string[] = [];
@@ -649,6 +666,8 @@ export class MailboxDO extends DurableObject<Env> {
 		const senderIsLocal = screening ? !!(await getRegistry(this.env).resolveAddress(input.from.address)) : false;
 		/** Addresses a matching filter wants a copy sent to; sent after the transaction commits. */
 		let forwardTo: string[] = [];
+		/** Set when a filter routed this message to somebody, told about after the commit. */
+		let autoAssigned: { threadId: string; to: string; subject: string } | null = null;
 		const result = this.ctx.storage.transactionSync((): IngestResult => {
 			if (input.messageId) {
 				const existing = this.sql
@@ -694,7 +713,10 @@ export class MailboxDO extends DurableObject<Env> {
 				screened = true;
 			}
 			if (!filedAsSpam && (input.labelIds.includes(SystemLabel.INBOX) || screened)) {
-				forwardTo = this.applyFilters(input.id);
+				const applied = this.applyFilters(input.id);
+				forwardTo = applied.forwards;
+				// Screened mail deliberately stays quiet until somebody allows the sender.
+				autoAssigned = screened ? null : applied.assigned;
 				this.recordContacts([input.from], "received", input.receivedAt);
 				// A muted conversation stays out of the Inbox (and so out of notifications), like Gmail.
 				if (!screened && this.isMuted(threadId)) {
@@ -716,12 +738,18 @@ export class MailboxDO extends DurableObject<Env> {
 					input.id,
 				)
 				.toArray()[0];
-			return { status: "stored", threadId, merged: strays, notify: row?.inbox ? { snippet: row.snippet } : undefined };
+			return {
+				status: "stored",
+				threadId,
+				merged: strays,
+				notify: row?.inbox ? { snippet: row.snippet, exclude: autoAssigned ? [autoAssigned.to] : undefined } : undefined,
+			};
 		});
 
 		if (result.status === "stored") {
 			this.broadcast({ type: "threads.changed", threadIds: [result.threadId, ...(result.merged ?? [])] });
 			if (forwardTo.length) await this.forwardCopies(input.id, forwardTo);
+			if (autoAssigned && !input.imported) await this.announceAssignment(autoAssigned);
 			// A filter may have sent it to Trash, which starts the 30-day clock.
 			await this.scheduleAlarm();
 			this.flushWebhooksSoon();
@@ -1961,15 +1989,26 @@ export class MailboxDO extends DurableObject<Env> {
 		// The new owner hears about it; taking your own conversation, or moving it
 		// between two other people, does not need a notification.
 		if (assignee !== null && assignee !== by && assignee !== thread.assigned_to) {
-			const subject = thread.subject ?? "";
-			this.broadcast({ type: "thread.assigned", threadId, subject, to: assignee, by });
-			const mailboxId = this.ctx.id.name;
-			const own = await this.ownAddresses();
-			if (mailboxId && own) {
-				await notifyAssignment(this.env, { id: mailboxId, address: own.address }, { threadId, subject, by }, assignee);
-			}
+			await this.announceAssignment({ threadId, subject: thread.subject ?? "", to: assignee, by });
 		}
 		return ok({ threadId, assignedTo: assignee });
+	}
+
+	/**
+	 * Tells the mailbox socket, and the new owner's browsers, that a conversation
+	 * was assigned. `by` is null when a filter did it, so nobody is named.
+	 */
+	private async announceAssignment(info: { threadId: string; subject: string; to: string; by?: string | null }): Promise<void> {
+		this.broadcast({ type: "thread.assigned", threadId: info.threadId, subject: info.subject, to: info.to, by: info.by ?? "filter" });
+		const mailboxId = this.ctx.id.name;
+		const own = mailboxId ? await this.ownAddresses() : null;
+		if (!mailboxId || !own) return;
+		await notifyAssignment(
+			this.env,
+			{ id: mailboxId, address: own.address },
+			{ threadId: info.threadId, subject: info.subject, by: info.by ?? "filter", automatic: !info.by },
+			info.to,
+		);
 	}
 
 	/** Adds a plain-text internal note for the mailbox's owners and members. */
@@ -2041,6 +2080,21 @@ export class MailboxDO extends DurableObject<Env> {
 		const ids = rows.map((row) => row.id);
 		this.broadcast({ type: "threads.changed", threadIds: ids });
 		return ids;
+	}
+
+	/** Stops filters routing to somebody who can no longer work in the mailbox. */
+	async clearFilterAssignments(address: string): Promise<number> {
+		const wanted = normalizeAddress(address);
+		const rows = this.sql.exec<{ id: string; actions: string }>("SELECT id, actions FROM filters").toArray();
+		let changed = 0;
+		for (const row of rows) {
+			const actions = normalizeFilterActions(JSON.parse(row.actions));
+			if (actions.assignTo !== wanted) continue;
+			actions.assignTo = null;
+			this.sql.exec("UPDATE filters SET actions = ? WHERE id = ?", JSON.stringify(actions), row.id);
+			changed++;
+		}
+		return changed;
 	}
 
 	async getAttachment(messageId: string, attachmentId: string): Promise<StoredAttachment | null> {
@@ -4342,22 +4396,35 @@ export class MailboxDO extends DurableObject<Env> {
 		return this.sql
 			.exec<{ id: string; query: string; actions: string; created_at: number }>("SELECT * FROM filters ORDER BY created_at")
 			.toArray()
-			.map((f) => ({ id: f.id, query: f.query, actions: JSON.parse(f.actions), createdAt: f.created_at }));
+			.map((f) => ({ id: f.id, query: f.query, actions: normalizeFilterActions(JSON.parse(f.actions)), createdAt: f.created_at }));
+	}
+
+	/** Counts what a rule would touch today, without changing anything. */
+	async previewFilter(query: string): Promise<Result<FilterPreview>> {
+		if (!parseSearch(query).length) return fail("invalid", "A filter needs search criteria");
+		const compiled = this.compileFilter(query);
+		if (!compiled) return fail("invalid", "A filter needs search criteria");
+		const rows = this.sql
+			.exec<{ thread_id: string; subject: string }>(
+				`SELECT DISTINCT m.thread_id, t.subject FROM messages m JOIN threads t ON t.id = m.thread_id
+				 WHERE (${compiled.where})
+				   AND NOT EXISTS (SELECT 1 FROM message_labels x WHERE x.message_id = m.id AND x.label_id IN ('TRASH', 'SPAM', 'DRAFT', 'OUTBOX'))
+				 LIMIT ${MAX_BATCH + 1}`,
+				...compiled.params,
+			)
+			.toArray();
+		const subjects = [...new Map(rows.map((row) => [row.thread_id, row.subject])).values()];
+		return ok({
+			conversations: Math.min(subjects.length, MAX_BATCH),
+			truncated: subjects.length > MAX_BATCH,
+			subjects: subjects.slice(0, 3),
+		});
 	}
 
 	async createFilter(query: string, actions: FilterActions, applyToExisting: boolean): Promise<Result<{ filter: MailFilter; applied: number }>> {
 		const parsed = parseSearch(query);
 		if (!parsed.length) return fail("invalid", "A filter needs search criteria");
-		const normalized: FilterActions = {
-			archive: actions.archive,
-			markRead: actions.markRead,
-			star: actions.star,
-			important: actions.important,
-			trash: actions.trash,
-			labelId: actions.labelId ?? null,
-			forwardTo: actions.forwardTo ?? null,
-			neverSpam: actions.neverSpam ?? false,
-		};
+		const normalized: FilterActions = normalizeFilterActions(actions);
 		if (!Object.values(normalized).some((value) => value === true || (typeof value === "string" && value.length > 0))) {
 			return fail("invalid", "Choose at least one action");
 		}
@@ -4393,7 +4460,29 @@ export class MailboxDO extends DurableObject<Env> {
 				const { add, remove } = filterDelta(normalized);
 				if (threadIds.length) {
 					const result = await this.modifyThreads(threadIds, add, remove);
-					applied = result.ok ? result.value.threadIds.length : 0;
+					const changed = new Set(result.ok ? result.value.threadIds : []);
+					if (normalized.assignTo) {
+						const unowned = this.sql
+							.exec<{ id: string }>(
+								`SELECT id FROM threads
+								 WHERE id IN (SELECT value FROM json_each(?)) AND assigned_to IS NULL`,
+								JSON.stringify(threadIds),
+							)
+							.toArray()
+							.map((row) => row.id);
+						if (unowned.length) {
+							this.sql.exec(
+								`UPDATE threads SET assigned_to = ?, assigned_at = ?, assigned_by = NULL
+								 WHERE id IN (SELECT value FROM json_each(?)) AND assigned_to IS NULL`,
+								normalized.assignTo,
+								Date.now(),
+								JSON.stringify(unowned),
+							);
+							for (const id of unowned) changed.add(id);
+							this.broadcast({ type: "threads.changed", threadIds: unowned });
+						}
+					}
+					applied = changed.size;
 				}
 			}
 		}
@@ -4456,10 +4545,17 @@ export class MailboxDO extends DurableObject<Env> {
 	 * happens after the transaction, because it uses the network. Call inside a
 	 * transaction.
 	 */
-	private applyFilters(messageId: string): string[] {
+	private applyFilters(messageId: string): { forwards: string[]; assigned: { threadId: string; to: string; subject: string } | null } {
 		const filters = this.sql.exec<{ query: string; actions: string }>("SELECT query, actions FROM filters ORDER BY created_at").toArray();
+		const thread = this.sql
+			.exec<{ id: string; subject: string }>(
+				"SELECT t.id, t.subject FROM threads t JOIN messages m ON m.thread_id = t.id WHERE m.id = ?",
+				messageId,
+			)
+			.toArray()[0];
 		const now = Date.now();
 		const forwards: string[] = [];
+		let assigned: { threadId: string; to: string; subject: string } | null = null;
 		for (const f of filters) {
 			if (!this.filterMatches(f.query, messageId)) continue;
 			const actions = JSON.parse(f.actions) as FilterActions;
@@ -4474,8 +4570,19 @@ export class MailboxDO extends DurableObject<Env> {
 			}
 			for (const l of remove) this.sql.exec("DELETE FROM message_labels WHERE message_id = ? AND label_id = ?", messageId, l);
 			if (actions.forwardTo && !forwards.includes(actions.forwardTo)) forwards.push(actions.forwardTo);
+			// Routing only fills a conversation nobody owns yet, and the first matching
+			// rule wins; a reply must not steal work from the person already on it.
+			if (actions.assignTo && thread && !assigned) {
+				const changed = this.sql.exec(
+					"UPDATE threads SET assigned_to = ?, assigned_at = ? WHERE id = ? AND assigned_to IS NULL",
+					normalizeAddress(actions.assignTo),
+					now,
+					thread.id,
+				).rowsWritten;
+				if (changed) assigned = { threadId: thread.id, to: normalizeAddress(actions.assignTo), subject: thread.subject ?? "" };
+			}
 		}
-		return forwards;
+		return { forwards, assigned };
 	}
 
 	/**

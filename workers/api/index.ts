@@ -18,6 +18,7 @@ import {
 	type OtherContact,
 	type SavedContact,
 	type MailFilter,
+	type FilterPreview,
 	type Label,
 	type MailboxSettings,
 	type MailboxUsage,
@@ -240,8 +241,12 @@ const FilterBody = z.object({
 			.nullable()
 			.default(null),
 		neverSpam: z.boolean().default(false),
+		assignTo: addressSchema.nullable().default(null),
 	}),
 	applyToExisting: z.boolean().default(false),
+});
+const FilterPreviewBody = z.object({
+	query: z.string().trim().min(1, "A filter needs search criteria").max(MAX_QUERY_LENGTH),
 });
 const ContactsQuery = z.object({
 	q: z.string().max(200).default(""),
@@ -765,8 +770,12 @@ admin.put("/mailboxes/:id/members", async (c) => {
 	const { email, role } = await parseBody(c.req.raw, SetMemberBody);
 	const id = c.req.param("id");
 	const saved = unwrap(await getRegistry(c.env).setMember(id, email, role));
-	// A viewer can't take work, so nothing should stay assigned to them.
-	if (role === "viewer") await getMailbox(c.env, id).clearAssignments(saved.userEmail);
+	// A viewer can't take work, so nothing should stay assigned to them, and no
+	// filter should keep routing new mail to them.
+	if (role === "viewer") {
+		await getMailbox(c.env, id).clearAssignments(saved.userEmail);
+		await getMailbox(c.env, id).clearFilterAssignments(saved.userEmail);
+	}
 	await audit(c, "member.added", id, { email: saved.userEmail, role: saved.role });
 	return c.json(saved);
 });
@@ -774,9 +783,11 @@ admin.delete("/mailboxes/:id/members/:email", async (c) => {
 	const id = c.req.param("id");
 	const email = normalizeAddress(c.req.param("email"));
 	unwrap(await getRegistry(c.env).removeMember(id, email));
-	// The former member's queued sends and assignments must not outlive their access.
+	// The former member's queued sends and assignments must not outlive their access,
+	// and filters must stop routing new mail to them.
 	await getMailbox(c.env, id).cancelQueuedSends(email);
 	await getMailbox(c.env, id).clearAssignments(email);
+	await getMailbox(c.env, id).clearFilterAssignments(email);
 	await getMailbox(c.env, id).revokeSockets(email);
 	await audit(c, "member.removed", id, { email });
 	return c.body(null, 204);
@@ -1386,12 +1397,29 @@ mailbox.get("/address-book/other", async (c) => {
 });
 
 mailbox.get("/filters", async (c) => c.json<MailFilter[]>(await mailboxStub(c).listFilters()));
+mailbox.post("/filters/preview", async (c) => {
+	const { query } = await parseBody(c.req.raw, FilterPreviewBody);
+	return c.json<FilterPreview>(unwrap(await mailboxStub(c).previewFilter(query)));
+});
 mailbox.post("/filters", async (c) => {
 	const { query, actions, applyToExisting } = await parseBody(c.req.raw, FilterBody);
+	const mailboxId = c.req.param("mailboxId")!;
+	// Routing mail to somebody is only meaningful for a person who can work in the mailbox.
+	if (actions.assignTo) {
+		const me = normalizeAddress(c.get("identity").email);
+		const assignee = normalizeAddress(actions.assignTo);
+		if (assignee !== me) {
+			const member = (await getRegistry(c.env).listMembers(mailboxId)).find((m) => m.userEmail === assignee);
+			if (!member) throw new HttpError(400, `${assignee} can't open this mailbox`);
+			if (member.role === "viewer") throw new HttpError(400, "A read-only viewer can't be assigned conversations");
+		}
+		actions.assignTo = assignee;
+	}
 	const result = unwrap(await mailboxStub(c).createFilter(query, actions, applyToExisting));
 	await audit(c, "filter.created", result.filter.id, {
-		mailboxId: c.req.param("mailboxId"),
+		mailboxId,
 		query: result.filter.query.slice(0, 300),
+		assignedTo: result.filter.actions.assignTo,
 		applied: result.applied,
 	});
 	return c.json(result, 201);

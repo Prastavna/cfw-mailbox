@@ -60,12 +60,14 @@ async function notifyMailbox(
 	env: Env,
 	mailbox: { id: string; address: string },
 	payload: PushPayload,
-	options: { topic?: string; ttlSeconds?: number } = {},
+	options: { topic?: string; ttlSeconds?: number; exclude?: string[] } = {},
 	/** When set, only these people's browsers are told. */
 	only?: string[],
 ): Promise<void> {
 	const registry = getRegistry(env);
 	let targets = await registry.pushTargets(mailbox.id, [...adminEmails(env)]);
+	const excluded = new Set((options.exclude ?? []).map((address) => normalizeAddress(address)));
+	if (excluded.size) targets = targets.filter((target) => !excluded.has(normalizeAddress(target.userEmail)));
 	if (only) {
 		const wanted = new Set(only.map((address) => normalizeAddress(address)));
 		targets = targets.filter((target) => wanted.has(normalizeAddress(target.userEmail)));
@@ -85,7 +87,7 @@ async function notifyMailbox(
 export async function notifyNewMail(
 	env: Env,
 	mailbox: { id: string; address: string },
-	message: { threadId: string; from: EmailAddress; subject: string; snippet: string },
+	message: { threadId: string; from: EmailAddress; subject: string; snippet: string; exclude?: string[] },
 ): Promise<void> {
 	try {
 		await notifyMailbox(
@@ -99,7 +101,7 @@ export async function notifyNewMail(
 				title: message.from.name || message.from.address || "New message",
 				body: [message.subject || "(no subject)", message.snippet].filter(Boolean).join("\n"),
 			},
-			{ topic: message.threadId.replace(/-/g, "") },
+			{ topic: message.threadId.replace(/-/g, ""), exclude: message.exclude },
 		);
 	} catch (err) {
 		console.warn("New-mail notification failed", String(err));
@@ -171,7 +173,7 @@ const shortAddress = (address: string) => address.split("@")[0] || address;
 export async function notifyAssignment(
 	env: Env,
 	mailbox: { id: string; address: string },
-	info: { threadId: string; subject: string; by: string },
+	info: { threadId: string; subject: string; by: string; automatic?: boolean },
 	assignee: string,
 ): Promise<void> {
 	try {
@@ -184,7 +186,7 @@ export async function notifyAssignment(
 				mailboxAddress: mailbox.address,
 				threadId: info.threadId,
 				title: info.subject || "(no subject)",
-				body: `${shortAddress(info.by)} assigned this conversation to you.`,
+				body: info.automatic ? "A filter assigned this conversation to you." : `${shortAddress(info.by)} assigned this conversation to you.`,
 			},
 			{ topic: `assign-${info.threadId}` },
 			[assignee],

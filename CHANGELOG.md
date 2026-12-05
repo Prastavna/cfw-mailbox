@@ -9,6 +9,32 @@ put `<!-- cfw-mailbox:security -->` anywhere in the release body. The dot beside
 Advanced turns red and the panel calls it a security update. Use it sparingly:
 an advisory is the reason someone updates on a Sunday.
 
+## [0.7.0] - 2026-12-05
+
+Filters can now route mail instead of only filing it: a rule can hand a
+conversation to the teammate who should answer it.
+
+### Added
+
+- **Assign to** on a filter. Matching mail fills the conversation's owner, but
+  only when nobody owns it yet, so a reply never takes work away from the person
+  already on it. The first matching rule in creation order wins. The new owner
+  gets the same notification as a manual assignment; the ordinary new-mail push
+  skips them so one message doesn't buzz twice. Screened mail is assigned
+  silently, because the Screener keeps first contact quiet.
+- **Test a filter** in Settings → Filters before saving it. It reports how many
+  conversations the rule matches now, with up to three subjects, without
+  changing anything.
+- Applying a new filter to existing mail now also fills unowned conversations;
+  it never reassigns an owned one, forwards old mail, or notifies anyone.
+- `POST /api/mailboxes/:id/filters/preview` answers the test count for scripts.
+
+### Deliberate limits
+
+- Rules run in the order they were created and can't be reordered yet.
+- A filter can route mail to a member, an owner, or the person creating it; a
+  read-only viewer can't be assigned conversations.
+
 ## [0.6.0] - 2026-12-05
 
 Team triage stops being silent: handing a conversation to someone, or naming

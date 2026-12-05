@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import {
 	type BlockedSender,
 	type FilterActions,
+	type FilterPreview,
 	type Label,
 	type MailboxSettings,
 	type MailboxUsage,
@@ -19,7 +20,7 @@ import { Input } from "~/components/ui/input";
 import { Label as FieldLabel } from "~/components/ui/label";
 import { Switch } from "~/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/components/ui/tabs";
-import { apiFetch, apiFileUrl, queryKeys } from "~/lib/api";
+import { apiFetch, apiFileUrl, queryKeys, useMailboxMembers } from "~/lib/api";
 import { settingsKey, useSettings } from "~/lib/compose-store";
 import { DevicePanel } from "./DevicePanel";
 
@@ -509,6 +510,7 @@ const NO_ACTIONS: FilterActions = {
 	labelId: null,
 	forwardTo: null,
 	neverSpam: false,
+	assignTo: null,
 };
 
 function describeActions(a: FilterActions, labels: Label[] | undefined): string {
@@ -519,6 +521,7 @@ function describeActions(a: FilterActions, labels: Label[] | undefined): string 
 	if (a.important) parts.push("Mark as important");
 	if (a.labelId) parts.push(`Apply label "${labels?.find((l) => l.id === a.labelId)?.name ?? "deleted label"}"`);
 	if (a.forwardTo) parts.push(`Forward to ${a.forwardTo}`);
+	if (a.assignTo) parts.push(`Assign to ${a.assignTo}`);
 	if (a.neverSpam) parts.push("Never send to Spam");
 	if (a.trash) parts.push("Delete it");
 	return parts.join(", ");
@@ -538,6 +541,9 @@ function FiltersPanel({ mailboxId, labels, initialQuery }: { mailboxId: string; 
 	}, [initialQuery]);
 
 	const userLabels = labels?.filter((l) => l.type === "user") ?? [];
+	const { data: members = [] } = useMailboxMembers(mailboxId);
+	// A viewer can read mail but not work on it, so a filter can't hand them a conversation.
+	const assignable = members.filter((m) => m.role !== "viewer");
 	const anyAction =
 		actions.archive ||
 		actions.markRead ||
@@ -546,6 +552,7 @@ function FiltersPanel({ mailboxId, labels, initialQuery }: { mailboxId: string; 
 		actions.trash ||
 		!!actions.labelId ||
 		!!actions.forwardTo ||
+		!!actions.assignTo ||
 		actions.neverSpam;
 	const set = <K extends keyof FilterActions>(key: K, value: FilterActions[K]) => setActions((a) => ({ ...a, [key]: value }));
 
@@ -573,6 +580,13 @@ function FiltersPanel({ mailboxId, labels, initialQuery }: { mailboxId: string; 
 		},
 		onError: (err) => toast.error(`Couldn't delete the filter: ${err.message}`),
 	});
+	// A preview is for the query as it is now; editing the box makes the old answer stale.
+	const preview = useMutation({
+		mutationFn: (text: string) =>
+			apiFetch<FilterPreview>(`/mailboxes/${mailboxId}/filters/preview`, { method: "POST", body: JSON.stringify({ query: text }) }),
+		onError: (err) => toast.error(`Couldn't test the filter: ${err.message}`),
+	});
+	const tested = preview.data && preview.variables === query.trim() ? preview.data : null;
 
 	return (
 		<div className="grid gap-6">
@@ -631,6 +645,12 @@ function FiltersPanel({ mailboxId, labels, initialQuery }: { mailboxId: string; 
 						onChange={(e) => setQuery(e.target.value)}
 					/>
 					<p className="text-xs text-muted-foreground">Uses the same syntax as search. Applies to new mail as it arrives.</p>
+					{tested && (
+						<p className="text-xs text-muted-foreground" role="status">
+							{tested.truncated ? `Matches ${tested.conversations}+ conversations` : `Matches ${tested.conversations} conversation${tested.conversations === 1 ? "" : "s"}`}
+							{tested.subjects.length > 0 && `: ${tested.subjects.join(" · ")}`}
+						</p>
+					)}
 				</div>
 				<fieldset className="grid gap-2 text-sm">
 					<legend className="mb-1 text-sm">When a message arrives that matches:</legend>
@@ -670,6 +690,30 @@ function FiltersPanel({ mailboxId, labels, initialQuery }: { mailboxId: string; 
 							))}
 						</select>
 					</label>
+					{assignable.length > 0 && (
+						<label className="flex flex-wrap items-center gap-2">
+							<Checkbox
+								aria-label="Assign conversations"
+								checked={!!actions.assignTo}
+								onCheckedChange={(c) => set("assignTo", c === true ? (assignable[0]?.userEmail ?? null) : null)}
+							/>
+							Assign it to:
+							<select
+								aria-label="Member to assign"
+								value={actions.assignTo ?? ""}
+								disabled={!actions.assignTo}
+								onChange={(e) => set("assignTo", e.target.value || null)}
+								className="h-7 rounded-md border bg-transparent px-2 text-sm"
+							>
+								<option value="">Choose member…</option>
+								{assignable.map((m) => (
+									<option key={m.userEmail} value={m.userEmail}>
+										{m.userEmail}
+									</option>
+								))}
+							</select>
+						</label>
+					)}
 					<label className="flex items-center gap-2">
 						<Checkbox checked={actions.neverSpam} onCheckedChange={(c) => set("neverSpam", c === true)} />
 						Never send it to Spam
@@ -693,11 +737,19 @@ function FiltersPanel({ mailboxId, labels, initialQuery }: { mailboxId: string; 
 				</fieldset>
 				<label className="flex items-center gap-2 text-sm">
 					<Checkbox checked={applyToExisting} onCheckedChange={(c) => setApplyToExisting(c === true)} />
-					Also apply filter to matching conversations
+					Also apply filter to matching conversations (assignment only fills conversations with no owner)
 				</label>
-				<div>
+				<div className="flex items-center gap-2">
 					<Button type="submit" disabled={!query.trim() || !anyAction || create.isPending}>
 						Create filter
+					</Button>
+					<Button
+						type="button"
+						variant="outline"
+						disabled={!query.trim() || preview.isPending}
+						onClick={() => preview.mutate(query.trim())}
+					>
+						{preview.isPending ? "Testing…" : "Test"}
 					</Button>
 				</div>
 			</form>

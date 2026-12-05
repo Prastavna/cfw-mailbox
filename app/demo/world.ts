@@ -216,7 +216,10 @@ export class DemoWorld {
 		this.mailbox(mailboxId);
 		const userEmail = email.trim().toLowerCase();
 		const existing = this.members.find((m) => m.mailboxId === mailboxId && m.userEmail === userEmail);
-		if (role === "viewer") this.mailbox(mailboxId).clearAssignments(userEmail);
+		if (role === "viewer") {
+			this.mailbox(mailboxId).clearAssignments(userEmail);
+			this.mailbox(mailboxId).clearFilterAssignments(userEmail);
+		}
 		if (existing) {
 			existing.role = role;
 			return existing;
@@ -231,6 +234,7 @@ export class DemoWorld {
 		this.members = this.members.filter((m) => !(m.mailboxId === mailboxId && m.userEmail === email.toLowerCase()));
 		if (before === this.members.length) throw new HttpError(404, "Member not found");
 		this.mailbox(mailboxId).clearAssignments(email);
+		this.mailbox(mailboxId).clearFilterAssignments(email);
 	}
 
 	// ---- API tokens ---------------------------------------------------------------

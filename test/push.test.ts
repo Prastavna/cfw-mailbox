@@ -257,6 +257,29 @@ describe("mailbox activity notifications", () => {
 		expect(sent).toHaveLength(1);
 	});
 
+	it("notifies the assignee when a filter routes new mail to them", async () => {
+		const mb = await makeMailbox();
+		const member = "sam@example.test";
+		const browser = await fakeBrowser();
+		const registry = getRegistry(env);
+		await registry.setMember(mb.id, member, "member");
+		await registry.savePushSubscription(member, { endpoint: browser.subscription.endpoint, ...browser.subscription.keys }, [mb.id]);
+
+		expect(
+			(await send(`/api/mailboxes/${mb.id}/filters`, { query: "from:client@sender.test", actions: { assignTo: member } })).status,
+		).toBe(201);
+		sent = [];
+		const { message } = inbound(eml({ to: mb.address, from: "Client <client@sender.test>", subject: "Routed", text: "New work" }), mb.address);
+		await handleInbound(message, env);
+
+		expect(sent).toHaveLength(1);
+		expect(JSON.parse(await browser.decrypt(sent[0]!.body))).toMatchObject({
+			type: "assignment",
+			title: "Routed",
+			body: "A filter assigned this conversation to you.",
+		});
+	});
+
 	it("tells only the people a note mentions", async () => {
 		const mb = await makeMailbox();
 		const sam = "sam@example.test";

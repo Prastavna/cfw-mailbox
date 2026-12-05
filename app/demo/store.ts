@@ -20,6 +20,7 @@ import {
 	type DraftFields,
 	type EmailAddress,
 	type FilterActions,
+	type FilterPreview,
 	type Label,
 	MANAGED_LABELS,
 	MAX_SCHEDULE_MS,
@@ -445,6 +446,14 @@ export class DemoMailbox {
 			}
 		}
 		this.changed(changed);
+	}
+
+	/** Stops filters routing to somebody who can no longer work in the mailbox. */
+	clearFilterAssignments(address: string): void {
+		const wanted = address.trim().toLowerCase();
+		for (const filter of this.filters) {
+			if (filter.actions.assignTo?.toLowerCase() === wanted) filter.actions = { ...filter.actions, assignTo: null };
+		}
 	}
 
 	detail(m: StoredMessage): MessageDetail {
@@ -1159,9 +1168,22 @@ export class DemoMailbox {
 
 	// ---- Filters ---------------------------------------------------------------------------
 
+	previewFilter(query: string): FilterPreview {
+		if (!parseSearch(query).length) throw new HttpError(400, "A filter needs search criteria");
+		const groups = parseSearch(query);
+		const subjects = new Map<string, string>();
+		for (const m of this.messages.values()) {
+			if (["TRASH", "SPAM", "DRAFT", "OUTBOX"].some((l) => m.labels.has(l))) continue;
+			if (!subjects.has(m.threadId) && this.matches(m, groups, new Date().getTimezoneOffset())) subjects.set(m.threadId, m.subject);
+			if (subjects.size > 500) break;
+		}
+		const list = [...subjects.values()];
+		return { conversations: Math.min(list.length, 500), truncated: list.length > 500, subjects: list.slice(0, 3) };
+	}
+
 	createFilter(query: string, actions: FilterActions, applyToExisting: boolean): { filter: MailFilter; applied: number } {
 		if (!parseSearch(query).length) throw new HttpError(400, "A filter needs search criteria");
-		if (!Object.entries(actions).some(([k, v]) => (k === "labelId" ? v !== null : v === true))) throw new HttpError(400, "Choose at least one action");
+		if (!Object.values(actions).some((v) => v === true || (typeof v === "string" && v.length > 0))) throw new HttpError(400, "Choose at least one action");
 		const filter: MailFilter = { id: uid(), query: query.trim(), actions, createdAt: Date.now() };
 		this.filters.push(filter);
 		let applied = 0;
@@ -1173,7 +1195,17 @@ export class DemoMailbox {
 				if (this.matches(m, groups, new Date().getTimezoneOffset())) threadIds.add(m.threadId);
 			}
 			const { add, remove } = filterDelta(actions);
-			if (threadIds.size) applied = this.modifyThreads([...threadIds], add, remove).threadIds.length;
+			const changed = new Set(threadIds.size ? this.modifyThreads([...threadIds], add, remove).threadIds : []);
+			if (actions.assignTo) {
+				for (const id of threadIds) {
+					const thread = this.threads.get(id);
+					if (thread && !thread.assignedTo) {
+						thread.assignedTo = actions.assignTo;
+						changed.add(id);
+					}
+				}
+			}
+			applied = changed.size;
 		}
 		return { filter, applied };
 	}
@@ -1657,6 +1689,8 @@ export class DemoMailbox {
 			const { add, remove } = filterDelta(f.actions);
 			for (const l of add) m.labels.add(l);
 			for (const l of remove) m.labels.delete(l);
+			const thread = this.threads.get(threadId);
+			if (f.actions.assignTo && thread && !thread.assignedTo) thread.assignedTo = f.actions.assignTo;
 		}
 		// A muted conversation stays out of the Inbox.
 		if (this.threadLabels(threadId).has("MUTED")) for (const other of this.messagesOf(threadId)) other.labels.delete("INBOX");

@@ -472,6 +472,7 @@ export function createDemoServer(world: DemoWorld) {
 		return mb(params[0]).importContacts(cards);
 	});
 	on("GET", "/mailboxes/:id/filters", ({ params }) => mb(params[0]).filters);
+	on("POST", "/mailboxes/:id/filters/preview", async ({ params, body }) => mb(params[0]).previewFilter((await body()).query));
 	on("POST", "/mailboxes/:id/filters", async ({ params, body }) => {
 		const b = await body();
 		return mb(params[0]).createFilter(b.query, b.actions, !!b.applyToExisting);

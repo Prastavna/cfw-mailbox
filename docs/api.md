@@ -84,7 +84,8 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | GET | `/api/mailboxes/:id/address-book/other?q=&limit=` | mailbox member (people from your mail who aren't saved) |
 | POST | `/api/mailboxes/:id/address-book/import` `{vcf}` | mailbox member (vCard text; merges by email address) |
 | GET | `/api/mailboxes/:id/address-book.vcf` | mailbox member (export as vCard 3.0) |
-| GET/POST | `/api/mailboxes/:id/filters` `{query, actions, applyToExisting?}` | mailbox member (`actions` adds `forwardTo` and `neverSpam`; forwarding is skipped for addresses this deployment delivers locally) |
+| GET/POST | `/api/mailboxes/:id/filters` `{query, actions, applyToExisting?}` | mailbox member (`actions` adds `forwardTo`, `neverSpam` and `assignTo`; forwarding is skipped for addresses this deployment delivers locally, and `assignTo` must be a member, an owner or the caller) |
+| POST | `/api/mailboxes/:id/filters/preview` `{query}` | mailbox member (counts matching conversations and returns up to three subjects; changes nothing) |
 | DELETE | `/api/mailboxes/:id/filters/:filterId` | mailbox member |
 | POST | `/api/mailboxes/:id/drafts` `{to, cc, bcc, subject, html, trackOpens?, from?, parent?: {messageId, kind: "reply"\|"forward"}}` | mailbox member (`from` is the mailbox address or one of its aliases) |
 | GET/PUT/DELETE | `/api/mailboxes/:id/drafts/:draftId` | mailbox member (open, save, discard; `trackOpens` is the Open Tracking preference; send `version` to get a `409` instead of overwriting another window's save) |

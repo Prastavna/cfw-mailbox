@@ -153,6 +153,7 @@ export async function handleInbound(message: InboundMessage, env: Env, ctx?: Pic
 				from: input.from,
 				subject: parsed.subject,
 				snippet: result.notify.snippet,
+				exclude: result.notify.exclude,
 			});
 			// Don't hold up delivery for push services; tests (no ctx) wait for it.
 			if (ctx) ctx.waitUntil(notified);

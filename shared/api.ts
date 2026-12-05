@@ -802,6 +802,8 @@ export interface FilterActions {
 	forwardTo: string | null;
 	/** Keep matching mail out of Spam even when its authentication fails. */
 	neverSpam: boolean;
+	/** Give the conversation to this member when it has no owner; null leaves it alone. */
+	assignTo: string | null;
 }
 
 export interface MailFilter {
@@ -810,6 +812,16 @@ export interface MailFilter {
 	query: string;
 	actions: FilterActions;
 	createdAt: number;
+}
+
+/** POST /api/mailboxes/:id/filters/preview: what a rule would touch today. */
+export interface FilterPreview {
+	/** Conversations the rule matches now, excluding Trash, Spam, drafts and the outbox. */
+	conversations: number;
+	/** True when the count stopped at the service's batch limit. */
+	truncated: boolean;
+	/** Up to three subjects, so a broad rule is visible before it is saved. */
+	subjects: string[];
 }
 
 export interface CreateFilterRequest {
