@@ -668,4 +668,22 @@ export const MAILBOX_MIGRATIONS: readonly Migration[] = [
 			);
 		`,
 	},
+	{
+		version: 28,
+		name: "approval content binding",
+		sql: `
+			-- The identity of the message a person actually reviewed. A draft that
+			-- changed after the preview can no longer be approved.
+			ALTER TABLE approvals ADD COLUMN content_binding TEXT;
+		`,
+	},
+	{
+		version: 29,
+		name: "filter author",
+		sql: `
+			-- Who saved a rule, so a member's forwarding or routing stops when they
+			-- lose access instead of outliving their membership.
+			ALTER TABLE filters ADD COLUMN created_by TEXT;
+		`,
+	},
 ];

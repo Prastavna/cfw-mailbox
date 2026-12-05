@@ -539,6 +539,8 @@ type ApprovalRow = {
 	decided_by: string | null;
 	decided_at: number | null;
 	error: string | null;
+	/** A digest of the draft a person was shown; null on rows from before the binding. */
+	content_binding: string | null;
 };
 
 /** A message row plus its snippet, for an approval's preview. */
@@ -3515,6 +3517,54 @@ export class MailboxDO extends DurableObject<Env> {
 		return this.sql.exec<ApprovalMessageRow>(`SELECT ${DRAFT_COLUMNS}, m.snippet FROM messages m WHERE m.id = ?`, id).toArray()[0];
 	}
 
+	/**
+	 * A digest of everything an approval would send: the addresses, subject,
+	 * body, tracking choice and the ordered attachment ids. Attachment changes
+	 * don't bump messages.version, so the ids have to be part of the binding.
+	 */
+	private async contentBinding(draftId: string): Promise<string> {
+		const row = this.sql
+			.exec<{
+				from_address: string;
+				to: string;
+				cc: string;
+				bcc: string;
+				subject: string;
+				html_body: string | null;
+				track_opens: number;
+			}>(
+				`SELECT from_address, "to", cc, bcc, subject, html_body, track_opens FROM messages WHERE id = ?`,
+				draftId,
+			)
+			.toArray()[0];
+		if (!row) return "";
+		const attachments = this.sql
+			.exec<{ id: string }>("SELECT id FROM attachments WHERE message_id = ? ORDER BY id", draftId)
+			.toArray()
+			.map((a) => a.id);
+		const canonical = JSON.stringify([
+			row.from_address,
+			JSON.parse(row.to),
+			JSON.parse(row.cc),
+			JSON.parse(row.bcc),
+			row.subject,
+			row.html_body ?? "",
+			!!row.track_opens,
+			attachments,
+		]);
+		const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical)));
+		return [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+	}
+
+	/** Recomputes a pending approval's binding to the draft as it is now. */
+	private async refreshApprovalBinding(row: ApprovalRow): Promise<ApprovalRow> {
+		if (row.status !== "pending" || !this.readDraft(row.draft_id)) return row;
+		const binding = await this.contentBinding(row.draft_id);
+		if (!binding || binding === row.content_binding) return row;
+		this.sql.exec("UPDATE approvals SET content_binding = ? WHERE id = ?", binding, row.id);
+		return { ...row, content_binding: binding };
+	}
+
 	private summaryOf(row: ApprovalRow): ApprovalSummary {
 		const message = this.approvalMessage(row.draft_id);
 		return {
@@ -3545,6 +3595,7 @@ export class MailboxDO extends DurableObject<Env> {
 			html: message?.html_body ?? "",
 			trackOpens: !!message?.track_opens,
 			attachments: message ? this.attachmentsOf(row.draft_id) : [],
+			binding: row.content_binding ?? "",
 		};
 	}
 
@@ -3601,7 +3652,9 @@ export class MailboxDO extends DurableObject<Env> {
 	async getApproval(id: string): Promise<ApprovalDetail | null> {
 		this.expireDraftlessApprovals();
 		const row = this.approvalRow(id);
-		return row ? this.detailOf(row) : null;
+		if (!row) return null;
+		// A fresh preview is what the person is about to approve; bind to that.
+		return this.detailOf(await this.refreshApprovalBinding(row));
 	}
 
 	/**
@@ -3614,7 +3667,7 @@ export class MailboxDO extends DurableObject<Env> {
 		const existing = this.sql
 			.exec<ApprovalRow>("SELECT * FROM approvals WHERE draft_id = ? AND status = 'pending'", input.draftId)
 			.toArray()[0];
-		if (existing) return ok(this.detailOf(existing)!);
+		if (existing) return ok(this.detailOf(await this.refreshApprovalBinding(existing))!);
 		const row: ApprovalRow = {
 			id: crypto.randomUUID(),
 			draft_id: input.draftId,
@@ -3625,10 +3678,11 @@ export class MailboxDO extends DurableObject<Env> {
 			decided_by: null,
 			decided_at: null,
 			error: null,
+			content_binding: await this.contentBinding(input.draftId),
 		};
 		this.sql.exec(
-			`INSERT INTO approvals (id, draft_id, status, requested_by, requested_by_token, created_at, decided_by, decided_at, error)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			`INSERT INTO approvals (id, draft_id, status, requested_by, requested_by_token, created_at, decided_by, decided_at, error, content_binding)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			row.id,
 			row.draft_id,
 			row.status,
@@ -3638,6 +3692,7 @@ export class MailboxDO extends DurableObject<Env> {
 			row.decided_by,
 			row.decided_at,
 			row.error,
+			row.content_binding,
 		);
 		const detail = this.detailOf(row)!;
 		const mailboxId = this.ctx.id.name;
@@ -3664,7 +3719,11 @@ export class MailboxDO extends DurableObject<Env> {
 	}
 
 	/** Editing a pending approval edits the draft behind it, so preview and send agree. */
-	async updateApprovalDraft(id: string, fields: Partial<DraftFields>): Promise<Result<ApprovalDetail>> {
+	async updateApprovalDraft(
+		id: string,
+		fields: Partial<DraftFields>,
+		expectedBinding?: string,
+	): Promise<Result<ApprovalDetail>> {
 		const row = this.approvalRow(id);
 		if (!row) return fail("not_found", "Approval not found");
 		if (row.status !== "pending") return fail("conflict", "This send was already decided");
@@ -3672,6 +3731,13 @@ export class MailboxDO extends DurableObject<Env> {
 		if (!draft) {
 			this.decide(id, "rejected", row.decided_by ?? row.requested_by, "The draft no longer exists");
 			return fail("conflict", "The draft no longer exists");
+		}
+		// An edit must start from what the person saw, not from a concurrent rewrite.
+		if (expectedBinding !== undefined) {
+			const current = await this.contentBinding(row.draft_id);
+			if (!row.content_binding || expectedBinding !== row.content_binding || current !== row.content_binding) {
+				return fail("conflict", "This send changed since you reviewed it. Open it again before editing.");
+			}
 		}
 		const updated = await this.updateDraft(row.draft_id, {
 			to: fields.to ?? draft.to,
@@ -3682,17 +3748,34 @@ export class MailboxDO extends DurableObject<Env> {
 			trackOpens: fields.trackOpens,
 		});
 		if (!updated.ok) return updated;
-		return ok(this.detailOf(row)!);
+		// The edit is now the reviewed content; return its new identity.
+		return ok(this.detailOf(await this.refreshApprovalBinding(row))!);
 	}
 
-	/** Sends the draft exactly as it is stored and records the decision. */
-	async approveApproval(id: string, options: { decidedBy: string; trackingOrigin?: string | null }): Promise<Result<SendResult>> {
+	/**
+	 * Sends the draft only when it is still exactly what the person reviewed.
+	 * A changed recipient, body, subject, tracking choice or attachment set is a
+	 * conflict, so a token can never substitute a message after the preview.
+	 */
+	async approveApproval(
+		id: string,
+		options: { decidedBy: string; expectedBinding?: string; trackingOrigin?: string | null },
+	): Promise<Result<SendResult>> {
 		const row = this.approvalRow(id);
 		if (!row) return fail("not_found", "Approval not found");
 		if (row.status !== "pending") return fail("conflict", "This send was already decided");
 		if (!this.readDraft(row.draft_id)) {
 			this.decide(id, "rejected", options.decidedBy, "The draft no longer exists");
 			return fail("conflict", "The draft no longer exists");
+		}
+		const binding = await this.contentBinding(row.draft_id);
+		if (
+			!options.expectedBinding ||
+			!row.content_binding ||
+			options.expectedBinding !== row.content_binding ||
+			binding !== row.content_binding
+		) {
+			return fail("conflict", "This send changed since you reviewed it. Open it again before approving.");
 		}
 		const result = await this.sendDraft(row.draft_id, { trackingOrigin: options.trackingOrigin, queuedBy: options.decidedBy });
 		this.decide(id, result.ok ? "sent" : "failed", options.decidedBy, result.ok ? null : result.message);

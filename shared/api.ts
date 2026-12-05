@@ -840,6 +840,11 @@ export interface ApprovalDetail extends ApprovalSummary {
 	html: string;
 	trackOpens: boolean;
 	attachments: AttachmentInfo[];
+	/**
+	 * The identity of the content this preview rendered. The approve (and edit)
+	 * call must return it; if the draft changed since, the decision is refused.
+	 */
+	binding: string;
 }
 
 /** Returned by a send that was held instead of queued (HTTP 202). */

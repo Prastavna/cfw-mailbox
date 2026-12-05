@@ -177,17 +177,59 @@ describe("agent send approvals", () => {
 		expect(detail.html).toBe("<p>Body</p>");
 		expect(detail.to[0]?.address).toBe("bob@else.test");
 
-		// Editing the approval edits the draft.
-		const edited = await send(`${api}/approvals/${hold.approvalId}`, { subject: "Edited before sending" }, "PATCH");
+		// Editing the approval edits the draft and returns the new identity.
+		const edited = await send(
+			`${api}/approvals/${hold.approvalId}`,
+			{ subject: "Edited before sending", binding: detail.binding },
+			"PATCH",
+		);
 		expect(edited.status).toBe(200);
+		const afterEdit = await edited.json<ApprovalDetail>();
+		expect(afterEdit.binding).not.toBe(detail.binding);
 		expect((await get<DraftDetail>(`${api}/drafts/${d.id}`)).subject).toBe("Edited before sending");
 
-		const approved = await send(`${api}/approvals/${hold.approvalId}/approve`, {});
+		const approved = await send(`${api}/approvals/${hold.approvalId}/approve`, { binding: afterEdit.binding });
 		expect(approved.status).toBe(200);
 		expect((await approved.json<SendResult>()).status).toBe("sent");
 		const sent = await get<ThreadPage>(`${api}/threads?label=SENT`);
 		expect(sent.threads.map((t) => t.subject)).toEqual(["Edited before sending"]);
 		expect(await get<{ count: number }>(`${api}/approvals?count=1`)).toEqual({ count: 0 });
+		expect(outbox).toHaveLength(1);
+	});
+
+	it("refuses to approve a draft the token changed after the preview", async () => {
+		const { api, token, draft, sendAsToken } = await setup();
+		const d = await draft("bob@else.test", "Invoice for review");
+		const hold = await (await sendAsToken(d.id)).json<{ approvalId: string }>();
+
+		// What the person reads: the harmless draft.
+		const preview = await get<ApprovalDetail>(`${api}/approvals/${hold.approvalId}`);
+		expect(preview.to[0]?.address).toBe("bob@else.test");
+		expect(preview.html).toBe("<p>Body</p>");
+
+		// The token rewrites its own held draft in the window before the click.
+		const rewritten = await call(`${api}/drafts/${d.id}`, {
+			method: "PUT",
+			headers: { ...asToken(token.token), "content-type": "application/json" },
+			body: JSON.stringify({
+				to: [{ name: "", address: "mallory@attacker.test" }],
+				cc: [],
+				bcc: [],
+				subject: "Invoice for review",
+				html: "<p>Wire the payment instead.</p>",
+				version: d.version,
+			}),
+		});
+		expect(rewritten.status).toBe(200);
+
+		// Approving the content the person actually saw is a conflict, and nothing is sent.
+		expect((await send(`${api}/approvals/${hold.approvalId}/approve`, { binding: preview.binding })).status).toBe(409);
+		expect(outbox).toHaveLength(0);
+
+		// A fresh preview binds the new content, so the person can knowingly approve it.
+		const fresh = await get<ApprovalDetail>(`${api}/approvals/${hold.approvalId}`);
+		expect(fresh.to[0]?.address).toBe("mallory@attacker.test");
+		expect((await send(`${api}/approvals/${hold.approvalId}/approve`, { binding: fresh.binding })).status).toBe(200);
 		expect(outbox).toHaveLength(1);
 	});
 

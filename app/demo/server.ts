@@ -524,10 +524,14 @@ export function createDemoServer(world: DemoWorld) {
 		if (!approval) throw new HttpError(404, "Approval not found");
 		return approval;
 	});
-	on("PATCH", "/mailboxes/:id/approvals/:approval", async ({ params, body }) =>
-		mb(params[0]).updateApprovalDraft(params[1]!, await body()),
-	);
-	on("POST", "/mailboxes/:id/approvals/:approval/approve", ({ params }) => mb(params[0]).approveApproval(params[1]!, world.user.email));
+	on("PATCH", "/mailboxes/:id/approvals/:approval", async ({ params, body }) => {
+		const { binding, ...fields } = (await body()) as { binding?: string };
+		return mb(params[0]).updateApprovalDraft(params[1]!, fields, binding);
+	});
+	on("POST", "/mailboxes/:id/approvals/:approval/approve", async ({ params, body }) => {
+		const payload = (await body().catch(() => null)) as { binding?: string } | null;
+		return mb(params[0]).approveApproval(params[1]!, world.user.email, payload?.binding);
+	});
 	on("POST", "/mailboxes/:id/approvals/:approval/reject", async ({ params, body }) => {
 		const payload = await body().catch(() => null);
 		mb(params[0]).rejectApproval(params[1]!, world.user.email, payload?.note ?? null);

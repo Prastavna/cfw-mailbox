@@ -47,8 +47,11 @@ export default function ApprovalsRoute() {
 	};
 
 	const approve = useMutation({
-		mutationFn: (id: string) =>
-			apiFetch<SendResult>(`/mailboxes/${mailbox.id}/approvals/${id}/approve`, { method: "POST", body: JSON.stringify({}) }),
+		mutationFn: ({ id, binding }: { id: string; binding: string }) =>
+			apiFetch<SendResult>(`/mailboxes/${mailbox.id}/approvals/${id}/approve`, {
+				method: "POST",
+				body: JSON.stringify({ binding }),
+			}),
 		onSuccess: (result) => {
 			toast(result.status === "sent" ? "Send approved and sent." : "Send approved.");
 			setSelectedId(null);
@@ -200,7 +203,10 @@ export default function ApprovalsRoute() {
 									<p className="text-sm text-muted-foreground">A read-only delegate can't approve or reject sends.</p>
 								) : (
 									<div className="flex flex-wrap gap-2">
-										<Button onClick={() => approve.mutate(detail.data.id)} disabled={approve.isPending}>
+										<Button
+											onClick={() => approve.mutate({ id: detail.data.id, binding: detail.data.binding })}
+											disabled={approve.isPending}
+										>
 											<Check aria-hidden /> Approve and send
 										</Button>
 										<Button

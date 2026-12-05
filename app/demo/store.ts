@@ -147,6 +147,8 @@ export interface StoredApproval {
 	decidedBy: string | null;
 	decidedAt: number | null;
 	error: string | null;
+	/** Same idea as the real binding: a digest of what the person was shown. */
+	binding: string | null;
 }
 
 const SYSTEM_LABELS = ["INBOX", "SENT", "DRAFT", "SPAM", "TRASH", "STARRED", "IMPORTANT", "UNREAD", "OUTBOX", "SNOOZED", "MUTED", "SCREENER"];
@@ -1837,11 +1839,31 @@ export class DemoMailbox {
 		};
 	}
 
+	private approvalBinding(draftId: string): string {
+		const m = this.messages.get(draftId);
+		if (!m) return "";
+		return JSON.stringify([
+			m.from.address,
+			m.to,
+			m.cc,
+			m.bcc,
+			m.subject,
+			m.html ?? "",
+			m.attachments.map((a) => a.id),
+		]);
+	}
+
 	private approvalDetail(a: StoredApproval): ApprovalDetail | null {
 		const summary = this.approvalSummary(a);
 		const m = this.messages.get(a.draftId);
 		if (!summary || !m) return null;
-		return { ...summary, html: m.html ?? "", trackOpens: false, attachments: m.attachments.map(({ dataUrl: _, ...x }) => x) };
+		return {
+			...summary,
+			html: m.html ?? "",
+			trackOpens: false,
+			attachments: m.attachments.map(({ dataUrl: _, ...x }) => x),
+			binding: a.binding ?? "",
+		};
 	}
 
 	private expireApprovals() {
@@ -1872,7 +1894,12 @@ export class DemoMailbox {
 	getApproval(id: string): ApprovalDetail | null {
 		this.expireApprovals();
 		const a = this.approvals.find((x) => x.id === id);
-		return a ? this.approvalDetail(a) : null;
+		if (!a) return null;
+		// A fresh preview becomes the content the decision must return.
+		if (a.status === "pending" && this.messages.has(a.draftId)) {
+			a.binding = this.approvalBinding(a.draftId);
+		}
+		return this.approvalDetail(a);
 	}
 
 	requestApproval(input: { draftId: string; requestedBy: string; requestedByToken: string | null }): ApprovalDetail {
@@ -1891,12 +1918,13 @@ export class DemoMailbox {
 			decidedBy: null,
 			decidedAt: null,
 			error: null,
+			binding: this.approvalBinding(input.draftId),
 		};
 		this.approvals.push(approval);
 		return this.approvalDetail(approval)!;
 	}
 
-	updateApprovalDraft(id: string, fields: Partial<DraftFields>): ApprovalDetail {
+	updateApprovalDraft(id: string, fields: Partial<DraftFields>, expectedBinding?: string): ApprovalDetail {
 		const a = this.approvals.find((x) => x.id === id);
 		if (!a) throw new HttpError(404, "Approval not found");
 		if (a.status !== "pending") throw new HttpError(409, "This send was already decided");
@@ -1905,6 +1933,9 @@ export class DemoMailbox {
 			Object.assign(a, { status: "rejected", decidedAt: Date.now(), error: "The draft no longer exists" });
 			throw new HttpError(409, "The draft no longer exists");
 		}
+		if (expectedBinding !== undefined && (!a.binding || expectedBinding !== a.binding)) {
+			throw new HttpError(409, "This send changed since you reviewed it. Open it again before editing.");
+		}
 		this.updateDraft(a.draftId, {
 			to: fields.to ?? current.to,
 			cc: fields.cc ?? current.cc,
@@ -1912,16 +1943,21 @@ export class DemoMailbox {
 			subject: fields.subject ?? current.subject,
 			html: fields.html ?? current.html,
 		});
+		a.binding = this.approvalBinding(a.draftId);
 		return this.approvalDetail(a)!;
 	}
 
-	approveApproval(id: string, decidedBy: string): SendResult {
+	approveApproval(id: string, decidedBy: string, expectedBinding?: string): SendResult {
 		const a = this.approvals.find((x) => x.id === id);
 		if (!a) throw new HttpError(404, "Approval not found");
 		if (a.status !== "pending") throw new HttpError(409, "This send was already decided");
 		if (!this.getDraft(a.draftId)) {
 			Object.assign(a, { status: "rejected", decidedBy, decidedAt: Date.now(), error: "The draft no longer exists" });
 			throw new HttpError(409, "The draft no longer exists");
+		}
+		const binding = this.approvalBinding(a.draftId);
+		if (!expectedBinding || !a.binding || expectedBinding !== a.binding || binding !== a.binding) {
+			throw new HttpError(409, "This send changed since you reviewed it. Open it again before approving.");
 		}
 		const result = this.sendDraft(a.draftId);
 		Object.assign(a, { status: "sent", decidedBy, decidedAt: Date.now(), error: null });

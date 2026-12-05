@@ -337,11 +337,19 @@ const ApprovalEditBody = z
 		bcc: z.array(Recipient).max(SEND_LIMITS.recipients).optional(),
 		subject: z.string().max(SEND_LIMITS.subjectChars).optional(),
 		html: z.string().max(MAX_DRAFT_HTML, "The message is too long").optional(),
+		/** The identity of the content the editor saw, when the client sends one. */
+		binding: z.string().min(1).max(128).optional(),
 	})
 	.refine(
-		(body) => body.to !== undefined || body.cc !== undefined || body.bcc !== undefined || body.subject !== undefined || body.html !== undefined,
+		(body) =>
+			body.to !== undefined ||
+			body.cc !== undefined ||
+			body.bcc !== undefined ||
+			body.subject !== undefined ||
+			body.html !== undefined,
 		"Nothing to update",
 	);
+const ApprovalDecisionBody = z.object({ binding: z.string().min(1).max(128).optional() });
 const ApprovalNoteBody = z.object({ note: z.string().trim().max(1000).optional() });
 
 const BackupDomainBody = z.object({
@@ -1789,19 +1797,31 @@ mailbox.get("/approvals/:approvalId", async (c) => {
 });
 
 mailbox.patch("/approvals/:approvalId", async (c) => {
-	const body = await parseBody(c.req.raw, ApprovalEditBody);
-	return c.json<ApprovalDetail>(unwrap(await mailboxStub(c).updateApprovalDraft(c.req.param("approvalId"), body)));
+	// The requesting token must not edit the content a person is reviewing; its
+	// own draft route is the way to change a held send.
+	requirePerson(c, "edit a send waiting for approval");
+	const { binding, ...fields } = await parseBody(c.req.raw, ApprovalEditBody);
+	return c.json<ApprovalDetail>(
+		unwrap(await mailboxStub(c).updateApprovalDraft(c.req.param("approvalId"), fields, binding)),
+	);
 });
 
 mailbox.post("/approvals/:approvalId/approve", async (c) => {
 	requirePerson(c, "approve a send");
 	await heavy(c);
+	const body = await parseOptionalBody(c.req.raw, ApprovalDecisionBody);
 	const stub = mailboxStub(c);
 	const approval = await stub.getApproval(c.req.param("approvalId"));
 	if (!approval) throw new HttpError(404, "Approval not found");
 	const trackingOrigin = await trackingOriginFor(c, approval.trackOpens);
 	return c.json<SendResult>(
-		unwrap(await stub.approveApproval(approval.id, { decidedBy: c.get("identity").email, trackingOrigin })),
+		unwrap(
+			await stub.approveApproval(approval.id, {
+				decidedBy: c.get("identity").email,
+				expectedBinding: body?.binding,
+				trackingOrigin,
+			}),
+		),
 	);
 });
 
