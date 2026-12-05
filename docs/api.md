@@ -84,8 +84,11 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | PUT/DELETE | `/api/mailboxes/:id/address-book/:contactId` | mailbox member |
 | POST | `/api/mailboxes/:id/address-book/delete` `{contactIds}` | mailbox member |
 | GET | `/api/mailboxes/:id/address-book/other?q=&limit=` | mailbox member (people from your mail who aren't saved) |
-| POST | `/api/mailboxes/:id/address-book/import` `{vcf}` | mailbox member (vCard text; merges by email address) |
-| GET | `/api/mailboxes/:id/address-book.vcf` | mailbox member (export as vCard 3.0) |
+| POST | `/api/mailboxes/:id/address-book/import` `{vcf}` | mailbox member (vCard text; merges by email address, CATEGORIES become groups) |
+| GET | `/api/mailboxes/:id/address-book.vcf` | mailbox member (export as vCard 3.0, with group names as CATEGORIES) |
+| GET | `/api/mailboxes/:id/address-book/groups[?q=&limit=]` | mailbox member (mailing lists, as summaries with `memberCount`) |
+| POST | `/api/mailboxes/:id/address-book/groups` `{name, members}` | mailbox member |
+| GET/PUT/DELETE | `/api/mailboxes/:id/address-book/groups/:groupId` | mailbox member (GET returns the members; DELETE leaves contacts alone) |
 | GET/POST | `/api/mailboxes/:id/filters` `{query, actions, applyToExisting?}` | mailbox member (`actions` adds `forwardTo`, `neverSpam` and `assignTo`; forwarding is skipped for addresses this deployment delivers locally, and `assignTo` must be a member, an owner or the caller) |
 | POST | `/api/mailboxes/:id/filters/preview` `{query}` | mailbox member (counts matching conversations and returns up to three subjects; changes nothing) |
 | DELETE | `/api/mailboxes/:id/filters/:filterId` | mailbox member |

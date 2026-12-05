@@ -36,6 +36,9 @@ import {
 	type MessageDetail,
 	type MessageLabelChange,
 	type ModifyResult,
+	type ContactGroup,
+	type ContactGroupInput,
+	type ContactGroupSummary,
 	SEND_LIMITS,
 	type SendResult,
 	type ThreadDetail,
@@ -165,6 +168,7 @@ export class DemoMailbox {
 	filters: MailFilter[] = [];
 	contacts = new Map<string, { name: string; address: string; sent: number; received: number; last: number }>();
 	savedContacts: SavedContact[] = [];
+	groups: ContactGroup[] = [];
 	approvals: StoredApproval[] = [];
 	settings: MailboxSettings = {
 		signature: "",
@@ -1256,8 +1260,80 @@ export class DemoMailbox {
 		return { deleted: before - this.savedContacts.length };
 	}
 
+	// ---- Contact groups (same rules as workers/mailbox/contact-groups.ts) --------------
+
+	listContactGroups(query = "", limit: number = ADDRESS_BOOK_LIMITS.groups): ContactGroupSummary[] {
+		const q = query.trim().toLowerCase();
+		return this.groups
+			.filter(
+				(g) =>
+					!q ||
+					g.name.toLowerCase().includes(q) ||
+					g.members.some((m) => m.address.includes(q) || m.name.toLowerCase().includes(q)),
+			)
+			.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()))
+			.slice(0, limit)
+			.map((g) => ({ id: g.id, name: g.name, memberCount: g.members.length, createdAt: g.createdAt, updatedAt: g.updatedAt }));
+	}
+
+	getContactGroup(id: string): ContactGroup | null {
+		return this.groups.find((g) => g.id === id) ?? null;
+	}
+
+	saveContactGroup(id: string | null, input: ContactGroupInput): ContactGroup {
+		const name = input.name.trim().slice(0, ADDRESS_BOOK_LIMITS.groupName);
+		if (!name) throw new HttpError(400, "Give the group a name");
+		const members: ContactGroup["members"] = [];
+		const seen = new Set<string>();
+		for (const member of input.members) {
+			const address = normalizeAddress(member.address ?? "");
+			if (!address) continue;
+			if (!isValidAddress(address)) throw new HttpError(400, `"${address}" isn't a valid email address`);
+			if (seen.has(address)) continue;
+			seen.add(address);
+			members.push({ address, name: (member.name ?? "").trim().slice(0, ADDRESS_BOOK_LIMITS.groupMemberName) });
+		}
+		if (!members.length) throw new HttpError(400, "Add at least one member");
+		if (members.length > ADDRESS_BOOK_LIMITS.membersPerGroup) {
+			throw new HttpError(400, `A group can have at most ${ADDRESS_BOOK_LIMITS.membersPerGroup} members`);
+		}
+		if (this.groups.some((g) => g.id !== id && g.name.toLowerCase() === name.toLowerCase())) {
+			throw new HttpError(409, `A group named "${name}" already exists`);
+		}
+		const now = Date.now();
+		if (id) {
+			const existing = this.groups.find((g) => g.id === id);
+			if (!existing) throw new HttpError(404, "Group not found");
+			Object.assign(existing, { name, members, updatedAt: now });
+			return existing;
+		}
+		if (this.groups.length >= ADDRESS_BOOK_LIMITS.groups) throw new HttpError(400, `At most ${ADDRESS_BOOK_LIMITS.groups} groups`);
+		const group: ContactGroup = { id: crypto.randomUUID(), name, members, createdAt: now, updatedAt: now };
+		this.groups.push(group);
+		return group;
+	}
+
+	deleteContactGroup(id: string): { deleted: number } {
+		const before = this.groups.length;
+		this.groups = this.groups.filter((g) => g.id !== id);
+		if (before === this.groups.length) throw new HttpError(404, "Group not found");
+		return { deleted: before - this.groups.length };
+	}
+
+	contactGroupNames(): Map<string, string[]> {
+		const map = new Map<string, string[]>();
+		for (const group of this.groups) {
+			for (const member of group.members) {
+				const list = map.get(member.address) ?? [];
+				if (!list.includes(group.name)) list.push(group.name);
+				map.set(member.address, list);
+			}
+		}
+		return map;
+	}
+
 	importContacts(cards: VCardContact[]): ImportContactsResult {
-		const result: ImportContactsResult = { added: 0, updated: 0, skipped: 0 };
+		const result: ImportContactsResult = { added: 0, updated: 0, skipped: 0, groupsAdded: 0 };
 		for (const card of cards) {
 			const emails = card.emails.map(normalizeAddress).filter(isValidAddress);
 			if (!emails.length) {
@@ -1280,6 +1356,26 @@ export class DemoMailbox {
 				notes: existing.notes || card.notes,
 			});
 			if (JSON.stringify(existing) !== before) result.updated++;
+		}
+		for (const card of cards) {
+			const emails = [...new Set(card.emails.map(normalizeAddress).filter(isValidAddress))];
+			if (!emails.length || !card.groups?.length) continue;
+			for (const raw of card.groups) {
+				const name = raw.trim().slice(0, ADDRESS_BOOK_LIMITS.groupName);
+				if (!name) continue;
+				const existing = this.groups.find((g) => g.name.toLowerCase() === name.toLowerCase());
+				const known = new Set((existing?.members ?? []).map((m) => m.address));
+				const members = [...(existing?.members ?? []), ...emails.filter((e) => !known.has(e)).map((address) => ({ name: card.name, address }))];
+				try {
+					if (existing) this.saveContactGroup(existing.id, { name: existing.name, members });
+					else {
+						this.saveContactGroup(null, { name, members });
+						result.groupsAdded++;
+					}
+				} catch {
+					// A duplicate or over-limit category doesn't fail the contact import.
+				}
+			}
 		}
 		return result;
 	}

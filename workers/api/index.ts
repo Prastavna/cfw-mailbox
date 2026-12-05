@@ -9,6 +9,8 @@ import {
 	type AssignThreadResult,
 	type AuditEntry,
 	type Contact,
+	type ContactGroup,
+	type ContactGroupSummary,
 	type CreateApiTokenResponse,
 	type DomainHealth,
 	type DraftDetail,
@@ -387,6 +389,18 @@ const DeleteContactsBody = z.object({ contactIds: z.array(Id).min(1).max(ADDRESS
 /** A .vcf file's text; the JSON body limit (1 MiB) caps it. */
 const ImportContactsBody = z.object({ vcf: z.string().min(1, "The file is empty") });
 const AddressBookQuery = z.object({ q: z.string().max(200).default("") });
+const GroupMemberBody = z.object({
+	name: z.string().max(ADDRESS_BOOK_LIMITS.groupMemberName).default(""),
+	address: z.string().min(1).max(320),
+});
+const ContactGroupBody = z.object({
+	name: z.string().min(1, "Give the group a name").max(ADDRESS_BOOK_LIMITS.groupName),
+	members: z.array(GroupMemberBody).min(1, "Add at least one member").max(ADDRESS_BOOK_LIMITS.membersPerGroup),
+});
+const ContactGroupsQuery = z.object({
+	q: z.string().max(200).default(""),
+	limit: z.coerce.number().int().min(1).max(ADDRESS_BOOK_LIMITS.groups).default(ADDRESS_BOOK_LIMITS.groups),
+});
 const OtherContactsQuery = z.object({
 	q: z.string().max(200).default(""),
 	limit: z.coerce.number().int().min(1).max(1000).default(200),
@@ -1420,13 +1434,45 @@ mailbox.post("/address-book/import", async (c) => {
 mailbox.get("/address-book.vcf", async (c) => {
 	const entry = await getRegistry(c.env).getMailbox(c.req.param("mailboxId")!);
 	const name = `${(entry?.address ?? "mailbox").replace(/[^a-z0-9@._-]/gi, "_")}-contacts.vcf`;
-	return new Response(toVCards(await mailboxStub(c).listSavedContacts()), {
-		headers: {
-			"Content-Type": "text/vcard; charset=utf-8",
-			"Content-Disposition": contentDisposition("attachment", name),
-			"Cache-Control": "no-store",
+	const stub = mailboxStub(c);
+	const contacts = await stub.listSavedContacts();
+	const groupNames = await stub.contactGroupNames();
+	return new Response(
+		toVCards(
+			contacts.map((contact) => ({
+				...contact,
+				groups: [...new Set(contact.emails.flatMap((address) => groupNames[address] ?? []))],
+			})),
+		),
+		{
+			headers: {
+				"Content-Type": "text/vcard; charset=utf-8",
+				"Content-Disposition": contentDisposition("attachment", name),
+				"Cache-Control": "no-store",
+			},
 		},
-	});
+	);
+});
+mailbox.get("/address-book/groups", async (c) => {
+	const q = ContactGroupsQuery.safeParse(c.req.query());
+	if (!q.success) throw new HttpError(400, q.error.issues.map((i) => i.message).join("; "));
+	return c.json<ContactGroupSummary[]>(await mailboxStub(c).listContactGroups(q.data.q, q.data.limit));
+});
+mailbox.get("/address-book/groups/:groupId", async (c) => {
+	const group = await mailboxStub(c).getContactGroup(c.req.param("groupId"));
+	if (!group) throw new HttpError(404, "Group not found");
+	return c.json<ContactGroup>(group);
+});
+mailbox.post("/address-book/groups", async (c) => {
+	return c.json<ContactGroup>(unwrap(await mailboxStub(c).createContactGroup(await parseBody(c.req.raw, ContactGroupBody))), 201);
+});
+mailbox.put("/address-book/groups/:groupId", async (c) => {
+	const body = await parseBody(c.req.raw, ContactGroupBody);
+	return c.json<ContactGroup>(unwrap(await mailboxStub(c).updateContactGroup(c.req.param("groupId"), body)));
+});
+mailbox.delete("/address-book/groups/:groupId", async (c) => {
+	unwrap(await mailboxStub(c).deleteContactGroup(c.req.param("groupId")));
+	return c.body(null, 204);
 });
 mailbox.get("/address-book/other", async (c) => {
 	const q = OtherContactsQuery.safeParse(c.req.query());

@@ -9,6 +9,27 @@ put `<!-- cfw-mailbox:security -->` anywhere in the release body. The dot beside
 Advanced turns red and the panel calls it a security update. Use it sparingly:
 an advisory is the reason someone updates on a Sunday.
 
+## [0.12.0] - 2026-12-05
+
+Addressing the same people no longer means typing the same addresses.
+
+### Added
+
+- **Mailing lists under Contacts → Groups.** Give a list a name, add saved
+  contacts or type addresses, then email everyone from its row or by typing
+  the list's name in To/Cc/Bcc and picking it. Members become ordinary
+  recipient chips, so anyone can be removed before sending.
+- Group names are remembered when imported as vCard `CATEGORIES`, and the
+  export writes them back, so lists move with contacts to and from Google
+  Contacts, Apple Contacts and Outlook.
+- Mailbox snapshots now include groups; older snapshots still restore.
+- A group holds up to 200 members; a message still stops at 50 recipients.
+
+### Note
+
+- Migration v25 adds `contact_groups` and `contact_group_members`. Deleting a
+  group removes only the list, never a contact or a message.
+
 ## [0.11.0] - 2026-12-05
 
 Small safeguards around writing and sending.

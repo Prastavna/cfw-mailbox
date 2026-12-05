@@ -16,6 +16,9 @@ import {
 	type ApprovalSummary,
 	type BlockedSender,
 	type Contact,
+	type ContactGroup,
+	type ContactGroupInput,
+	type ContactGroupSummary,
 	type CreateDraftRequest,
 	type ImportContactsResult,
 	type OtherContact,
@@ -82,6 +85,7 @@ import { parseSearch } from "../../shared/search";
 import { MAILBOX_MIGRATIONS, reindexFilenames, SystemLabel } from "./schema";
 import { compileSearch } from "./search";
 import * as addressBook from "./address-book";
+import * as contactGroups from "./contact-groups";
 import type { VCardContact } from "../../shared/vcard";
 import { isTrackingReady, signTrackingToken, trackingPixelUrl } from "../../extensions/tracking/pixel";
 import { clickTrackingUrl, signClickToken } from "../../extensions/tracking/click";
@@ -1455,6 +1459,11 @@ export class MailboxDO extends DurableObject<Env> {
 			company: contact.company,
 			notes: contact.notes,
 		}));
+		const groups = (
+			await Promise.all((await this.listContactGroups("", 1000)).map((summary) => this.getContactGroup(summary.id)))
+		)
+			.filter((group): group is ContactGroup => !!group)
+			.map((group) => ({ name: group.name, members: group.members }));
 		const manifest: MailboxBackupManifest = {
 			format: MAILBOX_BACKUP_FORMAT,
 			version: 1,
@@ -1467,6 +1476,7 @@ export class MailboxDO extends DurableObject<Env> {
 			filters: await this.listFilters(),
 			blockedSenders: await this.listBlockedSenders(),
 			contacts,
+			groups,
 		};
 		const manifestBytes = new TextEncoder().encode(JSON.stringify(manifest));
 		await this.env.BUCKET.put(input.manifestKey, manifestBytes, {
@@ -1564,8 +1574,10 @@ export class MailboxDO extends DurableObject<Env> {
 			phone: contact.phone ?? "",
 			company: contact.company ?? "",
 			notes: contact.notes ?? "",
+			groups: [],
 		}));
 		if (cards.length) await this.importContacts(cards);
+		if (manifest.groups?.length) this.restoreContactGroups(manifest.groups);
 		if (manifest.settings) await this.updateSettings(manifest.settings);
 	}
 
@@ -4609,7 +4621,57 @@ export class MailboxDO extends DurableObject<Env> {
 	}
 
 	async importContacts(cards: VCardContact[]): Promise<ImportContactsResult> {
-		return this.ctx.storage.transactionSync(() => addressBook.importCards(this.sql, cards));
+		return this.ctx.storage.transactionSync(() => {
+			const result = addressBook.importCards(this.sql, cards);
+			result.groupsAdded = contactGroups.importCategories(this.sql, cards);
+			return result;
+		});
+	}
+
+	// ---- Contact groups ------------------------------------------------------------
+
+	async listContactGroups(query = "", limit = 200): Promise<ContactGroupSummary[]> {
+		return contactGroups.listGroups(this.sql, query, limit);
+	}
+
+	async getContactGroup(id: string): Promise<ContactGroup | null> {
+		return contactGroups.getGroup(this.sql, id);
+	}
+
+	async createContactGroup(input: ContactGroupInput): Promise<Result<ContactGroup>> {
+		return this.ctx.storage.transactionSync(() => contactGroups.createGroup(this.sql, input));
+	}
+
+	async updateContactGroup(id: string, input: ContactGroupInput): Promise<Result<ContactGroup>> {
+		return this.ctx.storage.transactionSync(() => contactGroups.updateGroup(this.sql, id, input));
+	}
+
+	async deleteContactGroup(id: string): Promise<Result<{ deleted: number }>> {
+		const deleted = this.ctx.storage.transactionSync(() => contactGroups.deleteGroup(this.sql, id));
+		return deleted ? ok({ deleted: 1 }) : fail("not_found", "Group not found");
+	}
+
+	/** Group names per address, for the vCard export. */
+	async contactGroupNames(): Promise<Record<string, string[]>> {
+		return Object.fromEntries(contactGroups.groupNamesForAddresses(this.sql));
+	}
+
+	/** Adds groups from a backup manifest, merging by name. Call inside a transaction. */
+	restoreContactGroups(groups: ContactGroupInput[]): void {
+		for (const group of groups) {
+			const existing = this.sql
+				.exec<{ id: string }>("SELECT id FROM contact_groups WHERE lower(name) = lower(?)", group.name)
+				.toArray()[0];
+			if (!existing) {
+				contactGroups.createGroup(this.sql, group);
+				continue;
+			}
+			const current = contactGroups.getGroup(this.sql, existing.id);
+			if (!current) continue;
+			const known = new Set(current.members.map((m) => normalizeAddress(m.address)));
+			const members = [...current.members, ...group.members.filter((m) => !known.has(normalizeAddress(m.address)))];
+			contactGroups.updateGroup(this.sql, existing.id, { name: current.name, members });
+		}
 	}
 
 	// ---- Filters ---------------------------------------------------------------------

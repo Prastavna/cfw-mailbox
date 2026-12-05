@@ -1,11 +1,20 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ImportContactsResult, OtherContact, SavedContact, SavedContactInput } from "../../shared/api";
+import type {
+	ContactGroup,
+	ContactGroupInput,
+	ContactGroupSummary,
+	ImportContactsResult,
+	OtherContact,
+	SavedContact,
+	SavedContactInput,
+} from "../../shared/api";
 import { apiFetch, apiFileUrl, queryKeys } from "./api";
 
 export const addressBookKeys = {
 	all: (mailboxId: string) => [...queryKeys.mailbox(mailboxId), "address-book"] as const,
 	saved: (mailboxId: string) => [...queryKeys.mailbox(mailboxId), "address-book", "saved"] as const,
 	other: (mailboxId: string) => [...queryKeys.mailbox(mailboxId), "address-book", "other"] as const,
+	groups: (mailboxId: string, query = "") => [...queryKeys.mailbox(mailboxId), "address-book", "groups", query] as const,
 };
 
 /** Every saved contact (at most a few thousand), filtered in the browser. */
@@ -23,6 +32,20 @@ export function useOtherContacts(mailboxId: string, enabled = true) {
 		queryFn: () => apiFetch<OtherContact[]>(`/mailboxes/${mailboxId}/address-book/other?limit=1000`),
 		enabled,
 	});
+}
+
+/** Mailing lists, by name or member. Only the summary is loaded; members arrive on demand. */
+export function useContactGroups(mailboxId: string, query = "") {
+	return useQuery({
+		queryKey: addressBookKeys.groups(mailboxId, query),
+		queryFn: () =>
+			apiFetch<ContactGroupSummary[]>(`/mailboxes/${mailboxId}/address-book/groups?q=${encodeURIComponent(query)}`),
+		staleTime: 60_000,
+	});
+}
+
+export function fetchContactGroup(mailboxId: string, id: string): Promise<ContactGroup> {
+	return apiFetch<ContactGroup>(`/mailboxes/${mailboxId}/address-book/groups/${id}`);
 }
 
 /** The saved contact an address belongs to, if any. */
@@ -62,5 +85,17 @@ export function useAddressBookActions(mailboxId: string) {
 		},
 		onSuccess: refresh,
 	});
-	return { save, remove, importFile, exportUrl: apiFileUrl(`${base}.vcf`) };
+	const saveGroup = useMutation({
+		mutationFn: ({ id, input }: { id?: string; input: ContactGroupInput }) =>
+			apiFetch<ContactGroup>(id ? `${base}/groups/${id}` : `${base}/groups`, {
+				method: id ? "PUT" : "POST",
+				body: JSON.stringify(input),
+			}),
+		onSuccess: refresh,
+	});
+	const removeGroup = useMutation({
+		mutationFn: (id: string) => apiFetch<null>(`${base}/groups/${id}`, { method: "DELETE" }),
+		onSuccess: refresh,
+	});
+	return { save, remove, importFile, saveGroup, removeGroup, exportUrl: apiFileUrl(`${base}.vcf`) };
 }

@@ -24,6 +24,10 @@ The directory (`RegistryDO`) decides where an address goes before the mailbox se
 
 Writing identity beyond the display name lives with the mailbox, not the directory: `MailboxSettings.aliasIdentities` maps an alias address to an optional signature and Reply-To, and `defaultFrom` picks the address new messages and forwards start from. A reply still follows `delivered_to`, so it answers from the address that was written to. The composer applies signatures client-side (the mailbox signature is the fallback); `createDraft` applies `defaultFrom` when no From is given; and `deliver` re-reads the alias's Reply-To at send time, adds it to the outgoing message and stores it on the Sent copy. Removing an alias calls `forgetAlias` so a stale signature can't attach itself to a later alias with the same address.
 
+## Contact groups
+
+A group is a name in `contact_groups` plus addresses in `contact_group_members`; members need not be saved contacts, and a saved contact is not changed when a group is deleted. The composer loads a summary when its name is typed, then fetches the member list only when the group is chosen, so a large address book doesn't ship with every suggestion. Members become ordinary `to` chips, which is why the 50-recipient send limit and address validation still apply. The vCard writer puts a contact's groups in `CATEGORIES`, and the importer turns `CATEGORIES` into groups (merging by name); a mailbox snapshot keeps them in the manifest's optional `groups` array, so older snapshots still restore.
+
 ## Screener
 
 The Screener is an opt-in setting (`MailboxSettings.screener`, off by default). When it is on, `MailboxDO.ingest` judges a new message after the Spam check and before filters. `shouldScreen` asks whether the sender is **known**; an unknown sender's message loses `INBOX` and gains `SCREENER` (keeping `UNREAD`), so it produces no notification and no push. Filters still run, so one that trashes or archives the message has the last word.

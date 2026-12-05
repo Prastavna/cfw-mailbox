@@ -24,7 +24,7 @@ Self-hosted, Gmail-style webmail that runs entirely on your own Cloudflare accou
 - Search with Gmail's operators, snooze, vacation responder, keyboard shortcuts, and filters that label, forward, or route incoming mail to a teammate
 - Spam handling that works on its own: mail that fails authentication (and mail from senders you block) goes to Spam, with a warning banner; no blacklists or body scanning needed
 - Optional **Screener** for first contact: mail from people you have never written to waits for one click of Allow or Block, keeping the Inbox for senders you know
-- Address book with vCard import and export, and recipient suggestions from your contacts and mail history
+- Address book with **mailing lists (groups)**, vCard import and export (including `CATEGORIES`), and recipient suggestions from your contacts, groups and mail history
 - Trash and Spam empty themselves after 30 days; **retention rules** archive or trash older conversations on a schedule, with a preview before anything moves; download any mailbox as mbox
 - **Import** old mail from an mbox (Google Takeout), a single `.eml` or a zip of `.eml` files, with upload progress, pause/resume and duplicate-safe re-runs
 - **Team triage** for shared mailboxes: assign a conversation to a member, keep internal notes beside it with `@mentions` that reach the person, and find your work under **Assigned to me**

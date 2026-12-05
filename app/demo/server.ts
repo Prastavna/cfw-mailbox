@@ -1,6 +1,6 @@
 import type { UIMessage } from "ai";
 import type { ApprovalStatus, ImportJob, MailboxBackup, MailboxBackupSettings, Me, UpdateInfo } from "../../shared/api";
-import { DEFAULT_MAILBOX_BACKUP_SETTINGS } from "../../shared/api";
+import { ADDRESS_BOOK_LIMITS, DEFAULT_MAILBOX_BACKUP_SETTINGS } from "../../shared/api";
 import { normalizeAddress } from "../../shared/address";
 import {
 	EXTENSIONS,
@@ -471,6 +471,17 @@ export function createDemoServer(world: DemoWorld) {
 		if (!cards.length) throw new HttpError(400, "No contacts found. Choose a .vcf (vCard) file.");
 		return mb(params[0]).importContacts(cards);
 	});
+	on("GET", "/mailboxes/:id/address-book/groups", ({ params, url }) =>
+		mb(params[0]).listContactGroups(url.searchParams.get("q") ?? "", Number(url.searchParams.get("limit") ?? ADDRESS_BOOK_LIMITS.groups)),
+	);
+	on("GET", "/mailboxes/:id/address-book/groups/:group", ({ params }) => {
+		const group = mb(params[0]).getContactGroup(params[1]!);
+		if (!group) throw new HttpError(404, "Group not found");
+		return group;
+	});
+	on("POST", "/mailboxes/:id/address-book/groups", async ({ params, body }) => mb(params[0]).saveContactGroup(null, await body()), 201);
+	on("PUT", "/mailboxes/:id/address-book/groups/:group", async ({ params, body }) => mb(params[0]).saveContactGroup(params[1]!, await body()));
+	on("DELETE", "/mailboxes/:id/address-book/groups/:group", ({ params }) => void mb(params[0]).deleteContactGroup(params[1]!));
 	on("GET", "/mailboxes/:id/filters", ({ params }) => mb(params[0]).filters);
 	on("POST", "/mailboxes/:id/filters/preview", async ({ params, body }) => mb(params[0]).previewFilter((await body()).query));
 	on("POST", "/mailboxes/:id/filters", async ({ params, body }) => {

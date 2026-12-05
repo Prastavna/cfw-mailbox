@@ -1,9 +1,10 @@
-import { Download, Mail, MessagesSquare, MoreVertical, Pencil, Search, Trash2, Upload, UserPlus } from "lucide-react";
+import { Download, Mail, MessagesSquare, MoreVertical, Pencil, Search, Trash2, Upload, UserPlus, Users } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { toast } from "sonner";
-import type { OtherContact, SavedContact, SavedContactInput } from "../../shared/api";
+import type { ContactGroup, ContactGroupSummary, OtherContact, SavedContact, SavedContactInput } from "../../shared/api";
 import { ContactDialog } from "~/components/contacts/ContactDialog";
+import { GroupDialog } from "~/components/contacts/GroupDialog";
 import { ConfirmDialog } from "~/components/mail/LabelDialog";
 import { Avatar, AvatarFallback } from "~/components/ui/avatar";
 import { Button } from "~/components/ui/button";
@@ -12,7 +13,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Input } from "~/components/ui/input";
 import { Skeleton } from "~/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/components/ui/tabs";
-import { matchesContact, useAddressBookActions, useOtherContacts, useSavedContacts } from "~/lib/address-book";
+import { fetchContactGroup, matchesContact, useAddressBookActions, useContactGroups, useOtherContacts, useSavedContacts } from "~/lib/address-book";
 import { SEARCH_SEGMENT } from "~/lib/folders";
 import { avatarColor, formatListDate, initial } from "~/lib/format";
 import { useMailboxContext } from "~/lib/mailbox-context";
@@ -24,12 +25,16 @@ export default function ContactsRoute() {
 	const { mailbox, composer, readOnly } = useMailboxContext();
 	const navigate = useNavigate();
 	const saved = useSavedContacts(mailbox.id);
-	const [tab, setTab] = useState<"saved" | "other">("saved");
-	const other = useOtherContacts(mailbox.id, tab === "other");
-	const { remove, importFile, exportUrl } = useAddressBookActions(mailbox.id);
+	const [tab, setTab] = useState<"saved" | "other" | "groups">("saved");
 	const [query, setQuery] = useState("");
+	const other = useOtherContacts(mailbox.id, tab === "other");
+	const groups = useContactGroups(mailbox.id, tab === "groups" ? query : "");
+	const { remove, removeGroup, importFile, exportUrl } = useAddressBookActions(mailbox.id);
 	const [editing, setEditing] = useState<Editing>(null);
 	const [deleting, setDeleting] = useState<SavedContact[] | null>(null);
+	const [groupOpen, setGroupOpen] = useState(false);
+	const [editingGroup, setEditingGroup] = useState<ContactGroup | null>(null);
+	const [deletingGroup, setDeletingGroup] = useState<ContactGroupSummary | null>(null);
 	const [selected, setSelected] = useState<Set<string>>(new Set());
 	const fileInput = useRef<HTMLInputElement>(null);
 
@@ -50,10 +55,29 @@ export default function ContactsRoute() {
 		navigate(`/mail/${mailbox.id}/${SEARCH_SEGMENT}?q=${encodeURIComponent(q)}`);
 	};
 
+	const openGroup = async (group: ContactGroupSummary, mode: "edit" | "email") => {
+		try {
+			const full = await fetchContactGroup(mailbox.id, group.id);
+			if (mode === "edit") {
+				setEditingGroup(full);
+				setGroupOpen(true);
+			} else {
+				composer.compose({ to: full.members });
+			}
+		} catch (err) {
+			toast.error(`Couldn't open the group: ${(err as Error).message}`);
+		}
+	};
+
 	const runImport = async (file: File) => {
 		try {
 			const r = await importFile.mutateAsync(file);
-			const parts = [`${r.added} added`, r.updated ? `${r.updated} updated` : "", r.skipped ? `${r.skipped} skipped (no email address)` : ""];
+			const parts = [
+				`${r.added} added`,
+				r.updated ? `${r.updated} updated` : "",
+				r.groupsAdded ? `${r.groupsAdded} group${r.groupsAdded === 1 ? "" : "s"} created` : "",
+				r.skipped ? `${r.skipped} skipped (no email address)` : "",
+			];
 			toast(`Contacts imported: ${parts.filter(Boolean).join(", ")}.`);
 		} catch (err) {
 			toast.error(`Couldn't import contacts: ${(err as Error).message}`);
@@ -108,15 +132,29 @@ export default function ContactsRoute() {
 				/>
 			</div>
 
-			<Tabs value={tab} onValueChange={(v) => setTab(v as "saved" | "other")} className="min-h-0 flex-1 gap-0">
+			<Tabs value={tab} onValueChange={(v) => setTab(v as "saved" | "other" | "groups")} className="min-h-0 flex-1 gap-0">
 				<div className="flex items-center gap-2 px-4 pt-2">
 					<TabsList>
 						<TabsTrigger value="saved">Contacts</TabsTrigger>
 						<TabsTrigger value="other">Other contacts</TabsTrigger>
+						<TabsTrigger value="groups">Groups</TabsTrigger>
 					</TabsList>
 					{tab === "saved" && !readOnly && selectedContacts.length > 0 && (
 						<Button variant="ghost" size="sm" className="ml-auto" onClick={() => setDeleting(selectedContacts)}>
 							<Trash2 aria-hidden /> Delete {selectedContacts.length}
+						</Button>
+					)}
+					{tab === "groups" && !readOnly && (
+						<Button
+							variant="ghost"
+							size="sm"
+							className="ml-auto"
+							onClick={() => {
+								setEditingGroup(null);
+								setGroupOpen(true);
+							}}
+						>
+							<Users aria-hidden /> New group
 						</Button>
 					)}
 				</div>
@@ -186,6 +224,37 @@ export default function ContactsRoute() {
 						</ul>
 					)}
 				</TabsContent>
+				<TabsContent value="groups" className="min-h-0 overflow-y-auto">
+					<p className="px-4 pt-3 pb-1 text-xs text-muted-foreground">
+						Named lists you can drop into a message in one step. Members don't have to be saved contacts.
+					</p>
+					{groups.isPending ? (
+						<ListSkeleton />
+					) : !groups.data?.length ? (
+						<Empty>
+							{query ? (
+								"No groups match your search."
+							) : readOnly ? (
+								"There are no groups in this mailbox."
+							) : (
+								"No groups yet. Create one to write to several people at once."
+							)}
+						</Empty>
+					) : (
+						<ul aria-label="Groups" className="divide-y pt-2">
+							{groups.data.map((group) => (
+								<GroupRow
+									key={group.id}
+									group={group}
+									readOnly={readOnly}
+									onEmail={() => void openGroup(group, "email")}
+									onEdit={() => void openGroup(group, "edit")}
+									onDelete={() => setDeletingGroup(group)}
+								/>
+							))}
+						</ul>
+					)}
+				</TabsContent>
 			</Tabs>
 
 			<ContactDialog
@@ -209,6 +278,33 @@ export default function ContactsRoute() {
 						toast(deleted === 1 ? "Contact deleted." : `${deleted} contacts deleted.`);
 					} catch (err) {
 						toast.error(`Couldn't delete: ${(err as Error).message}`);
+					}
+				}}
+			/>
+			<GroupDialog
+				mailboxId={mailbox.id}
+				open={groupOpen}
+				onOpenChange={(open) => {
+					setGroupOpen(open);
+					if (!open) setEditingGroup(null);
+				}}
+				group={editingGroup}
+				contacts={saved.data ?? []}
+			/>
+			<ConfirmDialog
+				open={deletingGroup !== null}
+				onOpenChange={(open) => !open && setDeletingGroup(null)}
+				title={deletingGroup ? `Delete ${deletingGroup.name}?` : "Delete group?"}
+				description="The list is removed. Nobody in it is removed from your contacts, and your mail isn't touched."
+				confirmLabel="Delete"
+				onConfirm={async () => {
+					const group = deletingGroup;
+					if (!group) return;
+					try {
+						await removeGroup.mutateAsync(group.id);
+						toast(`Group "${group.name}" deleted.`);
+					} catch (err) {
+						toast.error(`Couldn't delete the group: ${(err as Error).message}`);
 					}
 				}}
 			/>
@@ -294,6 +390,58 @@ function SavedRow({ contact: c, readOnly, selected, onSelect, onEdit, onEmail, o
 					</DropdownMenuContent>
 				</DropdownMenu>
 			</div>
+		</li>
+	);
+}
+
+function GroupRow({
+	group,
+	readOnly,
+	onEmail,
+	onEdit,
+	onDelete,
+}: {
+	group: ContactGroupSummary;
+	readOnly: boolean;
+	onEmail: () => void;
+	onEdit: () => void;
+	onDelete: () => void;
+}) {
+	return (
+		<li className="group flex items-center gap-3 px-4 py-2 hover:bg-mail-hover" aria-label={group.name}>
+			<span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-muted">
+				<Users className="size-4 text-muted-foreground" aria-hidden />
+			</span>
+			<span className="min-w-0 flex-1">
+				<span className="block truncate text-sm font-medium">{group.name}</span>
+				<span className="block truncate text-xs text-muted-foreground">
+					{group.memberCount} {group.memberCount === 1 ? "member" : "members"}
+				</span>
+			</span>
+			{!readOnly && (
+				<Button variant="ghost" size="icon-sm" className="rounded-full" onClick={onEmail} aria-label={`Email group ${group.name}`}>
+					<Mail className="size-4" />
+				</Button>
+			)}
+			<DropdownMenu>
+				<DropdownMenuTrigger asChild>
+					<Button variant="ghost" size="icon-sm" className="rounded-full" aria-label={`More for ${group.name}`}>
+						<MoreVertical className="size-4" />
+					</Button>
+				</DropdownMenuTrigger>
+				<DropdownMenuContent align="end">
+					{!readOnly && (
+						<DropdownMenuItem onSelect={onEdit}>
+							<Pencil className="size-4" /> Edit
+						</DropdownMenuItem>
+					)}
+					{!readOnly && (
+						<DropdownMenuItem variant="destructive" onSelect={onDelete}>
+							<Trash2 className="size-4" /> Delete
+						</DropdownMenuItem>
+					)}
+				</DropdownMenuContent>
+			</DropdownMenu>
 		</li>
 	);
 }

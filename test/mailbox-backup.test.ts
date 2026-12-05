@@ -1,7 +1,7 @@
 import { env, exports } from "cloudflare:workers";
 import { runDurableObjectAlarm } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import type { ImportJob, MailboxBackup, MailboxBackupSettings, MailboxSettings, SavedContact, ThreadPage } from "../shared/api";
+import type { ContactGroupSummary, ImportJob, MailboxBackup, MailboxBackupSettings, MailboxSettings, SavedContact, ThreadPage } from "../shared/api";
 import { handleInbound } from "../workers/email/inbound";
 import { getMailbox } from "../workers/mailbox/MailboxDO";
 import { getRegistry } from "../workers/registry/RegistryDO";
@@ -45,6 +45,10 @@ describe("mailbox snapshots", () => {
 			emails: ["ada@example.test"],
 			phone: "+1 555 0100",
 		});
+		await send(`/api/mailboxes/${mailbox.id}/address-book/groups`, {
+			name: "Launch team",
+			members: [{ name: "Ada", address: "ada@example.test" }],
+		});
 
 		const created = await send(`/api/admin/mailboxes/${mailbox.id}/backups`, {});
 		expect(created.status, await created.clone().text()).toBe(202);
@@ -73,6 +77,8 @@ describe("mailbox snapshots", () => {
 		await send(`/api/mailboxes/${mailbox.id}/blocked-senders`, { value: "other@example.test" });
 		const filters = await get<{ id: string }[]>(`/api/mailboxes/${mailbox.id}/filters`);
 		for (const filter of filters) await call(`/api/mailboxes/${mailbox.id}/filters/${filter.id}`, { method: "DELETE" });
+		const groups = await get<ContactGroupSummary[]>(`/api/mailboxes/${mailbox.id}/address-book/groups`);
+		for (const group of groups) await call(`/api/mailboxes/${mailbox.id}/address-book/groups/${group.id}`, { method: "DELETE" });
 
 		const restore = await send(`/api/admin/mailboxes/${mailbox.id}/backups/${done.id}/restore`, { metadata: true });
 		expect(restore.status, await restore.clone().text()).toBe(202);
@@ -96,6 +102,8 @@ describe("mailbox snapshots", () => {
 		expect(blocked.map((sender) => sender.value)).toContain("spam@example.test");
 		const contacts = await get<SavedContact[]>(`/api/mailboxes/${mailbox.id}/address-book`);
 		expect(contacts.find((contact) => contact.name === "Ada")?.emails).toEqual(["ada@example.test"]);
+		const restoredGroups = await get<ContactGroupSummary[]>(`/api/mailboxes/${mailbox.id}/address-book/groups`);
+		expect(restoredGroups).toEqual([expect.objectContaining({ name: "Launch team", memberCount: 1 })]);
 
 		const entries = await get<{ action: string; target: string }[]>("/api/admin/audit?limit=200");
 		expect(entries.some((entry) => entry.action === "backup.created" && entry.target === done.id)).toBe(true);

@@ -237,6 +237,8 @@ export interface MailboxBackupManifest {
 	filters: MailFilter[];
 	blockedSenders: BlockedSender[];
 	contacts: SavedContactInput[];
+	/** Mailing lists, when the backup was made by a version that has them. */
+	groups?: ContactGroupInput[];
 }
 
 export type MailboxBackupStatus = "queued" | "running" | "done" | "failed";
@@ -1015,6 +1017,36 @@ export interface SavedContactInput {
 	notes?: string;
 }
 
+/** One address on a mailing list, with the name to show in the composer. */
+export interface ContactGroupMember {
+	name: string;
+	address: string;
+}
+
+/** A named mailing list. Members may or may not be saved contacts. */
+export interface ContactGroup {
+	id: string;
+	name: string;
+	/** In the order they were added. */
+	members: ContactGroupMember[];
+	createdAt: number;
+	updatedAt: number;
+}
+
+/** What the groups list needs without loading every member. */
+export interface ContactGroupSummary {
+	id: string;
+	name: string;
+	memberCount: number;
+	createdAt: number;
+	updatedAt: number;
+}
+
+export interface ContactGroupInput {
+	name: string;
+	members: ContactGroupMember[];
+}
+
 /** Someone you've written to or heard from who isn't in your contacts. */
 export interface OtherContact {
 	name: string;
@@ -1030,6 +1062,8 @@ export interface ImportContactsResult {
 	updated: number;
 	/** Cards without a usable email address, or over the limit. */
 	skipped: number;
+	/** New mailing lists made from the cards' CATEGORIES. */
+	groupsAdded: number;
 }
 
 export const ADDRESS_BOOK_LIMITS = {
@@ -1039,6 +1073,10 @@ export const ADDRESS_BOOK_LIMITS = {
 	phone: 50,
 	company: 200,
 	notes: 2000,
+	groups: 500,
+	membersPerGroup: 200,
+	groupName: 100,
+	groupMemberName: 200,
 } as const;
 
 // ---- Importing mail -------------------------------------------------------------

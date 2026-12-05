@@ -63,6 +63,8 @@ Bounces are read from the delivery reports servers send back. A permanent failur
 
 **Analytics** (in the sidebar, beside Contacts) summarises the last **7, 30 or 90 days** for this mailbox. The range buttons in the header switch the window, and **Refresh** re-runs it; the last day is today, so it is always partial.
 
+**Groups** on the Contacts page are mailing lists: give one a name and add people from your contacts or type their addresses. Writing to a group is one click from its row, or type its name in a recipient box and pick it from the suggestions; its members become ordinary recipient chips, so you can remove one before sending. A list can have 200 members and a message still stops at 50 recipients. Importing a `.vcf` turns each card's `CATEGORIES` into groups, and exporting writes them back, so lists move with your contacts.
+
 - **Overview** — sent, delivered, bounced, opened, clicked and received counts; a daily chart you can switch between **Mail** (sent and received) and **Engagement** (opened and clicked); and delivery, bounce, open and click rates. Open and click rates are measured against delivered mail when there is any, and against sent mail otherwise.
 - **Engagement** — opens and clicks with both rates, plus one row per sent message (subject, sent date, delivery status, opens, clicks, last engaged) and a table of tracked links people followed.
 - **Inbound** — received mail per day, a folder breakdown (Inbox, Spam, Screener, Trash, Archive), SPF/DKIM/DMARC verdict counts, and the top senders and recipients. Top recipients show the address the envelope actually reached, so aliases and catch-all traffic are visible.

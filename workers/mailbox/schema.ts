@@ -602,4 +602,26 @@ export const MAILBOX_MIGRATIONS: readonly Migration[] = [
 			ALTER TABLE thread_notes ADD COLUMN mentions TEXT NOT NULL DEFAULT '[]';
 		`,
 	},
+	{
+		version: 25,
+		name: "contact groups",
+		sql: `
+			-- Mailing lists for the composer. Members can be saved contacts or
+			-- simply addresses; deleting a group leaves both alone.
+			CREATE TABLE contact_groups (
+				id TEXT PRIMARY KEY,
+				name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+				created_at INTEGER NOT NULL,
+				updated_at INTEGER NOT NULL
+			);
+			CREATE TABLE contact_group_members (
+				group_id TEXT NOT NULL REFERENCES contact_groups(id) ON DELETE CASCADE,
+				address TEXT NOT NULL,
+				name TEXT NOT NULL DEFAULT '',
+				position INTEGER NOT NULL,
+				PRIMARY KEY (group_id, address)
+			) WITHOUT ROWID;
+			CREATE INDEX idx_contact_group_members_address ON contact_group_members(address);
+		`,
+	},
 ];

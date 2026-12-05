@@ -11,6 +11,8 @@ export interface VCardContact {
 	phone: string;
 	company: string;
 	notes: string;
+	/** Mailing list names from CATEGORIES. */
+	groups: string[];
 }
 
 /** Undoes line folding: a line starting with a space or tab continues the previous one. */
@@ -154,6 +156,13 @@ function toContact(props: Property[]): VCardContact {
 					.join(", ")
 			: "",
 		notes: unescapeText(first("NOTE")?.value ?? "").trim(),
+		groups: [...new Set(
+			props
+				.filter((p) => p.name === "CATEGORIES")
+				.flatMap((p) => splitUnescaped(p.value, ","))
+				.map((s) => unescapeText(s).trim())
+				.filter(Boolean),
+		)],
 	};
 }
 
@@ -182,11 +191,12 @@ function fold(line: string): string {
 }
 
 /** A .vcf file (vCard 3.0, which every contacts app imports) for these contacts. */
-export function toVCards(contacts: (SavedContact | SavedContactInput)[]): string {
+export function toVCards(contacts: ((SavedContact | SavedContactInput) & { groups?: string[] })[]): string {
 	return contacts
 		.map((c) => {
 			const parts = c.name.trim().split(/\s+/);
 			const family = parts.length > 1 ? parts.pop()! : "";
+			const groups = [...new Set((c.groups ?? []).map((g) => g.trim()).filter(Boolean))];
 			const lines = [
 				"BEGIN:VCARD",
 				"VERSION:3.0",
@@ -196,6 +206,7 @@ export function toVCards(contacts: (SavedContact | SavedContactInput)[]): string
 				...(c.phone ? [`TEL:${escapeText(c.phone)}`] : []),
 				...(c.company ? [`ORG:${escapeText(c.company)}`] : []),
 				...(c.notes ? [`NOTE:${escapeText(c.notes)}`] : []),
+				...(groups.length ? [`CATEGORIES:${groups.map(escapeText).join(",")}`] : []),
 				"END:VCARD",
 			];
 			return lines.map(fold).join("\r\n");

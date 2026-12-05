@@ -165,7 +165,12 @@ function fileUrl(world: DemoWorld, path: string): string {
 
 	if (parts[2] === "address-book.vcf") {
 		if (vcardUrl) URL.revokeObjectURL(vcardUrl);
-		vcardUrl = URL.createObjectURL(new Blob([toVCards(box.listSavedContacts())], { type: "text/vcard" }));
+		const names = box.contactGroupNames();
+		const contacts = box.listSavedContacts().map((contact) => ({
+			...contact,
+			groups: [...new Set(contact.emails.flatMap((address) => names.get(address) ?? []))],
+		}));
+		vcardUrl = URL.createObjectURL(new Blob([toVCards(contacts)], { type: "text/vcard" }));
 		return vcardUrl;
 	}
 

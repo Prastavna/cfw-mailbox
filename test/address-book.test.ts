@@ -1,6 +1,6 @@
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { Contact, ImportContactsResult, OtherContact, SavedContact } from "../shared/api";
+import type { Contact, ContactGroup, ContactGroupSummary, ImportContactsResult, OtherContact, SavedContact } from "../shared/api";
 import { DEFAULT_VACATION } from "../shared/api";
 import { parseVCards, toVCards } from "../shared/vcard";
 import { handleInbound } from "../workers/email/inbound";
@@ -143,7 +143,7 @@ describe("address book", () => {
 		].join("\r\n");
 
 		const res = await send(`${api}/address-book/import`, { vcf });
-		expect(await res.json<ImportContactsResult>()).toEqual({ added: 2, updated: 1, skipped: 1 });
+		expect(await res.json<ImportContactsResult>()).toEqual({ added: 2, updated: 1, skipped: 1, groupsAdded: 0 });
 		const book = await get<SavedContact[]>(`${api}/address-book`);
 		expect(book.map((c) => [c.name, c.emails, c.phone, c.company, c.notes])).toEqual([
 			["Ada Lovelace", ["ada@engine.test", "ada@example.com"], "+1 555 0100", "Analytical Engines, R&D", "Line one\nLine two, with comma"],
@@ -152,8 +152,85 @@ describe("address book", () => {
 		]);
 
 		// Importing the same file again changes nothing.
-		expect(await (await send(`${api}/address-book/import`, { vcf })).json()).toEqual({ added: 0, updated: 0, skipped: 1 });
+		expect(await (await send(`${api}/address-book/import`, { vcf })).json()).toEqual({ added: 0, updated: 0, skipped: 1, groupsAdded: 0 });
 		expect((await send(`${api}/address-book/import`, { vcf: "hello" })).status).toBe(400);
+	});
+
+	it("creates mailing lists, finds them by member, and exports them as CATEGORIES", async () => {
+		const { api, create } = await setup();
+		await create({ name: "Ada Lovelace", emails: ["ada@example.com"] });
+		await create({ name: "Ben", emails: ["ben@example.com"] });
+		const created = await send(`${api}/address-book/groups`, {
+			name: "Launch team",
+			members: [
+				{ name: "Ada Lovelace", address: "ADA@example.com" },
+				{ name: "Ben", address: "ben@example.com" },
+				{ name: "Ada again", address: "ada@example.com" },
+			],
+		});
+		expect(created.status, await created.clone().text()).toBe(201);
+		const group = await created.json<ContactGroup>();
+		expect(group).toMatchObject({
+			name: "Launch team",
+			members: [
+				{ name: "Ada Lovelace", address: "ada@example.com" },
+				{ name: "Ben", address: "ben@example.com" },
+			],
+		});
+		expect((await get<ContactGroupSummary[]>(`${api}/address-book/groups`)).map((g) => [g.name, g.memberCount])).toEqual([["Launch team", 2]]);
+		expect((await get<ContactGroupSummary[]>(`${api}/address-book/groups?q=ben@`)).map((g) => g.name)).toEqual(["Launch team"]);
+		expect((await get<ContactGroupSummary[]>(`${api}/address-book/groups?q=ada`)).map((g) => g.name)).toEqual(["Launch team"]);
+		expect(await get<ContactGroupSummary[]>(`${api}/address-book/groups?q=nobody`)).toEqual([]);
+		expect((await get<ContactGroup>(`${api}/address-book/groups/${group.id}`)).members).toHaveLength(2);
+
+		// Names are unique, and every member needs a usable address.
+		expect((await send(`${api}/address-book/groups`, { name: "launch TEAM", members: [{ address: "a@b.test" }] })).status).toBe(409);
+		expect((await send(`${api}/address-book/groups`, { name: "Empty", members: [] })).status).toBe(400);
+		expect((await send(`${api}/address-book/groups`, { name: "Bad", members: [{ address: "nope" }] })).status).toBe(400);
+
+		const edited = await send(
+			`${api}/address-book/groups/${group.id}`,
+			{ name: "Launch crew", members: [{ name: "Ben", address: "ben@example.com" }] },
+			"PUT",
+		);
+		expect(await edited.json()).toMatchObject({ name: "Launch crew", members: [{ name: "Ben", address: "ben@example.com" }] });
+
+		// The export marks Ada with the list she is on, and reading it back keeps the list.
+		const vcf = await (await call(`${api}/address-book.vcf`)).text();
+		expect(vcf).toContain("CATEGORIES:Launch crew");
+		expect(parseVCards(vcf).find((card) => card.name === "Ben")?.groups).toEqual(["Launch crew"]);
+
+		expect((await call(`${api}/address-book/groups/${group.id}`, { method: "DELETE" })).status).toBe(204);
+		expect((await call(`${api}/address-book/groups/${group.id}`, { method: "DELETE" })).status).toBe(404);
+		expect(await get<ContactGroupSummary[]>(`${api}/address-book/groups`)).toEqual([]);
+	});
+
+	it("imports CATEGORIES as groups and fills existing ones", async () => {
+		const { api, create } = await setup();
+		await create({ name: "Ada", emails: ["ada@example.com"] });
+		const vcf = [
+			"BEGIN:VCARD",
+			"VERSION:3.0",
+			"FN:Ada Lovelace",
+			"EMAIL:ada@example.com",
+			"CATEGORIES:Work,Friends",
+			"END:VCARD",
+			"BEGIN:VCARD",
+			"VERSION:3.0",
+			"FN:Ben Ode",
+			"EMAIL:ben@example.com",
+			"CATEGORIES:Work",
+			"END:VCARD",
+		].join("\r\n");
+		const result = await (await send(`${api}/address-book/import`, { vcf })).json<ImportContactsResult>();
+		expect(result).toEqual({ added: 1, updated: 0, skipped: 0, groupsAdded: 2 });
+		const groups = await get<ContactGroupSummary[]>(`${api}/address-book/groups`);
+		expect(groups.map((g) => [g.name, g.memberCount])).toEqual([
+			["Friends", 1],
+			["Work", 2],
+		]);
+		const work = await get<ContactGroup>(`${api}/address-book/groups/${groups.find((g) => g.name === "Work")!.id}`);
+		expect(work.members.map((m) => m.address).sort()).toEqual(["ada@example.com", "ben@example.com"]);
 	});
 
 	it("exports a vCard file that imports back the same", async () => {
@@ -165,7 +242,7 @@ describe("address book", () => {
 		const text = await res.text();
 		for (const line of text.split("\r\n")) expect(new TextEncoder().encode(line).length).toBeLessThanOrEqual(75);
 		expect(parseVCards(text)).toEqual([
-			{ name: "Zoë Ångström", emails: ["zoe@example.com", "z@work.test"], phone: "+46 8 123", company: "Nordic; Ltd", notes: "Likes long notes, ".repeat(10).trim() },
+			{ name: "Zoë Ångström", emails: ["zoe@example.com", "z@work.test"], phone: "+46 8 123", company: "Nordic; Ltd", notes: "Likes long notes, ".repeat(10).trim(), groups: [] },
 		]);
 		expect(toVCards([])).toBe("");
 	});

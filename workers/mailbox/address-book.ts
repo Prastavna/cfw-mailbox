@@ -145,7 +145,7 @@ export function deleteSaved(sql: SqlStorage, ids: string[]): number {
  * Call inside a transaction.
  */
 export function importCards(sql: SqlStorage, cards: VCardContact[]): ImportContactsResult {
-	const result: ImportContactsResult = { added: 0, updated: 0, skipped: 0 };
+	const result: ImportContactsResult = { added: 0, updated: 0, skipped: 0, groupsAdded: 0 };
 	for (const card of cards) {
 		const emails = card.emails.map(normalizeAddress).filter(isValidAddress).slice(0, ADDRESS_BOOK_LIMITS.emailsPerContact);
 		if (!emails.length) {

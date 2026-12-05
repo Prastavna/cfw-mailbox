@@ -97,3 +97,59 @@ test("save a sender, manage contacts, import and export", async ({ page, request
 	await expect(toast(page, "2 contacts deleted.")).toBeVisible();
 	await expect(contacts.getByRole("listitem")).toHaveCount(2);
 });
+
+test("create a group and write to everyone in it", async ({ page, request, mailbox }) => {
+	await request.post(`/api/mailboxes/${mailbox.id}/address-book`, { data: { name: "Dana Ross", emails: ["dana@sender.test"] } });
+	await request.post(`/api/mailboxes/${mailbox.id}/address-book`, { data: { name: "Ben Ode", emails: ["ben@sender.test"] } });
+	await openMailbox(page, mailbox);
+	await sidebar(page).getByRole("link", { name: "Contacts" }).click();
+	await page.getByRole("tab", { name: "Groups" }).click();
+	await page.getByRole("button", { name: "New group" }).click();
+
+	const dialog = page.getByRole("dialog", { name: "New group" });
+	await dialog.getByLabel("Group name").fill("Launch team");
+	await dialog.getByLabel("Find contacts").fill("dana");
+	await dialog.getByRole("button", { name: "Add Dana Ross to group" }).click();
+	await dialog.getByLabel("Find contacts").fill("ben");
+	await dialog.getByRole("button", { name: "Add Ben Ode to group" }).click();
+	await dialog.getByLabel("Add an address").fill("Priya <priya@example.test>");
+	await dialog.getByRole("button", { name: "Add", exact: true }).click();
+	await expect(dialog.getByRole("list", { name: "Group members" }).getByRole("listitem")).toHaveCount(3);
+	await dialog.getByRole("button", { name: "Create group" }).click();
+	await expect(toast(page, "Launch team added to your groups.")).toBeVisible();
+
+	const groups = page.getByRole("list", { name: "Groups" });
+	await expect(groups.getByRole("listitem", { name: "Launch team" })).toContainText("3 members");
+
+	// Email the whole list from Contacts.
+	await groups.getByRole("button", { name: "Email group Launch team" }).click();
+	const compose = page.getByRole("dialog", { name: "New Message" });
+	await expect(compose.getByTitle("Dana Ross <dana@sender.test>")).toBeVisible();
+	await expect(compose.getByTitle("Ben Ode <ben@sender.test>")).toBeVisible();
+	await expect(compose.getByTitle("Priya <priya@example.test>")).toBeVisible();
+	await page.getByRole("button", { name: "Discard draft" }).click();
+
+	// Or type the group's name in the composer and pick it from the suggestions.
+	await page.getByRole("button", { name: "Compose" }).click();
+	const typed = page.getByRole("dialog", { name: "New Message" });
+	await typed.getByRole("combobox", { name: "To recipients" }).pressSequentially("launch");
+	const option = page.getByRole("listbox", { name: "Suggested recipients" }).getByRole("option", { name: /Launch team/ });
+	await expect(option).toContainText("Group · 3 members");
+	await option.click();
+	await expect(typed.getByTitle("Dana Ross <dana@sender.test>")).toBeVisible();
+	await expect(typed.getByTitle("Priya <priya@example.test>")).toBeVisible();
+	await page.getByRole("button", { name: "Discard draft" }).click();
+
+	// Edit, then delete the group.
+	await groups.getByRole("button", { name: "More for Launch team" }).click();
+	await page.getByRole("menuitem", { name: "Edit" }).click();
+	const edit = page.getByRole("dialog", { name: "Edit group" });
+	await edit.getByLabel("Group name").fill("Launch crew");
+	await edit.getByRole("button", { name: "Save group" }).click();
+	await expect(toast(page, "Group saved.")).toBeVisible();
+	await groups.getByRole("button", { name: "More for Launch crew" }).click();
+	await page.getByRole("menuitem", { name: "Delete" }).click();
+	await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click();
+	await expect(toast(page, 'Group "Launch crew" deleted.')).toBeVisible();
+	await expect(page.getByText("No groups yet.")).toBeVisible();
+});
