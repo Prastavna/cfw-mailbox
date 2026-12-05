@@ -159,6 +159,8 @@ export class DemoMailbox {
 	screenerSenders = new Map<string, "allowed" | "blocked">();
 	/** Aliases that deliver here; the world keeps the directory copy in sync. */
 	aliases: string[] = [];
+	/** Display names for those aliases; empty/absent uses `displayName`. */
+	aliasNames: Record<string, string> = {};
 	/** The delivery ledger, keyed by message id, mirroring delivery_events. */
 	deliveryEvents = new Map<string, DeliveryEvent[]>();
 	private listeners = new Set<(e: MailboxEvent) => void>();
@@ -1097,6 +1099,10 @@ export class DemoMailbox {
 		return address;
 	}
 
+	private nameFor(address: string): string {
+		return this.aliasNames[address] || this.displayName;
+	}
+
 	createDraft(request: CreateDraftRequest): DraftDetail {
 		const parent = request.parent ? this.messages.get(request.parent.messageId) : undefined;
 		if (request.parent && !parent) throw new HttpError(404, "The message you're replying to no longer exists");
@@ -1111,7 +1117,7 @@ export class DemoMailbox {
 			id,
 			threadId,
 			messageId: null,
-			from: { name: this.displayName, address: from },
+			from: { name: this.nameFor(from), address: from },
 			to: request.to ?? [],
 			cc: request.cc ?? [],
 			bcc: request.bcc ?? [],
@@ -1183,7 +1189,7 @@ export class DemoMailbox {
 			subject: fields.subject.replace(/[\r\n]+/g, " "),
 			html: fields.html,
 			text: htmlToText(fields.html),
-			from: fields.from === undefined ? m.from : { name: this.displayName, address: this.assertFrom(fields.from) },
+			from: fields.from === undefined ? m.from : { name: this.nameFor(this.assertFrom(fields.from)), address: this.assertFrom(fields.from) },
 			sentAt: now,
 			receivedAt: now,
 			sendError: null,

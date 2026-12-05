@@ -362,6 +362,7 @@ function Aliases({ mailbox }: { mailbox: Mailbox }) {
 	const { data: aliases } = useQuery({ queryKey: key, queryFn: () => apiFetch<Alias[]>(`/admin/aliases?mailboxId=${mailbox.id}`) });
 	const { data: domains } = useQuery({ queryKey: adminKeys.domains, queryFn: () => apiFetch<Domain[]>("/admin/domains") });
 	const [local, setLocal] = useState("");
+	const [displayName, setDisplayName] = useState("");
 	const [domain, setDomain] = useState(mailbox.domain);
 	const chosenDomain = domain || mailbox.domain;
 	const refresh = () => {
@@ -374,11 +375,24 @@ function Aliases({ mailbox }: { mailbox: Mailbox }) {
 		mutationFn: () =>
 			apiFetch<Alias>("/admin/aliases", {
 				method: "POST",
-				body: JSON.stringify({ address: `${local.trim()}@${chosenDomain}`, mailboxId: mailbox.id }),
+				body: JSON.stringify({ address: `${local.trim()}@${chosenDomain}`, mailboxId: mailbox.id, displayName: displayName.trim() }),
 			}),
 		onSuccess: (a) => {
 			toast(`Added alias ${a.address}.`);
 			setLocal("");
+			setDisplayName("");
+			refresh();
+		},
+		onError: (err) => toast.error(err.message),
+	});
+	const rename = useMutation({
+		mutationFn: ({ address, name }: { address: string; name: string }) =>
+			apiFetch<Alias>(`/admin/aliases/${encodeURIComponent(address)}`, {
+				method: "PATCH",
+				body: JSON.stringify({ displayName: name }),
+			}),
+		onSuccess: (a) => {
+			toast(`Updated the name for ${a.address}.`);
 			refresh();
 		},
 		onError: (err) => toast.error(err.message),
@@ -400,8 +414,23 @@ function Aliases({ mailbox }: { mailbox: Mailbox }) {
 			<ul className="mb-3 flex flex-col gap-1">
 				{aliases?.length === 0 && <li className="text-muted-foreground text-sm">No aliases yet.</li>}
 				{aliases?.map((a) => (
-					<li key={a.address} className="flex items-center gap-2">
-						<span className="flex-1 truncate">{a.address}</span>
+					<li key={a.address} className="flex flex-wrap items-center gap-2">
+						<span className="min-w-0 flex-1 truncate">
+							{a.displayName && <span className="font-medium">{a.displayName} </span>}&lt;{a.address}&gt;
+						</span>
+						<Input
+							defaultValue={a.displayName}
+							key={`${a.address}:${a.displayName}`}
+							placeholder="Name (optional)"
+							aria-label={`Display name for ${a.address}`}
+							className="h-7 max-w-[10rem]"
+							onBlur={(e) => {
+								if (e.target.value.trim() !== a.displayName) rename.mutate({ address: a.address, name: e.target.value.trim() });
+							}}
+							onKeyDown={(e) => {
+								if (e.key === "Enter") e.currentTarget.blur();
+							}}
+						/>
 						<Button
 							variant="ghost"
 							size="icon-xs"
@@ -425,14 +454,14 @@ function Aliases({ mailbox }: { mailbox: Mailbox }) {
 					value={local}
 					onChange={(e) => setLocal(e.target.value)}
 					aria-label="Alias local part"
-					className="h-7 min-w-0 max-w-[12rem] flex-1"
+					className="h-7 min-w-0 max-w-[10rem] flex-1"
 				/>
 				<span className="text-muted-foreground text-xs">@</span>
 				<select
 					aria-label="Alias domain"
 					value={chosenDomain}
 					onChange={(e) => setDomain(e.target.value)}
-					className="h-7 min-w-0 max-w-[12rem] rounded-md border bg-transparent px-1 text-xs"
+					className="h-7 min-w-0 max-w-[10rem] rounded-md border bg-transparent px-1 text-xs"
 				>
 					{domains?.map((d) => (
 						<option key={d.domain} value={d.domain}>
@@ -440,6 +469,13 @@ function Aliases({ mailbox }: { mailbox: Mailbox }) {
 						</option>
 					))}
 				</select>
+				<Input
+					placeholder="Name (optional)"
+					value={displayName}
+					onChange={(e) => setDisplayName(e.target.value)}
+					aria-label="Alias display name"
+					className="h-7 max-w-[10rem]"
+				/>
 				<Button type="submit" size="sm" disabled={!local.trim() || save.isPending}>
 					<Plus className="size-3.5" /> Add alias
 				</Button>

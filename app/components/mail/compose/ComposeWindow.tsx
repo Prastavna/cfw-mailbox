@@ -542,7 +542,7 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 					>
 						{[mailbox.address, ...mailbox.aliases].map((address) => (
 							<option key={address} value={address}>
-								{address === mailbox.address ? `${mailbox.displayName} <${address}>` : address}
+								{`${(address === mailbox.address ? mailbox.displayName : mailbox.aliasNames?.[address]) || mailbox.displayName} <${address}>`}
 							</option>
 						))}
 					</select>

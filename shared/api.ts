@@ -22,12 +22,16 @@ export interface Mailbox {
 	 * domain this deployment serves and is not a mailbox's own address.
 	 */
 	aliases: string[];
+	/** Display names for those aliases, keyed by address; absent means the mailbox's own name. */
+	aliasNames?: Record<string, string>;
 }
 
 /** An address that delivers to a mailbox without being a mailbox of its own. */
 export interface Alias {
 	address: string;
 	mailboxId: string;
+	/** The name messages from this alias use; empty means the mailbox's display name. */
+	displayName: string;
 }
 
 export interface MailboxAccess extends Mailbox {

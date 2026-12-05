@@ -73,7 +73,12 @@ const CreateMailboxBody = z.object({
 	displayName: z.string().trim().min(1).max(100),
 	ownerEmail: addressSchema.optional(),
 });
-const CreateAliasBody = z.object({ address: addressSchema, mailboxId: z.string().min(1).max(100) });
+const CreateAliasBody = z.object({
+	address: addressSchema,
+	mailboxId: z.string().min(1).max(100),
+	displayName: z.string().trim().max(100).default(""),
+});
+const AliasNameBody = z.object({ displayName: z.string().trim().max(100) });
 const CatchAllBody = z.object({ mailboxId: z.string().min(1).max(100).nullable() });
 const SetMemberBody = z.object({ email: addressSchema, role: z.enum(["owner", "member", "viewer"]) });
 const ListThreadsQuery = z.object({
@@ -582,10 +587,17 @@ admin.get("/aliases", async (c) => {
 	return c.json(await getRegistry(c.env).listAliases(mailboxId));
 });
 admin.post("/aliases", async (c) => {
-	const { address, mailboxId } = await parseBody(c.req.raw, CreateAliasBody);
-	const created = unwrap(await getRegistry(c.env).createAlias(address, mailboxId));
-	await audit(c, "alias.created", created.address, { mailboxId });
+	const { address, mailboxId, displayName } = await parseBody(c.req.raw, CreateAliasBody);
+	const created = unwrap(await getRegistry(c.env).createAlias(address, mailboxId, displayName));
+	await audit(c, "alias.created", created.address, { mailboxId, displayName: created.displayName });
 	return c.json(created, 201);
+});
+admin.patch("/aliases/:address", async (c) => {
+	const { displayName } = await parseBody(c.req.raw, AliasNameBody);
+	const address = c.req.param("address");
+	const saved = unwrap(await getRegistry(c.env).setAliasDisplayName(address, displayName));
+	await audit(c, "alias.renamed", saved.address, { mailboxId: saved.mailboxId, displayName: saved.displayName });
+	return c.json(saved);
 });
 admin.delete("/aliases/:address", async (c) => {
 	const address = c.req.param("address");

@@ -2465,22 +2465,28 @@ export class MailboxDO extends DurableObject<Env> {
 
 	// ---- Drafts ----------------------------------------------------------------
 
-	/** The addresses this mailbox may send from: its own, then its aliases. */
-	private async ownAddresses(): Promise<{ address: string; aliases: string[] } | null> {
+	/** The addresses this mailbox may send from: its own, then its aliases and their names. */
+	private async ownAddresses(): Promise<{ address: string; displayName: string; aliases: string[]; aliasNames: Record<string, string> } | null> {
 		const mailboxId = this.ctx.id.name;
 		if (!mailboxId) return null;
 		const entry = await getRegistry(this.env).getMailbox(mailboxId);
-		return entry ? { address: entry.address, aliases: entry.aliases } : null;
+		return entry
+			? { address: entry.address, displayName: entry.displayName, aliases: entry.aliases, aliasNames: entry.aliasNames ?? {} }
+			: null;
 	}
 
-	/** Validates a draft's From against the mailbox's own address and aliases. */
-	private async chosenFrom(raw: string | undefined): Promise<Result<string>> {
+	/**
+	 * Validates a draft's From against the mailbox's own address and aliases, and
+	 * returns the display name that identity should use.
+	 */
+	private async chosenFrom(raw: string | undefined): Promise<Result<{ address: string; name: string }>> {
 		const own = await this.ownAddresses();
 		if (!own) return fail("not_found", "Mailbox not found");
 		const address = raw ? normalizeAddress(raw) : own.address;
-		return address === own.address || own.aliases.includes(address)
-			? ok(address)
-			: fail("invalid", "A message can only be sent from this mailbox's own address or one of its aliases");
+		if (address !== own.address && !own.aliases.includes(address)) {
+			return fail("invalid", "A message can only be sent from this mailbox's own address or one of its aliases");
+		}
+		return ok({ address, name: own.aliasNames[address] || own.displayName });
 	}
 
 	/**
@@ -2549,7 +2555,7 @@ export class MailboxDO extends DurableObject<Env> {
 				inReplyTo: parent?.message_id ?? null,
 				references: references.slice(-MAX_REFERENCES),
 				...fields,
-				from: { name: input.sender.name, address: chosenFrom.value },
+				from: { name: chosenFrom.value.name || input.sender.name, address: chosenFrom.value.address },
 				replyTo: [],
 				sentAt: now,
 				receivedAt: now,
@@ -2648,6 +2654,7 @@ export class MailboxDO extends DurableObject<Env> {
 				`UPDATE messages SET "to" = ?, cc = ?, bcc = ?, subject = ?, html_body = ?, text_body = ?, snippet = ?,
 					size = ?, sent_at = ?, received_at = ?, send_error = NULL,
 					from_address = coalesce(?, from_address),
+					from_name = coalesce(?, from_name),
 					track_opens = coalesce(?, track_opens),
 					version = version + 1
 				 WHERE id = ?${expectedVersion === undefined ? "" : " AND version = ?"}`,
@@ -2661,7 +2668,8 @@ export class MailboxDO extends DurableObject<Env> {
 				fields.html.length + attachmentBytes,
 				now,
 				now,
-				chosenFrom ? chosenFrom.value : null,
+				chosenFrom ? chosenFrom.value.address : null,
+				chosenFrom ? chosenFrom.value.name : null,
 				fields.trackOpens === undefined ? null : fields.trackOpens ? 1 : 0,
 				id,
 				...(expectedVersion === undefined ? [] : [expectedVersion]),

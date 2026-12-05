@@ -28,6 +28,8 @@ export const aliases = sqliteTable(
 		mailboxId: text("mailbox_id")
 			.notNull()
 			.references(() => mailboxes.id, { onDelete: "cascade" }),
+		/** The display name messages from this address should carry; empty means the mailbox's name. */
+		displayName: text("display_name"),
 		createdAt: integer("created_at").notNull(),
 	},
 	(t) => [index("idx_aliases_mailbox").on(t.mailboxId)],
@@ -441,6 +443,14 @@ export const REGISTRY_MIGRATIONS: readonly Migration[] = [
 				created_at INTEGER NOT NULL
 			);
 			CREATE INDEX idx_audit_created ON audit_log(created_at);
+		`,
+	},
+	{
+		version: 11,
+		name: "alias display names",
+		sql: `
+			-- An alias can send under its own name; empty means the mailbox's name.
+			ALTER TABLE aliases ADD COLUMN display_name TEXT;
 		`,
 	},
 ];

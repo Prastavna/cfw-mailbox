@@ -83,7 +83,12 @@ export class DemoWorld {
 
 	accessible(): MailboxAccess[] {
 		return [...this.mailboxes.values()]
-			.map((m) => ({ ...m.info, role: "owner" as const, aliases: this.aliasesFor(m.info.id) }))
+			.map((m) => ({
+				...m.info,
+				role: "owner" as const,
+				aliases: this.aliasesFor(m.info.id),
+				aliasNames: this.aliasNamesFor(m.info.id),
+			}))
 			.sort((a, b) => a.domain.localeCompare(b.domain) || a.address.localeCompare(b.address));
 	}
 
@@ -92,6 +97,12 @@ export class DemoWorld {
 			.filter((a) => a.mailboxId === mailboxId)
 			.map((a) => a.address)
 			.sort();
+	}
+
+	private aliasNamesFor(mailboxId: string): Record<string, string> {
+		const names: Record<string, string> = {};
+		for (const alias of this.aliases) if (alias.mailboxId === mailboxId && alias.displayName) names[alias.address] = alias.displayName;
+		return names;
 	}
 
 	mailbox(id: string): DemoMailbox {
@@ -147,7 +158,7 @@ export class DemoWorld {
 			.map((a) => ({ ...a }));
 	}
 
-	addAlias(raw: string, mailboxId: string): Alias {
+	addAlias(raw: string, mailboxId: string, displayName = ""): Alias {
 		const address = raw.trim().toLowerCase();
 		const domain = address.split("@")[1] ?? "";
 		if (!domain || !/^[^@\s]+@[^@\s]+$/.test(address)) throw new HttpError(400, "Invalid email address");
@@ -156,9 +167,20 @@ export class DemoWorld {
 		if (!mailbox) throw new HttpError(404, "Mailbox not found");
 		if (this.aliases.some((a) => a.address === address)) throw new HttpError(409, `${address} is already an alias`);
 		if ([...this.mailboxes.values()].some((m) => m.info.address === address)) throw new HttpError(409, `${address} already belongs to a mailbox`);
-		const alias: Alias = { address, mailboxId };
+		const alias: Alias = { address, mailboxId, displayName: displayName.trim().slice(0, 100) };
 		this.aliases.push(alias);
 		mailbox.store.aliases = this.aliasesFor(mailboxId);
+		mailbox.store.aliasNames = this.aliasNamesFor(mailboxId);
+		return { ...alias };
+	}
+
+	setAliasDisplayName(raw: string, displayName: string): Alias {
+		const address = raw.trim().toLowerCase();
+		const alias = this.aliases.find((a) => a.address === address);
+		if (!alias) throw new HttpError(404, "Alias not found");
+		alias.displayName = displayName.trim().slice(0, 100);
+		const mailbox = this.mailboxes.get(alias.mailboxId);
+		if (mailbox) mailbox.store.aliasNames = this.aliasNamesFor(alias.mailboxId);
 		return { ...alias };
 	}
 
@@ -168,7 +190,10 @@ export class DemoWorld {
 		if (!alias) throw new HttpError(404, "Alias not found");
 		this.aliases = this.aliases.filter((a) => a !== alias);
 		const mailbox = this.mailboxes.get(alias.mailboxId);
-		if (mailbox) mailbox.store.aliases = this.aliasesFor(alias.mailboxId);
+		if (mailbox) {
+			mailbox.store.aliases = this.aliasesFor(alias.mailboxId);
+			mailbox.store.aliasNames = this.aliasNamesFor(alias.mailboxId);
+		}
 	}
 
 	setCatchAll(rawDomain: string, mailboxId: string | null): Domain {
@@ -554,6 +579,7 @@ export class DemoWorld {
 	private addStore(info: Mailbox): DemoMailbox {
 		const store = new DemoMailbox(info.id, info.address, info.displayName);
 		store.aliases = this.aliasesFor(info.id);
+		store.aliasNames = this.aliasNamesFor(info.id);
 		store.onSent = (m) => this.afterSend(store, m);
 		this.mailboxes.set(info.id, { info, store });
 		return store;
@@ -620,8 +646,8 @@ export class DemoWorld {
 	private seedAliases() {
 		if (!this.mailboxes.has("mbx-alex")) return;
 		this.addAlias("me@example.com", "mbx-alex");
-		this.addAlias("invoices@example.com", "mbx-alex");
-		if (this.mailboxes.has("mbx-hello")) this.addAlias("partners@example.org", "mbx-hello");
+		this.addAlias("invoices@example.com", "mbx-alex", "Alex Billing");
+		if (this.mailboxes.has("mbx-hello")) this.addAlias("partners@example.org", "mbx-hello", "Hello Partnerships");
 		this.setCatchAll("example.com", "mbx-alex");
 	}
 

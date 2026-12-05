@@ -159,11 +159,26 @@ export class RegistryDO extends DurableObject<Env> {
 			.map((row) => row.address);
 	}
 
-	/** Every mailbox's aliases, in one query, keyed by mailbox ID. */
-	private aliasMap(): Map<string, string[]> {
-		const map = new Map<string, string[]>();
+	private aliasNames(mailboxId: string): Record<string, string> {
+		const names: Record<string, string> = {};
+		for (const row of this.db
+			.select({ address: aliases.address, displayName: aliases.displayName })
+			.from(aliases)
+			.where(eq(aliases.mailboxId, mailboxId))
+			.all()) {
+			if (row.displayName) names[row.address] = row.displayName;
+		}
+		return names;
+	}
+
+	/** Every mailbox's aliases and their names, in one query, keyed by mailbox ID. */
+	private aliasMap(): Map<string, { aliases: string[]; names: Record<string, string> }> {
+		const map = new Map<string, { aliases: string[]; names: Record<string, string> }>();
 		for (const row of this.db.select().from(aliases).orderBy(asc(aliases.address)).all()) {
-			map.set(row.mailboxId, [...(map.get(row.mailboxId) ?? []), row.address]);
+			const entry = map.get(row.mailboxId) ?? { aliases: [], names: {} };
+			entry.aliases.push(row.address);
+			if (row.displayName) entry.names[row.address] = row.displayName;
+			map.set(row.mailboxId, entry);
 		}
 		return map;
 	}
@@ -175,18 +190,18 @@ export class RegistryDO extends DurableObject<Env> {
 			.from(mailboxes)
 			.orderBy(asc(mailboxes.domain), asc(mailboxes.address))
 			.all()
-			.map((row) => toMailbox(row, aliasesByMailbox.get(row.id) ?? []));
+			.map((row) => toMailbox(row, aliasesByMailbox.get(row.id)?.aliases ?? [], aliasesByMailbox.get(row.id)?.names ?? {}));
 	}
 
 	async getMailbox(id: string): Promise<Mailbox | null> {
 		const row = this.mailboxRow(id);
-		return row ? toMailbox(row, this.aliasAddresses(row.id)) : null;
+		return row ? toMailbox(row, this.aliasAddresses(row.id), this.aliasNames(row.id)) : null;
 	}
 
 	/** Which mailbox owns this exact address, if any. Aliases are not mailboxes; see `resolveRecipient`. */
 	async resolveAddress(rawAddress: string): Promise<Mailbox | null> {
 		const row = this.db.select().from(mailboxes).where(eq(mailboxes.address, normalizeAddress(rawAddress))).get();
-		return row ? toMailbox(row, this.aliasAddresses(row.id)) : null;
+		return row ? toMailbox(row, this.aliasAddresses(row.id), this.aliasNames(row.id)) : null;
 	}
 
 	/**
@@ -198,12 +213,14 @@ export class RegistryDO extends DurableObject<Env> {
 		const { address } = splitSubaddress(rawAddress);
 
 		const exact = this.db.select().from(mailboxes).where(eq(mailboxes.address, address)).get();
-		if (exact) return { mailbox: toMailbox(exact, this.aliasAddresses(exact.id)), via: "mailbox", deliveredTo: address };
+		if (exact) {
+			return { mailbox: toMailbox(exact, this.aliasAddresses(exact.id), this.aliasNames(exact.id)), via: "mailbox", deliveredTo: address };
+		}
 
 		const alias = this.db.select().from(aliases).where(eq(aliases.address, address)).get();
 		if (alias) {
 			const row = this.mailboxRow(alias.mailboxId);
-			if (row) return { mailbox: toMailbox(row, this.aliasAddresses(row.id)), via: "alias", deliveredTo: address };
+			if (row) return { mailbox: toMailbox(row, this.aliasAddresses(row.id), this.aliasNames(row.id)), via: "alias", deliveredTo: address };
 		}
 
 		const domain = domainOf(address);
@@ -211,7 +228,7 @@ export class RegistryDO extends DurableObject<Env> {
 		const catchAllId = domainRow?.catchAllMailboxId;
 		if (catchAllId) {
 			const row = this.mailboxRow(catchAllId);
-			if (row) return { mailbox: toMailbox(row, this.aliasAddresses(row.id)), via: "catchall", deliveredTo: address };
+			if (row) return { mailbox: toMailbox(row, this.aliasAddresses(row.id), this.aliasNames(row.id)), via: "catchall", deliveredTo: address };
 		}
 		return null;
 	}
@@ -238,7 +255,7 @@ export class RegistryDO extends DurableObject<Env> {
 			}
 			return inserted;
 		});
-		return created ? ok(toMailbox(created, [])) : { ok: false, code: "conflict", message: `Mailbox ${address} already exists` };
+		return created ? ok(toMailbox(created, [], {})) : { ok: false, code: "conflict", message: `Mailbox ${address} already exists` };
 	}
 
 	async deleteMailbox(id: string): Promise<Result<null>> {
@@ -295,16 +312,17 @@ export class RegistryDO extends DurableObject<Env> {
 	// ---- Aliases and catch-all ---------------------------------------------
 
 	async listAliases(mailboxId?: string): Promise<Alias[]> {
-		const query = this.db.select({ address: aliases.address, mailboxId: aliases.mailboxId }).from(aliases);
-		return (
-			mailboxId
-				? query.where(eq(aliases.mailboxId, mailboxId)).orderBy(asc(aliases.address)).all()
-				: query.orderBy(asc(aliases.address)).all()
-		);
+		const query = this.db
+			.select({ address: aliases.address, mailboxId: aliases.mailboxId, displayName: aliases.displayName })
+			.from(aliases);
+		const rows = mailboxId
+			? query.where(eq(aliases.mailboxId, mailboxId)).orderBy(asc(aliases.address)).all()
+			: query.orderBy(asc(aliases.address)).all();
+		return rows.map((row) => ({ address: row.address, mailboxId: row.mailboxId, displayName: row.displayName ?? "" }));
 	}
 
 	/** A new address on a served domain that delivers to an existing mailbox. */
-	async createAlias(rawAddress: string, mailboxId: string): Promise<Result<Alias>> {
+	async createAlias(rawAddress: string, mailboxId: string, displayName = ""): Promise<Result<Alias>> {
 		const address = normalizeAddress(rawAddress);
 		const domain = domainOf(address);
 		if (!this.db.select().from(domains).where(eq(domains.domain, domain)).get()) {
@@ -314,15 +332,31 @@ export class RegistryDO extends DurableObject<Env> {
 		if (this.db.select({ id: mailboxes.id }).from(mailboxes).where(eq(mailboxes.address, address)).get()) {
 			return { ok: false, code: "conflict", message: `${address} already belongs to a mailbox` };
 		}
+		const name = displayName.trim().slice(0, 100);
 		const inserted = this.db
 			.insert(aliases)
-			.values({ address, mailboxId, createdAt: Date.now() })
+			.values({ address, mailboxId, displayName: name || null, createdAt: Date.now() })
 			.onConflictDoNothing()
 			.returning()
 			.get();
 		return inserted
-			? ok({ address: inserted.address, mailboxId: inserted.mailboxId })
+			? ok({ address: inserted.address, mailboxId: inserted.mailboxId, displayName: inserted.displayName ?? "" })
 			: { ok: false, code: "conflict", message: `${address} is already an alias` };
+	}
+
+	/** Changes the name messages from an alias carry; an empty name uses the mailbox's. */
+	async setAliasDisplayName(rawAddress: string, displayName: string): Promise<Result<Alias>> {
+		const address = normalizeAddress(rawAddress);
+		const name = displayName.trim().slice(0, 100);
+		const row = this.db
+			.update(aliases)
+			.set({ displayName: name || null })
+			.where(eq(aliases.address, address))
+			.returning()
+			.get();
+		return row
+			? ok({ address: row.address, mailboxId: row.mailboxId, displayName: row.displayName ?? "" })
+			: { ok: false, code: "not_found", message: "Alias not found" };
 	}
 
 	async deleteAlias(rawAddress: string): Promise<Result<null>> {
@@ -399,7 +433,11 @@ export class RegistryDO extends DurableObject<Env> {
 			.where(eq(mailboxMembers.userEmail, normalizeAddress(rawEmail)))
 			.orderBy(asc(mailboxes.domain), asc(mailboxes.address))
 			.all()
-			.map((row) => ({ ...row, aliases: aliasesByMailbox.get(row.id) ?? [] }));
+			.map((row) => ({
+				...row,
+				aliases: aliasesByMailbox.get(row.id)?.aliases ?? [],
+				aliasNames: aliasesByMailbox.get(row.id)?.names ?? {},
+			}));
 	}
 
 	/** The user's role on a mailbox, or null if they have no access. Admins are always owners. */
@@ -1255,8 +1293,12 @@ export interface ResolvedRecipient {
 	deliveredTo: string;
 }
 
-function toMailbox(row: typeof mailboxes.$inferSelect, aliases: string[]): Mailbox {
-	return { ...row, aliases: [...aliases].sort() };
+function toMailbox(
+	row: typeof mailboxes.$inferSelect,
+	aliases: string[],
+	aliasNames: Record<string, string> = {},
+): Mailbox {
+	return { ...row, aliases: [...aliases].sort(), aliasNames };
 }
 
 function toApiToken(row: typeof apiTokens.$inferSelect): ApiToken {

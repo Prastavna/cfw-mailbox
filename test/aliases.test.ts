@@ -223,6 +223,44 @@ describe("sending from an alias", () => {
 		expect(outbox).toHaveLength(1);
 		expect(outbox[0]!.from).toEqual({ name: mailbox.displayName, email: alias });
 	});
+
+	it("uses an alias's own display name, and falls back when it has none", async () => {
+		const mailbox = await makeMailbox();
+		const registry = getRegistry(env);
+		const alias = `billing-${crypto.randomUUID().slice(0, 6)}@${mailbox.domain}`;
+		const created = await registry.createAlias(alias, mailbox.id, "Billing Team");
+		if (!created.ok) throw new Error(created.message);
+		const named = created.value;
+		expect(named.displayName).toBe("Billing Team");
+		await send(`/api/mailboxes/${mailbox.id}/settings`, { undoSendSeconds: 0 }, "PATCH");
+
+		const me = await get<Me>("/api/me");
+		expect(me.mailboxes.find((m) => m.id === mailbox.id)?.aliasNames?.[alias]).toBe("Billing Team");
+
+		const draft = await (
+			await send(`/api/mailboxes/${mailbox.id}/drafts`, {
+				from: alias,
+				to: [{ name: "Bob", address: "bob@else.test" }],
+				subject: "Named alias",
+				html: "<p>Hi</p>",
+			})
+		).json<DraftDetail>();
+		expect((await send(`/api/mailboxes/${mailbox.id}/drafts/${draft.id}/send`, {})).status).toBe(200);
+		expect(outbox[0]!.from).toEqual({ name: "Billing Team", email: alias });
+
+		// The admin can rename it; a draft saved from the alias picks the new name up on send.
+		expect((await send(`/api/admin/aliases/${encodeURIComponent(alias)}`, { displayName: "Accounts" }, "PATCH")).status).toBe(200);
+		const renamed = await (
+			await send(`/api/mailboxes/${mailbox.id}/drafts`, {
+				from: alias,
+				to: [{ name: "Bob", address: "bob@else.test" }],
+				subject: "Renamed alias",
+				html: "<p>Hi</p>",
+			})
+		).json<DraftDetail>();
+		expect((await send(`/api/mailboxes/${mailbox.id}/drafts/${renamed.id}/send`, {})).status).toBe(200);
+		expect(outbox[1]!.from).toEqual({ name: "Accounts", email: alias });
+	});
 });
 
 describe("admin: aliases and catch-all", () => {
@@ -245,7 +283,7 @@ describe("admin: aliases and catch-all", () => {
 		expect(unserved.status).toBe(400);
 
 		const aliases = await get<Alias[]>(`/api/admin/aliases?mailboxId=${mailbox.id}`);
-		expect(aliases).toEqual([{ address: alias, mailboxId: mailbox.id }]);
+		expect(aliases).toEqual([{ address: alias, mailboxId: mailbox.id, displayName: "" }]);
 		expect((await registry.listAliases(other.id)).length).toBe(0);
 	});
 

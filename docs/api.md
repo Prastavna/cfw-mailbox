@@ -18,7 +18,8 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | GET/POST/DELETE | `/api/admin/domains[/:domain]` | admin |
 | GET | `/api/admin/domains/health` | admin: per-domain setup checks (mailbox count, aliases, catch-all, whether mail has actually arrived or been sent) |
 | PUT | `/api/admin/domains/:domain/catch-all` `{mailboxId \| null}` | admin (the mailbox must be on that domain) |
-| GET/POST | `/api/admin/aliases[?mailboxId=]` `{address, mailboxId}` | admin (aliases on a served domain; the address must not be a mailbox or another alias) |
+| GET/POST | `/api/admin/aliases[?mailboxId=]` `{address, mailboxId, displayName?}` | admin (aliases on a served domain; the address must not be a mailbox or another alias) |
+| PATCH | `/api/admin/aliases/:address` `{displayName}` | admin (the name messages from that alias carry; empty uses the mailbox's name) |
 | DELETE | `/api/admin/aliases/:address` | admin |
 | GET/POST/DELETE | `/api/admin/mailboxes[/:id]` | admin |
 | GET/PUT/DELETE | `/api/admin/mailboxes/:id/members[/:email]` | admin |
