@@ -6,6 +6,7 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 |---|---|---|
 | GET | `/api/health` | anyone; `{ok, version}` |
 | GET | `/api/me` | signed in (for a token: its email, mailboxes, each mailbox's `aliases`, and `isAdmin` from its scopes) |
+| GET | `/api/unified/threads?label=INBOX&cursor=&limit=` or `?q=…` | signed in: the inbox or a search merged across every mailbox the caller can open; rows carry `mailboxId`, `mailboxAddress` and `mailboxDisplayName` |
 | GET/POST | `/api/tokens` `{name, email, scopes, mailboxIds?, expiresInDays?}` | admin (or a token with the `admin` scope); the secret is in the `POST` response only |
 | DELETE | `/api/tokens/:id` | admin (or `admin` scope); revokes the token |
 | GET/POST | `/api/webhooks` `{name, url, events, mailboxIds?, enabled?}` | admin or `webhooks:manage`; the `POST` response contains the signing secret, shown once |

@@ -1,4 +1,4 @@
-import { BarChart3, BookUser, ChevronDown, ClipboardCheck, EllipsisVertical, Pencil, Plus, Settings, SlidersHorizontal } from "lucide-react";
+import { BarChart3, BookUser, ChevronDown, ClipboardCheck, EllipsisVertical, Inbox, Pencil, Plus, Settings, SlidersHorizontal } from "lucide-react";
 import { Suspense, useEffect, useState } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router";
 import { toast } from "sonner";
@@ -24,6 +24,8 @@ interface SidebarProps {
 	onCompose?: () => void;
 	/** A read-only delegate: no Compose button and no label editing. */
 	readOnly?: boolean;
+	/** More than one mailbox: offer the cross-mailbox inbox. */
+	allInboxes?: boolean;
 }
 
 const LABELS_COLLAPSED_KEY = "cfw-mailbox:labels-collapsed";
@@ -52,7 +54,7 @@ function UpdateDot({ kind, className }: { kind: "info" | "advisory"; className?:
 	);
 }
 
-export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onCompose, readOnly = false }: SidebarProps) {
+export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onCompose, readOnly = false, allInboxes = false }: SidebarProps) {
 	const userLabels = labels?.filter((l) => l.type === "user") ?? [];
 	const [dialog, setDialog] = useState<{ mode: "create" } | { mode: "edit"; label: Label } | null>(null);
 	const [removing, setRemoving] = useState<Label | null>(null);
@@ -206,6 +208,8 @@ export function Sidebar({ mailboxId, labels, collapsed, actions, onNavigate, onC
 					</Button>
 				)}
 			</div>
+
+			{allInboxes && item("/unified", "All inboxes", Inbox, 0)}
 
 			{primaryFolders.flatMap((f) => {
 				const row = folderRow(f);

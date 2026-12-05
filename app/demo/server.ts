@@ -35,6 +35,32 @@ export function createDemoServer(world: DemoWorld) {
 
 	on("GET", "/health", () => ({ ok: true }));
 	on("GET", "/me", (): Me => ({ email: world.user.email, isAdmin: true, mailboxes: world.accessible() }));
+	on("GET", "/unified/threads", ({ url }) => {
+		const label = url.searchParams.get("label") ?? "INBOX";
+		const query = url.searchParams.get("q") ?? "";
+		const cursor = url.searchParams.get("cursor") ?? undefined;
+		const limit = Number(url.searchParams.get("limit") ?? 50);
+		const tz = Number(url.searchParams.get("tz") ?? 0);
+		const pages = world.accessible().map((mailbox) => {
+			const store = world.mailbox(mailbox.id);
+			const page = query ? store.search(query, cursor, limit, tz) : store.listThreads(label, cursor, limit);
+			return { mailbox, page };
+		});
+		const merged = pages
+			.flatMap(({ mailbox, page }) =>
+				page.threads.map((thread) => ({
+					...thread,
+					mailboxId: mailbox.id,
+					mailboxAddress: mailbox.address,
+					mailboxDisplayName: mailbox.displayName,
+				})),
+			)
+			.sort((a, b) => b.lastMessageAt - a.lastMessageAt || b.id.localeCompare(a.id));
+		const threads = merged.slice(0, limit);
+		const last = threads.at(-1);
+		const more = merged.length > limit || pages.some(({ page }) => page.nextCursor !== null);
+		return { threads, nextCursor: last && more ? `${last.lastMessageAt}_${last.id}` : null };
+	});
 	// The demo has no upstream to check against: it is always the latest release.
 	on(
 		"GET",

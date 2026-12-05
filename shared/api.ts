@@ -192,6 +192,18 @@ export interface ThreadPage {
 	nextCursor: string | null;
 }
 
+/** A conversation in the cross-mailbox view, with the mailbox it belongs to. */
+export interface UnifiedThread extends ThreadSummary {
+	mailboxId: string;
+	mailboxAddress: string;
+	mailboxDisplayName: string;
+}
+
+export interface UnifiedThreadPage {
+	threads: UnifiedThread[];
+	nextCursor: string | null;
+}
+
 export interface AttachmentInfo {
 	id: string;
 	filename: string;

@@ -1,12 +1,12 @@
 import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import type { AuditEntry, DomainHealth, Me, Mailbox } from "../shared/api";
+import type { AuditEntry, DomainHealth, Me, Mailbox, UnifiedThreadPage } from "../shared/api";
 import { APP_VERSION } from "../shared/version";
 import { authenticate } from "../workers/auth/access";
 import { handleInbound } from "../workers/email/inbound";
 import { getMailbox } from "../workers/mailbox/MailboxDO";
 import { getRegistry } from "../workers/registry/RegistryDO";
-import { eml, inbound } from "./helpers";
+import { eml, inbound, makeMailbox } from "./helpers";
 
 const BASE = "http://localhost";
 
@@ -154,6 +154,38 @@ describe("admin: domain health", () => {
 		expect((await post(`/api/admin/domains/${domain}/catch-all`, { mailboxId: mailbox.id }, "PUT")).status).toBe(200);
 		health = await find();
 		expect(health.checks.find((c) => c.id === "catch_all")).toMatchObject({ state: "ok", detail: `Goes to ${mailbox.address}.` });
+	});
+});
+
+describe("unified inbox and search", () => {
+	it("merges accessible mailboxes, searches them, and pages without gaps", async () => {
+		const first = await makeMailbox();
+		const second = await makeMailbox();
+		const deliver = async (mb: Mailbox, messageId: string, subject: string) => {
+			const { message } = inbound(eml({ to: mb.address, messageId, subject, text: subject }), mb.address);
+			await handleInbound(message, env);
+		};
+		await deliver(first, "uni-1@sender.test", "Unified alpha");
+		await deliver(second, "uni-2@sender.test", "Unified beta");
+
+		const page = await (await call("/api/unified/threads?label=INBOX&limit=50")).json<UnifiedThreadPage>();
+		const ours = page.threads.filter((t) => t.mailboxId === first.id || t.mailboxId === second.id);
+		expect(ours).toHaveLength(2);
+		expect(new Set(ours.map((t) => t.mailboxId))).toEqual(new Set([first.id, second.id]));
+		expect(ours.find((t) => t.mailboxId === second.id)).toMatchObject({ mailboxAddress: second.address, subject: "Unified beta" });
+
+		const search = await (
+			await call(`/api/unified/threads?q=${encodeURIComponent("subject:Unified")}&limit=50`)
+		).json<UnifiedThreadPage>();
+		expect(search.threads.filter((t) => t.mailboxId === first.id || t.mailboxId === second.id)).toHaveLength(2);
+
+		const one = await (await call("/api/unified/threads?label=INBOX&limit=1")).json<UnifiedThreadPage>();
+		expect(one.threads).toHaveLength(1);
+		expect(one.nextCursor).not.toBeNull();
+		const two = await (
+			await call(`/api/unified/threads?label=INBOX&limit=1&cursor=${encodeURIComponent(one.nextCursor!)}`)
+		).json<UnifiedThreadPage>();
+		expect(two.threads[0]?.id).not.toBe(one.threads[0]?.id);
 	});
 });
 

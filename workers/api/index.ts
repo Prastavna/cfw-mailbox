@@ -33,6 +33,7 @@ import {
 	type SendResult,
 	type ThreadDetail,
 	type ThreadPage,
+	type UnifiedThreadPage,
 	UNDO_SEND_CHOICES,
 } from "../../shared/api";
 import { addressInDomains, domainOf, isValidAddress, isValidDomain, normalizeAddress } from "../../shared/address";
@@ -479,6 +480,55 @@ api.get("/me", async (c) => {
 			...mailbox,
 			trackingByDefault: addressInDomains(mailbox.address, c.env.TRACK_BY_DEFAULT_DOMAINS),
 		})),
+	});
+});
+
+// ---- One view over every mailbox the caller can open -----------------------
+
+/**
+ * The inbox (or a search) across every accessible mailbox. Each mailbox is
+ * asked for the same keyset cursor and page size, the answers are merged by
+ * `last_message_at`, and the last row taken becomes the next cursor. A mailbox
+ * with more rows behind its cursor just answers the next request.
+ */
+api.get("/unified/threads", async (c) => {
+	const query = ListThreadsQuery.safeParse(c.req.query());
+	if (!query.success) throw new HttpError(400, query.error.issues.map((i) => i.message).join("; "));
+	const { label, q, tz, cursor, limit } = query.data;
+	const identity = c.get("identity");
+	const isAdmin = isAdminPerson(identity, adminEmails(c.env));
+	const entries = (await getRegistry(c.env).mailboxesFor(identity.email, isAdmin)).filter((mailbox) =>
+		canUseMailbox(identity, mailbox.id),
+	);
+	if (!entries.length) return c.json<UnifiedThreadPage>({ threads: [], nextCursor: null });
+
+	const pages = await Promise.all(
+		entries.map(async (entry) => {
+			const stub = getMailbox(c.env, entry.id);
+			const page =
+				q !== undefined
+					? await stub.search({ query: q, cursor, limit, tzOffsetMinutes: tz })
+					: ({ ok: true, value: await stub.listThreads({ labelId: label, cursor, limit }) } as const);
+			if (!page.ok) throw new HttpError(400, page.message);
+			return { entry, page: page.value };
+		}),
+	);
+	const merged = pages
+		.flatMap(({ entry, page }) =>
+			page.threads.map((thread) => ({
+				...thread,
+				mailboxId: entry.id,
+				mailboxAddress: entry.address,
+				mailboxDisplayName: entry.displayName,
+			})),
+		)
+		.sort((a, b) => b.lastMessageAt - a.lastMessageAt || b.id.localeCompare(a.id));
+	const threads = merged.slice(0, limit);
+	const last = threads.at(-1);
+	const hasMore = merged.length > limit || pages.some(({ page }) => page.nextCursor !== null);
+	return c.json<UnifiedThreadPage>({
+		threads,
+		nextCursor: last && hasMore ? `${last.lastMessageAt}_${last.id}` : null,
 	});
 });
 
