@@ -774,8 +774,14 @@ export const SCOPE_INFO: Record<Scope, { name: string; description: string }> = 
 	"mail:read": { name: "Read mail", description: "List, search and open conversations, attachments and exports." },
 	"mail:send": { name: "Send", description: "Send drafts and compose-and-send. Sends may wait for approval." },
 	"mail:draft": { name: "Drafts", description: "Create, edit, attach to and discard drafts." },
-	"mail:organize": { name: "Organise", description: "Labels, filters, blocked senders, snooze and message changes." },
-	"mailboxes:manage": { name: "Mailbox settings", description: "Change the mailbox's settings, labels, filters and address book." },
+	"mail:organize": {
+		name: "Organise",
+		description: "Labels, filters, blocked senders, snooze and message changes. Not mailbox settings, the agent-send approval policy, or forwarding mail out.",
+	},
+	"mailboxes:manage": {
+		name: "Mailbox settings",
+		description: "Change the mailbox's settings and approval policy, forward incoming mail out, and manage labels, filters and the address book.",
+	},
 	"webhooks:manage": { name: "Webhooks", description: "Manage webhook endpoints and delivery logs." },
 	admin: { name: "Administration", description: "Manage API tokens, domains, mailboxes and members." },
 };

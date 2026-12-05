@@ -122,6 +122,36 @@ describe("API tokens", () => {
 		expect(sendDenied.status).toBe(403);
 	});
 
+	it("keeps mailbox settings and outbound forwarding behind mailboxes:manage", async () => {
+		const mb = await makeMailbox();
+		const api = `/api/mailboxes/${mb.id}`;
+		const organiser = await newToken({ name: "Organiser", scopes: ["mail:organize"], mailboxIds: [mb.id] });
+		const auth = { ...asToken(organiser.token), "content-type": "application/json" };
+		expect(
+			(await call(`${api}/settings`, { method: "PATCH", headers: auth, body: JSON.stringify({ agentSend: "auto" }) })).status,
+		).toBe(403);
+		expect(
+			(
+				await call(`${api}/filters`, {
+					method: "POST",
+					headers: auth,
+					body: JSON.stringify({ query: "from:news@example.test", actions: { forwardTo: "archive@else.test" } }),
+				})
+			).status,
+		).toBe(403);
+
+		const manager = await newToken({ name: "Manager", scopes: ["mailboxes:manage"], mailboxIds: [mb.id] });
+		expect(
+			(
+				await call(`${api}/settings`, {
+					method: "PATCH",
+					headers: { ...asToken(manager.token), "content-type": "application/json" },
+					body: JSON.stringify({ agentSend: "auto" }),
+				})
+			).status,
+		).toBe(200);
+	});
+
 	it("keeps a token inside its mailboxes", async () => {
 		const mine = await makeMailbox();
 		const other = await makeMailbox();

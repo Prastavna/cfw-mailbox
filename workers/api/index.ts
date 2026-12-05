@@ -577,6 +577,8 @@ type Requirement = { any: Scope[] } | "deny";
 const READ: Requirement = { any: ["mail:read"] };
 const DRAFT: Requirement = { any: ["mail:draft"] };
 const ORGANISE: Requirement = { any: ["mail:organize", "mailboxes:manage"] };
+/** Changing how the mailbox itself behaves, including who may send and where mail is forwarded. */
+const MANAGE: Requirement = { any: ["mailboxes:manage"] };
 
 /**
  * An explicit table, not a default-allow: a route added later is closed to
@@ -601,6 +603,9 @@ export function requiredScopes(method: string, path: string): Requirement {
 			return DRAFT;
 		}
 		if (suffix === "/imports" || suffix.startsWith("/imports/")) return ORGANISE;
+		// Mailbox settings decide the approval policy and other people's powers,
+		// so they are not part of the ordinary organise grant.
+		if (suffix === "/settings" || suffix.startsWith("/settings/")) return MANAGE;
 		// The AI assistant only reads mail, even though its requests are POSTs.
 		if (suffix === "/ai" || suffix.startsWith("/ai/")) return READ;
 		if (
@@ -612,7 +617,6 @@ export function requiredScopes(method: string, path: string): Requirement {
 				"/blocked-senders",
 				"/screener",
 				"/address-book",
-				"/settings",
 			].some((prefix) => suffix === prefix || suffix.startsWith(`${prefix}/`))
 		) {
 			return ORGANISE;
@@ -1547,10 +1551,23 @@ async function checkFilterAssignee(c: Context<AppEnv>, actions: FilterActions): 
 	}
 	actions.assignTo = assignee;
 }
+
+/**
+ * Sending a copy of incoming mail to an outside address is an egress decision,
+ * not ordinary organisation: keep it behind the mailbox-settings scope.
+ */
+function checkFilterForwarding(c: Context<AppEnv>, actions?: FilterActions): void {
+	if (!actions?.forwardTo) return;
+	if (!hasScope(c.get("identity"), "mailboxes:manage")) {
+		throw new HttpError(403, "Forwarding mail out of the mailbox needs the mailboxes:manage scope");
+	}
+}
+
 mailbox.post("/filters", async (c) => {
 	const { query, actions, applyToExisting } = await parseBody(c.req.raw, FilterBody);
 	const mailboxId = c.req.param("mailboxId")!;
 	await checkFilterAssignee(c, actions);
+	checkFilterForwarding(c, actions);
 	const result = unwrap(
 		await mailboxStub(c).createFilter(query, actions, applyToExisting, c.get("identity").email),
 	);
@@ -1565,7 +1582,10 @@ mailbox.post("/filters", async (c) => {
 mailbox.patch("/filters/:filterId", async (c) => {
 	const body = await parseBody(c.req.raw, UpdateFilterBody);
 	const mailboxId = c.req.param("mailboxId")!;
-	if (body.actions) await checkFilterAssignee(c, body.actions);
+	if (body.actions) {
+		await checkFilterAssignee(c, body.actions);
+		checkFilterForwarding(c, body.actions);
+	}
 	const filter = unwrap(await mailboxStub(c).updateFilter(c.req.param("filterId"), body));
 	await audit(c, "filter.updated", filter.id, {
 		mailboxId,
