@@ -75,6 +75,7 @@ import {
 	MAX_IMPORT_MESSAGE_BYTES,
 	MAX_IMPORT_ZIP_BYTES,
 	nextMboxMessage,
+	ZipEntryTooLargeError,
 	type ImportReader,
 } from "../email/import";
 import { adminEmails } from "../auth/access";
@@ -1076,8 +1077,9 @@ export class MailboxDO extends DurableObject<Env> {
 			let content: Uint8Array;
 			try {
 				content = inflateZipEntry(zip, entry);
-			} catch {
-				counters.failed++;
+			} catch (err) {
+				if (err instanceof ZipEntryTooLargeError) counters.skipped++;
+				else counters.failed++;
 				this.writeImportProgress(row.id, index, counters);
 				continue;
 			}

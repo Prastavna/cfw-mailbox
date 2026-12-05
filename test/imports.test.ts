@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { CreateImportResponse, ImportJob, Label, ThreadDetail, ThreadPage } from "../shared/api";
 import { api } from "../workers/api";
 import { handleInbound } from "../workers/email/inbound";
-import { emailEntryName, listZipEntries, mapImportLabels } from "../workers/email/import";
+import { emailEntryName, inflateZipEntry, listZipEntries, mapImportLabels, ZipEntryTooLargeError } from "../workers/email/import";
 import { fromLine, prepareMboxMessage } from "../workers/email/mbox";
 import { getMailbox } from "../workers/mailbox/MailboxDO";
 import { getRegistry } from "../workers/registry/RegistryDO";
@@ -402,6 +402,16 @@ describe("import helpers", () => {
 		expect(emailEntryName("folder/")).toBeNull();
 		expect(emailEntryName("folder/readme.txt")).toBeNull();
 		expect(emailEntryName("folder/ok.eml")).toBe("ok.eml");
+	});
+
+	it("bounds inflation by the real stream rather than the declared size", () => {
+		const zip = zipSync({ "big.eml": new Uint8Array(5 * 1024 * 1024) });
+		const entry = listZipEntries(zip)[0]!;
+		// The central directory is attacker-controlled: claim a tiny entry.
+		expect(() => inflateZipEntry(zip, { ...entry, uncompressedSize: 1024 }, 1024)).toThrow(ZipEntryTooLargeError);
+
+		const small = zipSync({ "ok.eml": encode("hello") });
+		expect(new TextDecoder().decode(inflateZipEntry(small, listZipEntries(small)[0]!, 1024))).toBe("hello");
 	});
 
 	it("maps Gmail labels and defaults a bare message to the Inbox", () => {

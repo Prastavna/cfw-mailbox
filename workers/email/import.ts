@@ -191,11 +191,37 @@ export function emailEntryName(raw: string): string | null {
 	return base;
 }
 
-export function inflateZipEntry(zip: Uint8Array, entry: ZipEntryInfo): Uint8Array {
+/** Inflating past the per-message cap is a skipped entry, not a failed import. */
+export class ZipEntryTooLargeError extends Error {
+	constructor() {
+		super("This entry is larger than the import limit");
+		this.name = "ZipEntryTooLargeError";
+	}
+}
+
+/**
+ * Decompresses one entry without trusting its central-directory size. The
+ * declared `uncompressedSize` is only a hint an attacker controls, so the
+ * inflater writes into a buffer capped at `maxBytes + 1`: fflate truncates to
+ * the supplied buffer, and a full buffer means the real stream exceeded the cap.
+ */
+export function inflateZipEntry(
+	zip: Uint8Array,
+	entry: ZipEntryInfo,
+	maxBytes: number = MAX_IMPORT_MESSAGE_BYTES,
+): Uint8Array {
 	if (entry.encrypted) throw new Error("This entry is encrypted");
 	const data = zip.subarray(entry.compressedOffset, entry.compressedOffset + entry.compressedSize);
-	if (entry.compression === 0) return data.slice();
-	if (entry.compression === 8) return inflateSync(data);
+	if (entry.compression === 0) {
+		if (data.byteLength > maxBytes) throw new ZipEntryTooLargeError();
+		return data.slice();
+	}
+	if (entry.compression === 8) {
+		const out = new Uint8Array(maxBytes + 1);
+		const result = inflateSync(data, { out });
+		if (result.byteLength > maxBytes) throw new ZipEntryTooLargeError();
+		return result;
+	}
 	throw new Error(`Unsupported ZIP compression (${entry.compression})`);
 }
 
