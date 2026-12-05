@@ -224,6 +224,74 @@ describe("mailbox activity notifications", () => {
 		});
 	});
 
+	it("tells the assignee, and only them, when a conversation is handed over", async () => {
+		const mb = await makeMailbox();
+		const member = "sam@example.test";
+		const browser = await fakeBrowser();
+		const registry = getRegistry(env);
+		await registry.setMember(mb.id, member, "member");
+		await registry.savePushSubscription(member, { endpoint: browser.subscription.endpoint, ...browser.subscription.keys }, [mb.id]);
+
+		const { message } = inbound(eml({ to: mb.address, subject: "Handover", text: "Please take this" }), mb.address);
+		await handleInbound(message, env);
+		const thread = (await (await call(`/api/mailboxes/${mb.id}/threads?label=INBOX`)).json<ThreadPage>()).threads[0]!;
+		sent = [];
+
+		expect((await send(`/api/mailboxes/${mb.id}/threads/${thread.id}/assign`, { to: member.toUpperCase() })).status).toBe(200);
+		expect(sent).toHaveLength(1);
+		expect(sent[0]!.url).toBe(browser.subscription.endpoint);
+		expect(JSON.parse(await browser.decrypt(sent[0]!.body))).toMatchObject({
+			type: "assignment",
+			mailboxId: mb.id,
+			mailboxAddress: mb.address,
+			threadId: thread.id,
+			title: "Handover",
+			body: "admin assigned this conversation to you.",
+		});
+		expect(sent[0]!.headers.get("topic")).toBe(`assign-${thread.id}`.slice(0, 32));
+
+		// Handing it to the same person again, or taking it yourself, is quiet.
+		await send(`/api/mailboxes/${mb.id}/threads/${thread.id}/assign`, { to: member });
+		expect(sent).toHaveLength(1);
+		await send(`/api/mailboxes/${mb.id}/threads/${thread.id}/assign`, { to: TEST_ADMIN });
+		expect(sent).toHaveLength(1);
+	});
+
+	it("tells only the people a note mentions", async () => {
+		const mb = await makeMailbox();
+		const sam = "sam@example.test";
+		const ada = "ada@example.test";
+		const samBrowser = await fakeBrowser();
+		const adaBrowser = await fakeBrowser();
+		const registry = getRegistry(env);
+		await registry.setMember(mb.id, sam, "member");
+		await registry.setMember(mb.id, ada, "member");
+		await registry.savePushSubscription(sam, { endpoint: samBrowser.subscription.endpoint, ...samBrowser.subscription.keys }, [mb.id]);
+		await registry.savePushSubscription(ada, { endpoint: adaBrowser.subscription.endpoint, ...adaBrowser.subscription.keys }, [mb.id]);
+
+		const { message } = inbound(eml({ to: mb.address, subject: "Notes", text: "Context" }), mb.address);
+		await handleInbound(message, env);
+		const thread = (await (await call(`/api/mailboxes/${mb.id}/threads?label=INBOX`)).json<ThreadPage>()).threads[0]!;
+		sent = [];
+
+		expect(
+			(await send(`/api/mailboxes/${mb.id}/threads/${thread.id}/notes`, { body: "@sam can you take this?", mentions: [sam] })).status,
+		).toBe(201);
+		expect(sent).toHaveLength(1);
+		expect(sent[0]!.url).toBe(samBrowser.subscription.endpoint);
+		expect(JSON.parse(await samBrowser.decrypt(sent[0]!.body))).toMatchObject({
+			type: "mention",
+			threadId: thread.id,
+			title: "admin mentioned you",
+			body: "Notes\n@sam can you take this?",
+		});
+
+		// Mentioning yourself is a note, not a notification.
+		sent = [];
+		await send(`/api/mailboxes/${mb.id}/threads/${thread.id}/notes`, { body: "Note to self", mentions: [TEST_ADMIN] });
+		expect(sent).toHaveLength(0);
+	});
+
 	it("notifies subscribers when a token's send needs approval, and emits a webhook event", async () => {
 		const mb = await makeMailbox();
 		const browser = await fakeBrowser();

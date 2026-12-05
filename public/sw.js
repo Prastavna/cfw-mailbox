@@ -220,6 +220,17 @@ function notificationFor(data) {
 			},
 		};
 	}
+	if (data?.type === "assignment" || data?.type === "mention") {
+		return {
+			title: String(data.title || (data.type === "mention" ? "You were mentioned" : "Assigned to you")),
+			options: {
+				body: String(data.body ?? ""),
+				// One notification per conversation, whichever teammate it came from.
+				tag: `${data.type === "mention" ? "mention" : "assign"}:${data.threadId}`,
+				data: { url: `/mail/${encodeURIComponent(data.mailboxId)}/inbox/${encodeURIComponent(data.threadId)}` },
+			},
+		};
+	}
 	return {
 		title: String(data?.title || "Mail"),
 		options: { body: String(data?.body ?? ""), tag: "test", data: { url: "/" } },

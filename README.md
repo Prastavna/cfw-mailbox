@@ -26,7 +26,7 @@ Self-hosted, Gmail-style webmail that runs entirely on your own Cloudflare accou
 - Address book with vCard import and export, and recipient suggestions from your contacts and mail history
 - Trash and Spam empty themselves after 30 days; download any mailbox as mbox
 - **Import** old mail from an mbox (Google Takeout), a single `.eml` or a zip of `.eml` files, with upload progress, pause/resume and duplicate-safe re-runs
-- **Team triage** for shared mailboxes: assign a conversation to a member, keep internal notes beside it, and find your work under **Assigned to me**
+- **Team triage** for shared mailboxes: assign a conversation to a member, keep internal notes beside it with `@mentions` that reach the person, and find your work under **Assigned to me**
 - **Scheduled point-in-time snapshots** of every mailbox, configurable from Advanced → Backups, with an in-app merge restore and a downloadable ZIP; an **activity log** covers settings, filters, imports, exports, downloads and failed admin actions, with filters and CSV/JSON export
 - Installable app with new-mail, snooze and approval notifications, offline reading and swipe actions on phones
 - Light, dark or follow-the-OS theme, picked from the top bar and remembered per browser

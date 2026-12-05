@@ -7,6 +7,7 @@ import {
 	MAILBOX_BACKUP_FORMAT,
 	SCHEDULE_MARGIN_MS,
 	SEND_LIMITS,
+	THREAD_MENTIONS_MAX,
 	THREAD_NOTES_MAX,
 	THREAD_NOTE_MAX_LENGTH,
 	type ApprovalDetail,
@@ -98,7 +99,7 @@ import {
 import type { WebhookEvent, WebhookEventData, WebhookEventDetail, WebhookEventType, WebhookFolder } from "../../shared/webhooks";
 import { DELIVERY_WEBHOOK_TYPES } from "../webhooks/delivery";
 import { webhookEnqueue } from "../webhooks/registry-client";
-import { notifyApproval, notifySnoozed } from "../push/notify";
+import { notifyApproval, notifyAssignment, notifyMention, notifySnoozed } from "../push/notify";
 
 /** Everything needed to store one message. Blobs are already in R2. */
 export interface IngestInput {
@@ -350,6 +351,16 @@ function hiddenLabelsFor(labelId: string): string[] {
 	if (labelId === SystemLabel.SCREENER) return [SystemLabel.TRASH, SystemLabel.SPAM];
 	if (labelId === SystemLabel.SPAM) return [SystemLabel.TRASH, SystemLabel.SCREENER];
 	return [SystemLabel.TRASH, SystemLabel.SPAM, SystemLabel.SCREENER];
+}
+
+/** The addresses stored in a note's `mentions` column, tolerating old or broken rows. */
+function parseMentions(raw: string): string[] {
+	try {
+		const parsed = JSON.parse(raw) as unknown;
+		return Array.isArray(parsed) ? parsed.filter((value): value is string => typeof value === "string") : [];
+	} catch {
+		return [];
+	}
 }
 
 /** The one-word folder an outbox event reports for a message's labels. */
@@ -1856,8 +1867,8 @@ export class MailboxDO extends DurableObject<Env> {
 			: [];
 		const engagement = this.deliveryEngagement(threadId);
 		const notes = this.sql
-			.exec<{ id: string; thread_id: string; author: string; body: string; created_at: number }>(
-				"SELECT id, thread_id, author, body, created_at FROM thread_notes WHERE thread_id = ? ORDER BY created_at, id",
+			.exec<{ id: string; thread_id: string; author: string; body: string; mentions: string; created_at: number }>(
+				"SELECT id, thread_id, author, body, mentions, created_at FROM thread_notes WHERE thread_id = ? ORDER BY created_at, id",
 				threadId,
 			)
 			.toArray()
@@ -1866,6 +1877,7 @@ export class MailboxDO extends DurableObject<Env> {
 				threadId: note.thread_id,
 				author: note.author,
 				body: note.body,
+				mentions: parseMentions(note.mentions),
 				createdAt: note.created_at,
 			}));
 
@@ -1929,45 +1941,82 @@ export class MailboxDO extends DurableObject<Env> {
 	 * has to exist and belong to the mailbox.
 	 */
 	async assignThread(threadId: string, to: string | null, actor: string): Promise<Result<AssignThreadResult>> {
-		const thread = this.sql.exec<{ id: string }>("SELECT id FROM threads WHERE id = ?", threadId).toArray()[0];
+		const thread = this.sql
+			.exec<{ id: string; subject: string; assigned_to: string | null }>(
+				"SELECT id, subject, assigned_to FROM threads WHERE id = ?",
+				threadId,
+			)
+			.toArray()[0];
 		if (!thread) return fail("not_found", "Conversation not found");
 		const assignee = to === null ? null : normalizeAddress(to);
+		const by = normalizeAddress(actor);
 		this.sql.exec(
 			"UPDATE threads SET assigned_to = ?, assigned_at = ?, assigned_by = ? WHERE id = ?",
 			assignee,
 			assignee === null ? null : Date.now(),
-			assignee === null ? null : normalizeAddress(actor),
+			assignee === null ? null : by,
 			threadId,
 		);
 		this.broadcast({ type: "threads.changed", threadIds: [threadId] });
+		// The new owner hears about it; taking your own conversation, or moving it
+		// between two other people, does not need a notification.
+		if (assignee !== null && assignee !== by && assignee !== thread.assigned_to) {
+			const subject = thread.subject ?? "";
+			this.broadcast({ type: "thread.assigned", threadId, subject, to: assignee, by });
+			const mailboxId = this.ctx.id.name;
+			const own = await this.ownAddresses();
+			if (mailboxId && own) {
+				await notifyAssignment(this.env, { id: mailboxId, address: own.address }, { threadId, subject, by }, assignee);
+			}
+		}
 		return ok({ threadId, assignedTo: assignee });
 	}
 
-	/** Adds a plain-text internal note, visible to everyone who can open the mailbox. */
-	async addThreadNote(threadId: string, author: string, body: string): Promise<Result<ThreadNote>> {
+	/** Adds a plain-text internal note for the mailbox's owners and members. */
+	async addThreadNote(threadId: string, author: string, body: string, mentions: string[] = []): Promise<Result<ThreadNote>> {
 		const text = body.trim();
 		if (!text) return fail("invalid", "A note can't be empty");
 		if (text.length > THREAD_NOTE_MAX_LENGTH) return fail("invalid", `A note can be at most ${THREAD_NOTE_MAX_LENGTH} characters`);
-		const thread = this.sql.exec<{ id: string }>("SELECT id FROM threads WHERE id = ?", threadId).toArray()[0];
+		const thread = this.sql
+			.exec<{ id: string; subject: string }>("SELECT id, subject FROM threads WHERE id = ?", threadId)
+			.toArray()[0];
 		if (!thread) return fail("not_found", "Conversation not found");
 		const count = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM thread_notes WHERE thread_id = ?", threadId).one().n;
 		if (count >= THREAD_NOTES_MAX) return fail("conflict", `A conversation can hold at most ${THREAD_NOTES_MAX} notes`);
+		const named = [...new Set(mentions.map((address) => normalizeAddress(address)).filter(Boolean))].slice(0, THREAD_MENTIONS_MAX);
+		const me = normalizeAddress(author);
 		const note: ThreadNote = {
 			id: `note_${crypto.randomUUID()}`,
 			threadId,
-			author: normalizeAddress(author),
+			author: me,
 			body: text,
+			mentions: named,
 			createdAt: Date.now(),
 		};
 		this.sql.exec(
-			"INSERT INTO thread_notes (id, thread_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)",
+			"INSERT INTO thread_notes (id, thread_id, author, body, mentions, created_at) VALUES (?, ?, ?, ?, ?, ?)",
 			note.id,
 			note.threadId,
 			note.author,
 			note.body,
+			JSON.stringify(note.mentions),
 			note.createdAt,
 		);
 		this.broadcast({ type: "threads.changed", threadIds: [threadId] });
+		const recipients = named.filter((address) => address !== me);
+		if (recipients.length) {
+			this.broadcast({ type: "thread.mentioned", threadId, subject: thread.subject ?? "", to: recipients, by: me });
+			const mailboxId = this.ctx.id.name;
+			const own = await this.ownAddresses();
+			if (mailboxId && own) {
+				await notifyMention(
+					this.env,
+					{ id: mailboxId, address: own.address },
+					{ threadId, subject: thread.subject ?? "", by: me, note: note.body },
+					recipients,
+				);
+			}
+		}
 		return ok(note);
 	}
 

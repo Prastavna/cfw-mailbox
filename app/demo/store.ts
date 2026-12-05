@@ -118,6 +118,8 @@ export interface StoredNote {
 	threadId: string;
 	author: string;
 	body: string;
+	/** Members named with @; the demo has no push service to notify them. */
+	mentions: string[];
 	createdAt: number;
 }
 
@@ -405,12 +407,20 @@ export class DemoMailbox {
 		this.changed([threadId]);
 	}
 
-	addThreadNote(threadId: string, author: string, body: string): StoredNote {
+	addThreadNote(threadId: string, author: string, body: string, mentions: string[] = []): StoredNote {
 		const thread = this.threads.get(threadId);
 		if (!thread) throw new HttpError(404, "Conversation not found");
 		const text = body.trim();
 		if (!text) throw new HttpError(400, "A note can't be empty");
-		const note = { id: `note-${uid().slice(0, 8)}`, threadId, author: author.trim().toLowerCase(), body: text, createdAt: Date.now() };
+		const named = [...new Set(mentions.map((address) => address.trim().toLowerCase()).filter(Boolean))];
+		const note = {
+			id: `note-${uid().slice(0, 8)}`,
+			threadId,
+			author: author.trim().toLowerCase(),
+			body: text,
+			mentions: named,
+			createdAt: Date.now(),
+		};
 		thread.notes.push(note);
 		this.changed([threadId]);
 		return note;

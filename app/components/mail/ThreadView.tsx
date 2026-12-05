@@ -302,6 +302,7 @@ export function ThreadView({ mailboxId, mailboxAddress, threadId, backHref, curr
 											mailboxId={mailboxId}
 											threadId={threadId}
 											notes={data.notes}
+											members={members}
 											me={viewer.email}
 											canModerate={mailbox.role === "owner"}
 											readOnly={readOnly}

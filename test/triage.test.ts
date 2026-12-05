@@ -129,6 +129,32 @@ describe("team triage", () => {
 		expect((await get<ThreadDetail>(`${apiPath}/threads/${thread.id}`)).notes.map((n) => n.body)).toEqual(["Owner note"]);
 	});
 
+	it("mentions only people who can read the note", async () => {
+		const { mb, apiPath, thread } = await setup();
+		await share(mb.id);
+
+		// A mention must name a member or an administrator, never a viewer.
+		expect((await send(`${apiPath}/threads/${thread.id}/notes`, { body: "@viewer hello", mentions: [VIEWER] }, "POST", MEMBER)).status).toBe(400);
+		expect(
+			(await send(`${apiPath}/threads/${thread.id}/notes`, { body: "@stranger hello", mentions: ["stranger@example.test"] }, "POST", MEMBER)).status,
+		).toBe(400);
+
+		const created = await send(
+			`${apiPath}/threads/${thread.id}/notes`,
+			{ body: "@member and @admin, please look", mentions: [MEMBER.toUpperCase(), env.DEV_USER_EMAIL, MEMBER] },
+			"POST",
+			env.DEV_USER_EMAIL,
+		);
+		expect(created.status, await created.clone().text()).toBe(201);
+		const note = await created.json<ThreadNote>();
+		// Deduplicated and lower-cased, in the order they were named.
+		expect(note.mentions).toEqual([MEMBER, env.DEV_USER_EMAIL]);
+
+		// Mentions travel with the note, and a viewer still sees no notes at all.
+		expect((await get<ThreadDetail>(`${apiPath}/threads/${thread.id}`, MEMBER)).notes.at(-1)!.mentions).toEqual([MEMBER, env.DEV_USER_EMAIL]);
+		expect((await get<ThreadDetail>(`${apiPath}/threads/${thread.id}`, VIEWER)).notes).toEqual([]);
+	});
+
 	it("clears work assigned to someone who loses the mailbox or becomes a viewer", async () => {
 		const { mb, apiPath, thread } = await setup();
 		await share(mb.id);

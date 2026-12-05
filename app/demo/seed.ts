@@ -54,7 +54,7 @@ export interface SeedThread {
 	/** A member who already owns this conversation in the demo. */
 	assignedTo?: string;
 	/** Internal notes, oldest first. */
-	notes?: { author: string; body: string; hoursAgo?: number }[];
+	notes?: { author: string; body: string; hoursAgo?: number; mentions?: string[] }[];
 	messages: SeedMessage[];
 }
 
@@ -623,7 +623,8 @@ const support: SeedMailbox = {
 			notes: [
 				{
 					author: "tom@example.com",
-					body: "The TXT record looks right in the public zone. Can you check the dashboard from your side before we ask Ravi to change anything?",
+					body: "@sofia The TXT record looks right in the public zone. Can you check the dashboard from your side before we ask Ravi to change anything?",
+					mentions: ["sofia@example.com"],
 					hoursAgo: 1,
 				},
 			],

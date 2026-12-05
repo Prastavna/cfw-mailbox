@@ -20,11 +20,15 @@ test("assigns a conversation and keeps an internal note on it", async ({ page, r
 	await expect(toast(page, `Assigned to ${me.email}.`)).toBeVisible();
 	await expect(page.getByTitle(`Assigned to ${me.email}`).first()).toBeVisible();
 
-	// Leave context for the rest of the team.
+	// Leave context for the rest of the team, naming somebody so they're notified.
 	await page.getByRole("button", { name: /Internal notes/ }).click();
-	await page.getByLabel("New internal note").fill("Checked the carrier — it arrives tomorrow.");
+	const note = page.getByLabel("New internal note");
+	await note.fill("@sa");
+	await page.getByRole("option", { name: /sam@example\.test/ }).click();
+	await expect(note).toHaveValue(/@sam /);
+	await note.pressSequentially("please check the carrier.");
 	await page.getByRole("button", { name: "Add note" }).click();
-	await expect(page.getByText("Checked the carrier — it arrives tomorrow.")).toBeVisible();
+	await expect(page.locator('[data-mention="sam@example.test"]')).toHaveText("@sam");
 	await expect(page.getByRole("button", { name: /Internal notes \(1\)/ })).toBeVisible();
 	await page.keyboard.press("Escape");
 
@@ -34,8 +38,9 @@ test("assigns a conversation and keeps an internal note on it", async ({ page, r
 	await sidebar(page).getByRole("link", { name: "Assigned to me" }).click();
 	await expect(row(page, "Where is my order?")).toBeVisible();
 
-	// The note survives reopening the conversation.
+	// The note survives reopening the conversation, mentions included.
 	await row(page, "Where is my order?").click();
 	await page.getByRole("button", { name: /Internal notes/ }).click();
-	await expect(page.getByText("Checked the carrier — it arrives tomorrow.")).toBeVisible();
+	await expect(page.getByText("please check the carrier.")).toBeVisible();
+	await expect(page.locator('[data-mention="sam@example.test"]')).toHaveText("@sam");
 });

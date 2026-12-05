@@ -9,6 +9,33 @@ put `<!-- cfw-mailbox:security -->` anywhere in the release body. The dot beside
 Advanced turns red and the panel calls it a security update. Use it sparingly:
 an advisory is the reason someone updates on a Sunday.
 
+## [0.6.0] - 2026-12-05
+
+Team triage stops being silent: handing a conversation to someone, or naming
+them in a note, now reaches that person.
+
+### Added
+
+- **Assignment notifications.** When a conversation is assigned to somebody
+  other than the person doing it, the new owner gets a push notification (and a
+  toast in an open tab) that opens the conversation. Re-assigning the same
+  person, clearing the assignee, or taking a conversation yourself stays quiet.
+- **@mentions in internal notes.** Type `@` in a note to pick a teammate; the
+  name is highlighted in the note and the people named are notified, with the
+  note's first line in the push. Only owners, members and administrators can be
+  mentioned. The mention list is stored with the note, so editing the text later
+  cannot change who was told.
+- The demo's seeded note now mentions a teammate, so the highlight can be seen
+  without an account.
+
+### Deliberate limits
+
+- Assignment and mention notifications follow the browser's existing
+  notifications setting for that mailbox; turning notifications off silences
+  them too.
+- Mentions are note metadata, like notes themselves: not searched, not audited,
+  and not part of an mbox export or a mailbox snapshot.
+
 ## [0.5.0] - 2026-12-05
 
 A shared mailbox can now be worked as a team: a conversation has one owner, and

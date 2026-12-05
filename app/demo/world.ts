@@ -806,6 +806,7 @@ export class DemoWorld {
 					threadId,
 					author: note.author.toLowerCase(),
 					body: note.body,
+					mentions: (note.mentions ?? []).map((address) => address.toLowerCase()),
 					createdAt: now - (note.hoursAgo ?? 0) * 3_600_000,
 				})),
 			});

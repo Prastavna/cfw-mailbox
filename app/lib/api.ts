@@ -1,5 +1,6 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router";
 import { toast } from "sonner";
 import type { ApiError, ApprovalCount, Label, MailboxEvent, Me, Member, ThreadDetail, ThreadPage, UpdateInfo } from "../../shared/api";
 import { noteResponseSource } from "./connection";
@@ -167,8 +168,13 @@ export type LiveStatus = "connecting" | "live" | "offline";
  * mail arrives. Reconnects with backoff, and refetches everything after a
  * reconnect in case events were missed.
  */
-export function useMailboxEvents(mailboxId: string, drafts?: { openDraft: (id: string, title?: string) => void }): LiveStatus {
+export function useMailboxEvents(
+	mailboxId: string,
+	drafts?: { openDraft: (id: string, title?: string) => void },
+	viewerEmail?: string,
+): LiveStatus {
 	const queryClient = useQueryClient();
+	const navigate = useNavigate();
 	const [status, setStatus] = useState<LiveStatus>("connecting");
 	// Kept in a ref so a new callback doesn't reconnect the socket.
 	const draftsRef = useRef(drafts);
@@ -206,6 +212,17 @@ export function useMailboxEvents(mailboxId: string, drafts?: { openDraft: (id: s
 							? { label: "Open draft", onClick: () => draftsRef.current?.openDraft(event.draftId, event.subject) }
 							: undefined,
 					});
+				} else if (event.type === "thread.assigned" || event.type === "thread.mentioned") {
+					const me = viewerEmail?.trim().toLowerCase();
+					if (!me) return;
+					const targets = event.type === "thread.mentioned" ? event.to : [event.to];
+					if (!targets.some((address) => address.trim().toLowerCase() === me)) return;
+					const mentioned = event.type === "thread.mentioned";
+					toast(mentioned ? `${event.by.split("@")[0]} mentioned you` : "Assigned to you", {
+						description: event.subject || "(no subject)",
+						duration: 10_000,
+						action: { label: "Open", onClick: () => navigate(`/mail/${mailboxId}/inbox/${event.threadId}`) },
+					});
 				}
 			};
 			ws.onclose = () => {
@@ -224,7 +241,7 @@ export function useMailboxEvents(mailboxId: string, drafts?: { openDraft: (id: s
 			clearInterval(ping);
 			ws?.close();
 		};
-	}, [mailboxId, queryClient]);
+	}, [mailboxId, queryClient, navigate, viewerEmail]);
 
 	return status;
 }

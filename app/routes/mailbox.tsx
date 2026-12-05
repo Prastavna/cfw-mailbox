@@ -62,7 +62,7 @@ function MailboxFrame({ me, mailbox }: { me: Me; mailbox: MailboxAccess }) {
 	const { data: labels } = useLabels(mailbox.id);
 	const actions = useMailActions(mailbox.id);
 	const composer = useComposer(mailbox);
-	const live = useMailboxEvents(mailbox.id, composer);
+	const live = useMailboxEvents(mailbox.id, composer, me.email);
 	useOfflineSync(mailbox.id, live);
 	const desktop = useMediaQuery("(min-width: 768px)");
 	const [collapsed, setCollapsed] = useState(false);

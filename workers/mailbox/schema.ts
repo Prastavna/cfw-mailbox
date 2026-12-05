@@ -593,4 +593,13 @@ export const MAILBOX_MIGRATIONS: readonly Migration[] = [
 			CREATE INDEX idx_thread_notes_thread ON thread_notes(thread_id, created_at);
 		`,
 	},
+	{
+		version: 24,
+		name: "note mentions",
+		sql: `
+			-- Addresses named with @ in a note. Stored separately from the body so
+			-- renaming nobody and editing text can't change who was notified.
+			ALTER TABLE thread_notes ADD COLUMN mentions TEXT NOT NULL DEFAULT '[]';
+		`,
+	},
 ];

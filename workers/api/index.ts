@@ -45,6 +45,7 @@ import {
 	type UnifiedThreadPage,
 	UNDO_SEND_CHOICES,
 	THREAD_NOTE_MAX_LENGTH,
+	THREAD_MENTIONS_MAX,
 } from "../../shared/api";
 import { addressInDomains, domainOf, isValidAddress, isValidDomain, normalizeAddress } from "../../shared/address";
 import { checkOutboundUrl } from "../../shared/outbound-url";
@@ -218,6 +219,8 @@ const ThreadIdsBody = z.object({ threadIds: z.array(Id).min(1).max(500) });
 const AssignThreadBody = z.object({ to: addressSchema.nullable() });
 const ThreadNoteBody = z.object({
 	body: z.string().trim().min(1, "A note can't be empty").max(THREAD_NOTE_MAX_LENGTH),
+	/** Members named with @; the API checks they can actually read the note. */
+	mentions: z.array(addressSchema).max(THREAD_MENTIONS_MAX).default([]),
 });
 const FilterBody = z.object({
 	query: z.string().trim().min(1, "A filter needs search criteria").max(MAX_QUERY_LENGTH),
@@ -1168,8 +1171,21 @@ mailbox.post("/threads/:threadId/assign", async (c) => {
 });
 
 mailbox.post("/threads/:threadId/notes", async (c) => {
-	const { body } = await parseBody(c.req.raw, ThreadNoteBody);
-	const note = unwrap(await mailboxStub(c).addThreadNote(c.req.param("threadId"), c.get("identity").email, body));
+	const { body, mentions } = await parseBody(c.req.raw, ThreadNoteBody);
+	const mailboxId = c.req.param("mailboxId")!;
+	const me = normalizeAddress(c.get("identity").email);
+	const named = [...new Set(mentions.map((address) => normalizeAddress(address)))];
+	if (named.length) {
+		const admins = adminEmails(c.env);
+		const roles = new Map((await getRegistry(c.env).listMembers(mailboxId)).map((member) => [member.userEmail, member.role]));
+		for (const email of named) {
+			if (email === me || admins.has(email)) continue;
+			const role = roles.get(email);
+			if (!role) throw new HttpError(400, `${email} can't open this mailbox`);
+			if (role === "viewer") throw new HttpError(400, `${email} is a read-only viewer and can't see notes`);
+		}
+	}
+	const note = unwrap(await mailboxStub(c).addThreadNote(c.req.param("threadId"), me, body, named));
 	return c.json<ThreadNote>(note, 201);
 });
 

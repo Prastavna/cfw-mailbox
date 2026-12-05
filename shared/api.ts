@@ -481,6 +481,8 @@ export interface ThreadNote {
 	/** The address of the person who wrote it. */
 	author: string;
 	body: string;
+	/** Members mentioned with @ in the body; they were notified when it was added. */
+	mentions: string[];
 	createdAt: number;
 }
 
@@ -498,6 +500,10 @@ export interface AssignThreadResult {
 /** Sent over /api/mailboxes/:id/events when something in the mailbox changes. */
 export type MailboxEvent =
 	| { type: "threads.changed"; threadIds: string[] }
+	/** Someone assigned a conversation; the UI tells the assignee. */
+	| { type: "thread.assigned"; threadId: string; subject: string; to: string; by: string }
+	/** A note mentioned people; the UI tells them without sending the note text. */
+	| { type: "thread.mentioned"; threadId: string; subject: string; to: string[]; by: string }
 	/** A queued message couldn't be sent; it's back in Drafts with `error`. */
 	| { type: "send.failed"; draftId: string; threadId: string; subject: string; error: string };
 
@@ -513,6 +519,8 @@ export const ASSIGNED_MAIL = "ASSIGNED";
 export const THREAD_NOTE_MAX_LENGTH = 4000;
 /** Most notes one conversation can carry; the oldest must be deleted to add more. */
 export const THREAD_NOTES_MAX = 200;
+/** Most people one note can mention; past this a note is a broadcast, not a mention. */
+export const THREAD_MENTIONS_MAX = 20;
 
 /** Labels the server manages itself; they can't be added or removed by hand. */
 export const MANAGED_LABELS = ["SENT", "DRAFT", "OUTBOX", "SNOOZED"] as const;
@@ -859,6 +867,23 @@ export type PushPayload =
 			approvalId: string;
 			/** The draft's conversation, when it already has one. */
 			threadId: string | null;
+			title: string;
+			body: string;
+	  }
+	| {
+			type: "assignment";
+			mailboxId: string;
+			mailboxAddress: string;
+			threadId: string;
+			/** The conversation's subject, already shortened for a notification. */
+			title: string;
+			body: string;
+	  }
+	| {
+			type: "mention";
+			mailboxId: string;
+			mailboxAddress: string;
+			threadId: string;
 			title: string;
 			body: string;
 	  }

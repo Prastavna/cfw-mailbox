@@ -434,7 +434,10 @@ export function createDemoServer(world: DemoWorld) {
 		mb(params[0]).assignThread(params[1]!, to);
 		return { threadId: params[1], assignedTo: to === null ? null : to.trim().toLowerCase() };
 	});
-	on("POST", "/mailboxes/:id/threads/:thread/notes", async ({ params, body }) => mb(params[0]).addThreadNote(params[1]!, world.user.email, (await body()).body), 201);
+	on("POST", "/mailboxes/:id/threads/:thread/notes", async ({ params, body }) => {
+		const input = await body();
+		return mb(params[0]).addThreadNote(params[1]!, world.user.email, input.body, input.mentions ?? []);
+	}, 201);
 	on("DELETE", "/mailboxes/:id/threads/:thread/notes/:note", ({ params }) => void mb(params[0]).deleteThreadNote(params[1]!, params[2]!, world.user.email, true));
 	// The ledger for a sent message. Click redirects need a server (`/c/…`), so the
 	// demo shows seeded clicks and opens but does not record new ones.

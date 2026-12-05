@@ -43,14 +43,14 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | GET | `/api/mailboxes/:id/threads/:threadId[?before=]` | mailbox member (newest 50 messages; pass `earlierCursor` as `before` for the next page; internal notes are omitted for a viewer) |
 | GET | `/api/mailboxes/:id/members` | mailbox member (everyone who can open the mailbox, for assignment) |
 | POST | `/api/mailboxes/:id/threads/:threadId/assign` `{to}` | mailbox member (`to` is a member's address, or `null` to unassign; viewers refused) |
-| POST | `/api/mailboxes/:id/threads/:threadId/notes` `{body}` | mailbox member (plain text, at most 4000 characters) |
+| POST | `/api/mailboxes/:id/threads/:threadId/notes` `{body, mentions?}` | mailbox member (plain text, at most 4000 characters; `mentions` names up to 20 owners, members or administrators who can read the note) |
 | DELETE | `/api/mailboxes/:id/threads/:threadId/notes/:noteId` | the note's author or a mailbox owner |
 | GET | `/api/mailboxes/:id/messages/:messageId/attachments/:attachmentId[?inline=1\|preview=1]` | mailbox member (`preview` serves safe types inline) |
 | GET | `/api/mailboxes/:id/messages/:messageId/attachments.zip` | mailbox member (every attachment as a ZIP) |
 | GET | `/api/mailboxes/:id/messages/:messageId/raw` | mailbox member ("Show original") |
 | GET | `/api/mailboxes/:id/messages/:messageId/eml` | mailbox member (that message as a `.eml` download; sent mail is rebuilt) |
 | GET | `/api/mailboxes/:id/messages/:messageId/delivery` | mailbox member (the message's delivery status and event timeline) |
-| GET (WebSocket) | `/api/mailboxes/:id/events` | mailbox member: pushes `threads.changed` |
+| GET (WebSocket) | `/api/mailboxes/:id/events` | mailbox member: pushes `threads.changed`, `thread.assigned`, `thread.mentioned` and `send.failed` |
 | POST | `/api/mailboxes/:id/threads/modify` `{threadIds, addLabelIds, removeLabelIds}` or `{labelId, addLabelIds, removeLabelIds}` | mailbox member (`labelId` applies to every conversation in that folder; not undoable) |
 | POST | `/api/mailboxes/:id/messages/modify` `{changes: [{messageId, addLabelIds, removeLabelIds}]}` | mailbox member (per-message changes and undo) |
 | POST | `/api/mailboxes/:id/threads/delete` `{threadIds}` or `{labelId: "TRASH"\|"SPAM"}` | mailbox member (Trash/Spam only, permanent; `labelId` empties the folder) |

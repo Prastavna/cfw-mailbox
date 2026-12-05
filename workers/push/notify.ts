@@ -1,4 +1,5 @@
 import type { EmailAddress, PushPayload } from "../../shared/api";
+import { normalizeAddress } from "../../shared/address";
 import { adminEmails } from "../auth/access";
 import { getRegistry } from "../registry/RegistryDO";
 import { encryptPayload, MAX_PUSH_PLAINTEXT, type PushSubscriptionKeys, vapidAuthorization, type VapidKeys } from "./webpush";
@@ -60,9 +61,15 @@ async function notifyMailbox(
 	mailbox: { id: string; address: string },
 	payload: PushPayload,
 	options: { topic?: string; ttlSeconds?: number } = {},
+	/** When set, only these people's browsers are told. */
+	only?: string[],
 ): Promise<void> {
 	const registry = getRegistry(env);
-	const targets = await registry.pushTargets(mailbox.id, [...adminEmails(env)]);
+	let targets = await registry.pushTargets(mailbox.id, [...adminEmails(env)]);
+	if (only) {
+		const wanted = new Set(only.map((address) => normalizeAddress(address)));
+		targets = targets.filter((target) => wanted.has(normalizeAddress(target.userEmail)));
+	}
 	if (!targets.length) return;
 	const vapid = await registry.vapidKeys();
 	const outcomes = await Promise.all(
@@ -154,5 +161,64 @@ export async function notifyApproval(
 		);
 	} catch (err) {
 		console.warn("Approval notification failed", String(err));
+	}
+}
+
+/** "sofia@example.com" → "sofia"; enough to name a teammate in a notification. */
+const shortAddress = (address: string) => address.split("@")[0] || address;
+
+/** Tells the new assignee's browsers that a conversation now belongs to them. */
+export async function notifyAssignment(
+	env: Env,
+	mailbox: { id: string; address: string },
+	info: { threadId: string; subject: string; by: string },
+	assignee: string,
+): Promise<void> {
+	try {
+		await notifyMailbox(
+			env,
+			mailbox,
+			{
+				type: "assignment",
+				mailboxId: mailbox.id,
+				mailboxAddress: mailbox.address,
+				threadId: info.threadId,
+				title: info.subject || "(no subject)",
+				body: `${shortAddress(info.by)} assigned this conversation to you.`,
+			},
+			{ topic: `assign-${info.threadId}` },
+			[assignee],
+		);
+	} catch (err) {
+		console.warn("Assignment notification failed", String(err));
+	}
+}
+
+/** Tells the people named in a note, and nobody else, that it was left for them. */
+export async function notifyMention(
+	env: Env,
+	mailbox: { id: string; address: string },
+	info: { threadId: string; subject: string; by: string; note: string },
+	mentions: string[],
+): Promise<void> {
+	if (!mentions.length) return;
+	try {
+		const preview = info.note.replace(/\s+/g, " ").trim().slice(0, 140);
+		await notifyMailbox(
+			env,
+			mailbox,
+			{
+				type: "mention",
+				mailboxId: mailbox.id,
+				mailboxAddress: mailbox.address,
+				threadId: info.threadId,
+				title: `${shortAddress(info.by)} mentioned you`,
+				body: [info.subject || "(no subject)", preview].filter(Boolean).join("\n"),
+			},
+			{ topic: `mention-${info.threadId}` },
+			mentions,
+		);
+	} catch (err) {
+		console.warn("Mention notification failed", String(err));
 	}
 }
