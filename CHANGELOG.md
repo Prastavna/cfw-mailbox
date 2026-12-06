@@ -5,11 +5,15 @@ Every release is tagged `v<version>`, and the tag matches `package.json` and
 latest release here, so this file is where to say what changed.
 
 To publish an **advisory** — a security fix, or a bug that could lose mail —
-put `<!-- cfw-mailbox:security -->` anywhere in the release body. The dot beside
-Advanced turns red and the panel calls it a security update. Use it sparingly:
-an advisory is the reason someone updates on a Sunday.
+put `<a name="cfw-mailbox:security"></a>` anywhere in the release body. GitHub
+strips HTML comments from rendered release notes, so the invisible anchor is
+what survives into the release feed; the panel looks for `cfw-mailbox:security`
+in it. The dot beside Advanced turns red and the panel calls it a security
+update. Use it sparingly: an advisory is the reason someone updates on a Sunday.
 
 ## [0.4.0] - 2026-12-06
+
+<a name="cfw-mailbox:security"></a>
 
 The first release since 0.3.0 turns a single mailbox into a shared one, adds
 personal writing identities and meeting invitations, and closes the gaps around
@@ -83,6 +87,33 @@ old mail, backups and bulk sending.
 - **Storage report.** Settings shows message, database and snapshot bytes, and
   the HTTP API exposes mailbox usage and recent merges.
 
+### Fixed
+
+- **Token scopes now cover what they say.** Changing mailbox settings, the
+  agent-send approval policy or a filter's outbound forwarding needs
+  `mailboxes:manage`; the ordinary `mail:organize` grant no longer reaches it.
+  Webhook endpoints are limited to the mailboxes a token can open, and a
+  limited token cannot create an all-mailboxes endpoint.
+- **An approval is bound to what was reviewed.** The held draft's addresses,
+  subject, body, tracking choice and attachments are digested when approval is
+  requested, so a token that rewrites the draft afterwards gets `409` instead of
+  having the substituted message sent.
+- **Losing access stops the mail it authorised.** Removing a member or making
+  them a viewer pauses filters they authored and clears their outbound
+  forwarding, and a queued send re-checks the From alias when it is delivered.
+- **Imports are bounded by real bytes.** A ZIP entry is inflated into a buffer
+  capped at the per-message limit, and a completed upload is measured in R2, so
+  a client cannot claim a small file and store or expand far more. An upload
+  left unfinished for a day is cancelled.
+- **Small inputs cannot cost the mailbox its CPU or send budget.** Tracked-link
+  rewriting is linear in the body size, a delivery report updates at most 100
+  outcomes, a vacation responder sends at most 20 replies an hour, a mail merge
+  charges the heavy send budget, and no mailbox can have more than 5,000 copies
+  waiting across running merges.
+- **Integrity fixes.** Delivery reports only affect mail this mailbox sent, the
+  Screener ignores sender-written machine headers while mixed conversations stay
+  visible, and stored audit details are always valid JSON.
+
 ### Deliberate limits
 
 - Triage appears only when more than one person can open the mailbox; assignment
@@ -102,8 +133,8 @@ old mail, backups and bulk sending.
 
 ### Note
 
-- Mailbox migrations run through **v27**. Upgrading from 0.3.0 applies them on
-  first use; there is no manual step.
+- Mailbox migrations run through **v29**, and the registry through **v12**.
+  Upgrading from 0.3.0 applies them on first use; there is no manual step.
 
 ## [0.3.0] - 2026-12-05
 

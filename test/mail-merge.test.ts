@@ -1,5 +1,5 @@
 import { env, exports } from "cloudflare:workers";
-import { runDurableObjectAlarm } from "cloudflare:test";
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { MailMerge, MailMergeSummary, ThreadPage } from "../shared/api";
 import { transport } from "../workers/email/outbound";
@@ -79,6 +79,21 @@ describe("mail merge", () => {
 		expect(sent).toHaveLength(12);
 		expect(sent.every((t) => t.participants.length === 1)).toBe(true);
 		expect((await get<MailMergeSummary[]>(`${api}/mail-merges`))[0]).toMatchObject({ id: started.id, sent: 12, status: "done" });
+	});
+
+	it("schedules the first batch immediately and paces the rest", async () => {
+		const { mb, people, create } = await setup();
+		const started = await (await create({ subject: "Hi", html: "<p>Hello</p>", recipients: people })).json<MailMerge>();
+		expect(started.sent).toBe(0);
+
+		const first = await runInDurableObject(getMailbox(env, mb.id), (_instance, state) => state.storage.getAlarm());
+		expect(first).not.toBeNull();
+		expect(first! - Date.now()).toBeLessThan(5_000);
+
+		await runDurableObjectAlarm(getMailbox(env, mb.id));
+		expect((await get<MailMerge>(`/api/mailboxes/${mb.id}/mail-merges/${started.id}`)).sent).toBe(5);
+		const next = await runInDurableObject(getMailbox(env, mb.id), (_instance, state) => state.storage.getAlarm());
+		expect(next! - Date.now()).toBeGreaterThan(20_000);
 	});
 
 	it("cancels the rest of a merge without touching what has gone", async () => {

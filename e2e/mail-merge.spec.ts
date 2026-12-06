@@ -27,13 +27,14 @@ test("send a personalized mail merge to a group, then stop the rest", async ({ p
 	await expect(dialog).toContainText("Preview for Ada Lovelace: Hello Ada");
 	await dialog.getByRole("button", { name: "Send 7 messages" }).click();
 
-	await expect(toast(page, /Mail merge started: 5 of 7 sent/)).toBeVisible({ timeout: 20_000 });
+	// Creating a merge queues it; the mailbox alarm sends the first paced batch.
+	await expect(toast(page, /Mail merge started: 0 of 7 sent/)).toBeVisible({ timeout: 20_000 });
 	await expect(page.getByRole("textbox", { name: "Message body" })).toBeHidden();
 	await toast(page, /Mail merge started/).getByRole("button", { name: "View scheduled" }).click();
 	await openMoreFolders(page);
 	await expect(page).toHaveURL(/\/scheduled$/);
 	const merges = page.getByLabel("Mail merges");
-	await expect(merges).toContainText("5 of 7 sent");
+	await expect(merges).toContainText("5 of 7 sent", { timeout: 20_000 });
 	await merges.getByRole("button", { name: "Stop remaining" }).click();
 	await expect(toast(page, /2 messages were not sent/)).toBeVisible();
 	await expect(merges).toBeHidden();

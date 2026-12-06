@@ -148,7 +148,8 @@ export interface IngestInput {
 	deliveredTo?: string | null;
 	/**
 	 * Bulk, list, auto-reply or bounce mail (`Precedence: bulk`, `Auto-Submitted`,
-	 * a no-reply sender, a delivery report). It never waits in the Screener.
+	 * a no-reply sender, a delivery report). It governs the RFC 3834 vacation
+	 * reply; the Screener no longer trusts these sender-written headers.
 	 */
 	automated?: boolean;
 	/**
@@ -473,6 +474,8 @@ const RETRY_DELAYS_MS = [60_000, 5 * 60_000, 15 * 60_000];
 const SEND_BATCH = 10;
 /** Personalized copies sent per merge batch; the alarm comes back for the rest. */
 const MERGE_BATCH = 5;
+/** The first merge batch starts just after the request returns. */
+const MERGE_FIRST_BATCH_DELAY_MS = 1_000;
 /** Gap between merge batches, so a long list is spread out. */
 const MERGE_INTERVAL_MS = 30_000;
 /** Total copies waiting across running merges; repeated creates can't pump more than this. */
@@ -4053,7 +4056,7 @@ export class MailboxDO extends DurableObject<Env> {
 		await this.scheduleAlarm();
 	}
 
-	private async scheduleAlarm(): Promise<void> {
+	private async scheduleAlarm(immediateMerge = false): Promise<void> {
 		const { send, snooze, purge, outbox, importing, uploading, merging } = this.sql
 			.exec<{
 				send: number | null;
@@ -4104,8 +4107,10 @@ export class MailboxDO extends DurableObject<Env> {
 			importing ? Date.now() : null,
 			// Abort an upload nobody finished, together with its multipart parts.
 			uploading === null ? null : uploading + IMPORT_UPLOAD_TTL_MS,
-			// Space merge batches so a long list doesn't go out in one burst.
-			merging ? Date.now() + MERGE_INTERVAL_MS : null,
+			// The first batch runs a moment from now, so it still goes out at once
+			// without racing the request; later batches are spaced so a long list
+			// doesn't go out in one burst.
+			merging ? Date.now() + (immediateMerge ? MERGE_FIRST_BATCH_DELAY_MS : MERGE_INTERVAL_MS) : null,
 			retentionNext,
 		].filter((t): t is number => t !== null);
 		if (!times.length) {
@@ -4343,9 +4348,10 @@ export class MailboxDO extends DurableObject<Env> {
 				),
 			);
 		});
-		// The alarm sends the first paced batch; an interactive request never drives
-		// a burst of sends (and a retry can't pump extra batches).
-		await this.scheduleAlarm();
+		// The alarm sends the first batch a moment later and paces the rest; an
+		// interactive request never drives a burst of sends (and a retry can't pump
+		// extra batches).
+		await this.scheduleAlarm(true);
 		return ok(this.readMailMerge(id)!);
 	}
 
@@ -5126,7 +5132,7 @@ export class MailboxDO extends DurableObject<Env> {
 	 * Whether a first-contact message should wait in the Screener. "Known" means any
 	 * of: the mailbox's own address or an alias, a saved contact, somebody this
 	 * mailbox has written to, a sender already allowed, a conversation already in
-	 * the mailbox outside the Screener, a local mailbox, or machine mail.
+	 * the mailbox outside the Screener, or a local mailbox.
 	 * Call inside the ingest transaction, after the message row exists.
 	 */
 	private shouldScreen(input: IngestInput, own: { address: string; aliases: string[] } | null, senderIsLocal: boolean, enabled: boolean): boolean {

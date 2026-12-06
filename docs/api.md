@@ -95,7 +95,7 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | GET/POST | `/api/mailboxes/:id/mail-merges` `{subject, html, recipients, from?}` | mailbox member (starts a personalized send; returns its progress) |
 | GET | `/api/mailboxes/:id/mail-merges/:mergeId` | mailbox member (recipient-by-recipient status) |
 | POST | `/api/mailboxes/:id/mail-merges/:mergeId/cancel` | mailbox member (stops recipients not yet sent) |
-| GET/POST | `/api/mailboxes/:id/filters` `{query, actions, applyToExisting?}` | mailbox member (`actions` adds `forwardTo`, `neverSpam` and `assignTo`; forwarding is skipped for addresses this deployment delivers locally, and `assignTo` must be a member, an owner or the caller) |
+| GET/POST | `/api/mailboxes/:id/filters` `{query, actions, applyToExisting?}` | mailbox member (`actions` adds `forwardTo`, `neverSpam` and `assignTo`; `forwardTo` needs the `mailboxes:manage` scope for tokens, forwarding is skipped for addresses this deployment delivers locally, and `assignTo` must be a member, an owner or the caller) |
 | POST | `/api/mailboxes/:id/filters/preview` `{query}` | mailbox member (counts matching conversations and returns up to three subjects; changes nothing) |
 | DELETE | `/api/mailboxes/:id/filters/:filterId` | mailbox member |
 | POST | `/api/mailboxes/:id/drafts` `{to, cc, bcc, subject, html, trackOpens?, from?, parent?: {messageId, kind: "reply"\|"forward"}}` | mailbox member (`from` is the mailbox address or one of its aliases) |
@@ -143,13 +143,13 @@ A received message's `MessageDetail.deliveredTo` is the envelope address that re
 
 ## Screener
 
-With `screener: true`, mail from an unknown sender is filed under `SCREENER` instead of `INBOX` (still `UNREAD`), and does not notify or push. "Unknown" means all of: not the mailbox's own address or an alias, not a saved address-book contact, never a recipient of a message this mailbox sent, not previously allowed, no existing message from them outside the Screener, not a local mailbox on this deployment, and not automated mail (bulk, list, auto-reply, bounce or a no-reply sender). Filters still run, so a filter that archives or trashes the message wins.
+With `screener: true`, mail from an unknown sender is filed under `SCREENER` instead of `INBOX` (still `UNREAD`), and does not notify or push. "Unknown" means all of: not the mailbox's own address or an alias, not a saved address-book contact, never a recipient of a message this mailbox sent, not previously allowed, no existing message from them outside the Screener, not a local mailbox on this deployment, and not a no-reply sender or bounce. Bulk, list and auto-reply headers are written by the sender, so they don't exempt first contact. Filters still run, so a filter that archives or trashes the message wins.
 
-`GET /api/mailboxes/:id/screener` groups waiting mail by sender, newest first. `GET /api/mailboxes/:id/screener/:sender` returns that sender's Screener conversations as a `ThreadPage`. `POST` with `{action: "allow"}` records the sender as allowed and moves their Screener mail to the Inbox; `block` records them as blocked, adds the address to the blocked-senders list and moves the mail to Spam. Turning the setting on does not move existing mail, and turning it off leaves Screener mail where it is. Screened mail is hidden from Inbox, All Mail, labels, search and the other folders, and is counted only under Screener; `in:screener` finds it in search.
+`GET /api/mailboxes/:id/screener` groups waiting mail by sender, newest first. `GET /api/mailboxes/:id/screener/:sender` returns that sender's Screener conversations as a `ThreadPage`. `POST` with `{action: "allow"}` records the sender as allowed and moves their Screener mail to the Inbox; `block` records them as blocked, adds the address to the blocked-senders list and moves the mail to Spam. Turning the setting on does not move existing mail, and turning it off leaves Screener mail where it is. Screened mail is hidden from Inbox, All Mail, labels, search and the other folders, and is counted only under Screener; a conversation that already has visible Inbox or Sent mail stays visible, with the screened message in the Screener backlog, and `in:screener` finds it in search.
 
 ## Webhooks
 
-`POST /api/webhooks` accepts `events` as a non-empty subset of `message.received`, `message.sent`, `message.delivery_failed`, `message.bounced`, `message.opened`, `message.clicked` and `approval.requested`. `mailboxIds: []` (or omitted) follows every mailbox; otherwise the endpoint only hears about the listed mailboxes. The URL must be `https://` on port 443 and a public host name: IP literals, localhost, private names, `*.internal`, throwaway development hosts, and this deployment's own host are refused when the endpoint is saved and again before every attempt.
+`POST /api/webhooks` accepts `events` as a non-empty subset of `message.received`, `message.sent`, `message.delivery_failed`, `message.bounced`, `message.opened`, `message.clicked` and `approval.requested`. `mailboxIds: []` (or omitted) follows every mailbox; otherwise the endpoint only hears about the listed mailboxes. A token with `webhooks:manage` can only name mailboxes it can open, and cannot create an all-mailboxes endpoint. The URL must be `https://` on port 443 and a public host name: IP literals, localhost, private names, `*.internal`, throwaway development hosts, and this deployment's own host are refused when the endpoint is saved and again before every attempt.
 
 Every request is `POST` with a JSON body and these headers:
 
@@ -176,7 +176,8 @@ A token is sent as `Authorization: Bearer ttk_<id>_<secret>`. It acts as the ema
 | `mail:read` | every `GET`/`HEAD` mailbox route, including search, attachments, exports and the AI assistant |
 | `mail:draft` | creating, editing, attaching to and discarding drafts |
 | `mail:send` | `POST /drafts/:id/send` and `cancel-send` |
-| `mail:organize` / `mailboxes:manage` | labels, filters, blocked senders, the Screener, snooze, message changes, imports, settings and the address book (either scope) |
+| `mail:organize` | labels, filters, blocked senders, the Screener, snooze, message changes, imports and the address book |
+| `mailboxes:manage` | everything `mail:organize` allows, plus mailbox settings, the agent-send approval policy and forwarding mail out of the mailbox (`forwardTo`) |
 | `webhooks:manage` | the webhook routes |
 | `admin` | `/api/tokens` and `/api/admin/*` |
 
@@ -192,7 +193,7 @@ A token can only use the mailboxes in `mailboxIds`; an empty list means every ma
 | `draft_only` | `403`; the token may save drafts but not send them |
 | `auto` | send as usual |
 
-A held send does not enter the Outbox. It waits under Approvals until a person approves it (sending the draft exactly as stored) or rejects it (discarding the draft). Only a browser session can decide; tokens answer `403` even with `admin`. Editing a pending approval edits the draft behind it. If the draft is deleted, its approval becomes `rejected` with an error.
+A held send does not enter the Outbox. It waits under Approvals until a person approves it or rejects it (discarding the draft). The approval records a digest of the draft — addresses, subject, body, tracking choice and attachment IDs — when it is requested; approving sends that reviewed content, and a token that rewrites the draft afterwards gets `409` instead of having the substituted message sent. Only a browser session can decide; tokens answer `403` even with `admin`. Editing a pending approval edits the draft behind it and re-checks the binding. If the draft is deleted, its approval becomes `rejected` with an error.
 
 `/api/extensions` routes are per user. The few that name a mailbox check access to it like any other mailbox route, and one-click unsubscribe needs write access.
 

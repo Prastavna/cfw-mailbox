@@ -79,6 +79,13 @@ describe("update check", () => {
 		expect(info).toMatchObject({ available: true, advisory: true });
 	});
 
+	it("reads the advisory marker from the anchor GitHub leaves in the feed", async () => {
+		releaseTransport.send = async () =>
+			new Response(feed({ body: '<a name="user-content-cfw-mailbox:security"></a>\n\nFixes a header parse.' }));
+		const info = await update();
+		expect(info).toMatchObject({ available: true, advisory: true });
+	});
+
 	it("stays quiet when the running build is the latest", async () => {
 		releaseTransport.send = async () => new Response(feed({ tag: `v${APP_VERSION}` }));
 		expect(await update()).toMatchObject({ latest: APP_VERSION, available: false, ok: true });

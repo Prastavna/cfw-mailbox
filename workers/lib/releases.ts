@@ -20,9 +20,11 @@ const RELEASE_PAGE_PREFIX = "https://github.com/Prastavna/cfw-mailbox/releases/"
 
 /**
  * Invisible on GitHub, but lets a release say "this one matters" without a
- * second field to parse. The server looks for it anywhere in the body.
+ * second field to parse. GitHub strips HTML comments from rendered release
+ * notes, so the marker is a plain token carried inside an empty anchor, which
+ * survives into the feed. The server looks for it anywhere in the body.
  */
-const ADVISORY_MARKER = "<!-- cfw-mailbox:security -->";
+const ADVISORY_MARKER = "cfw-mailbox:security";
 
 /** A release's notes are a few KiB; anything larger is not something to parse. */
 const MAX_RELEASE_BYTES = 64 * 1024;
