@@ -1,8 +1,20 @@
 import { env, exports } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { SetupStatus } from "../shared/api";
+import { getSetupStatus } from "../workers/api/setup";
 import { handleInbound } from "../workers/email/inbound";
+import { cloudflareApiTransport } from "../workers/lib/cloudflare-api";
 import { eml, inbound, makeMailbox } from "./helpers";
+
+const realFetch = cloudflareApiTransport.fetch;
+afterEach(() => {
+	cloudflareApiTransport.fetch = realFetch;
+});
+const answer = (result: unknown) =>
+	new Response(JSON.stringify({ success: true, result }), {
+		status: 200,
+		headers: { "content-type": "application/json" },
+	});
 
 const BASE = "http://localhost";
 const call = (path: string, init?: RequestInit) => exports.default.fetch(new Request(`${BASE}${path}`, init));
@@ -37,5 +49,55 @@ describe("first-run setup checklist", () => {
 		const after = await get<SetupStatus>("/api/admin/setup");
 		expect(after.checks.find((check) => check.id === "receiving")).toMatchObject({ state: "done" });
 		expect(after.done).toBeGreaterThanOrEqual(before.done);
+	});
+
+	it("reports Access as to do until both values are set", async () => {
+		const production = { ...env, AUTH_MODE: "access" } as Env;
+		const missing = await getSetupStatus({ ...production, ACCESS_TEAM_DOMAIN: "", ACCESS_AUD: "" } as Env);
+		expect(missing.checks.find((check) => check.id === "access")).toMatchObject({ state: "todo" });
+		const ready = await getSetupStatus({
+			...production,
+			ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com",
+			ACCESS_AUD: "aud",
+		} as Env);
+		expect(ready.checks.find((check) => check.id === "access")).toMatchObject({ state: "done" });
+	});
+
+	it("warns when the R2 bucket does not answer", async () => {
+		const broken = {
+			...env,
+			BUCKET: {
+				list: async () => {
+					throw new Error("R2 is down");
+				},
+			},
+		} as unknown as Env;
+		const status = await getSetupStatus(broken);
+		expect(status.checks.find((check) => check.id === "r2")).toMatchObject({
+			state: "warn",
+			detail: expect.stringContaining("R2 is down"),
+		});
+	});
+
+	it("confirms the delivery-events queue only when the token is set", async () => {
+		const base = await getSetupStatus(env);
+		expect(base.checks.find((check) => check.id === "queue")).toMatchObject({ state: "info" });
+
+		const configured = {
+			...env,
+			EVENTS_SETUP_TOKEN: "test-events-token",
+			CLOUDFLARE_ACCOUNT_ID: "test-account-id",
+		} as Env;
+		cloudflareApiTransport.fetch = async () =>
+			answer([{ queue_id: "queue-1", queue_name: "cfw-mailbox-email-events" }]);
+		const found = await getSetupStatus(configured);
+		expect(found.checks.find((check) => check.id === "queue")).toMatchObject({ state: "done" });
+
+		cloudflareApiTransport.fetch = async () => answer([]);
+		const absent = await getSetupStatus(configured);
+		expect(absent.checks.find((check) => check.id === "queue")).toMatchObject({
+			state: "warn",
+			detail: expect.stringContaining("setup:queues"),
+		});
 	});
 });

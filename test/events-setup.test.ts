@@ -92,4 +92,93 @@ describe("Email sending event setup", () => {
 	it("refuses to run without the operator token", async () => {
 		await expect(subscribeEmailEvents({ ...env, EVENTS_SETUP_TOKEN: "" })).rejects.toThrow(/EVENTS_SETUP_TOKEN/);
 	});
+
+	it("uses the parent zone for a sending subdomain and reports a domain with no zone", async () => {
+		const suffix = crypto.randomUUID().slice(0, 6);
+		const parent = `events-${suffix}.test`;
+		const subdomain = `mail.${parent}`;
+		const orphan = `orphan-${suffix}.test`;
+		await send("/api/admin/domains", { domain: subdomain });
+		await send("/api/admin/domains", { domain: orphan });
+
+		const sources: { type: string; zone_id: string; domain: string }[] = [];
+		cloudflareApiTransport.fetch = async (input, init) => {
+			const url = new URL(input.toString());
+			const method = init?.method ?? "GET";
+			const json = (result: unknown) =>
+				new Response(JSON.stringify({ success: true, result }), {
+					status: 200,
+					headers: { "content-type": "application/json" },
+				});
+			if (url.pathname.endsWith("/queues")) return json([{ queue_id: "queue-1", queue_name: "cfw-mailbox-email-events" }]);
+			if (url.pathname === "/client/v4/zones") {
+				const name = url.searchParams.get("name");
+				return json(name === parent ? [{ id: "zone-parent", name: parent }] : []);
+			}
+			if (url.pathname.endsWith("/event_subscriptions/subscriptions") && method === "GET") return json([]);
+			if (url.pathname.endsWith("/event_subscriptions/subscriptions") && method === "POST") {
+				const body = JSON.parse(String(init?.body)) as { source: { type: string; zone_id: string; domain: string } };
+				sources.push(body.source);
+				return json({ id: "sub-1" });
+			}
+			return json([]);
+		};
+
+		const response = await send("/api/admin/events/subscribe", {});
+		const { results } = await response.json<{ results: { domain: string; status: string; detail: string }[] }>();
+		expect(results.find((result) => result.domain === subdomain)).toMatchObject({ status: "created" });
+		expect(sources).toEqual([{ type: "email.sending", zone_id: "zone-parent", domain: subdomain }]);
+		expect(results.find((result) => result.domain === orphan)).toMatchObject({
+			status: "error",
+			detail: expect.stringMatching(/No Cloudflare zone found/),
+		});
+	});
+
+	it("removes the domain's subscription when the domain is deleted", async () => {
+		const domain = `drop-${crypto.randomUUID().slice(0, 6)}.test`;
+		await send("/api/admin/domains", { domain });
+		const deleted: string[] = [];
+		cloudflareApiTransport.fetch = async (input, init) => {
+			const url = new URL(input.toString());
+			const method = init?.method ?? "GET";
+			const json = (result: unknown) =>
+				new Response(JSON.stringify({ success: true, result }), {
+					status: 200,
+					headers: { "content-type": "application/json" },
+				});
+			if (url.pathname.endsWith("/queues")) return json([{ queue_id: "queue-1", queue_name: "cfw-mailbox-email-events" }]);
+			if (url.pathname === "/client/v4/zones") return json([{ id: "zone-1", name: url.searchParams.get("name") }]);
+			if (url.pathname.endsWith("/event_subscriptions/subscriptions") && method === "GET") {
+				return json([
+					{
+						id: "sub-9",
+						enabled: true,
+						events: ["message.delivered"],
+						source: { type: "email.sending", zone_id: "zone-1", domain },
+						destination: { type: "queues.queue", queue_id: "queue-1" },
+					},
+				]);
+			}
+			if (url.pathname.endsWith("/event_subscriptions/subscriptions/sub-9") && method === "DELETE") {
+				deleted.push(url.pathname);
+				return json({ id: "sub-9" });
+			}
+			return json([]);
+		};
+
+		const response = await call(`/api/admin/domains/${domain}`, { method: "DELETE" });
+		expect(response.status).toBe(204);
+		expect(deleted).toHaveLength(1);
+		const audit = await get<{ action: string; target: string }[]>("/api/admin/audit");
+		expect(audit).toContainEqual(expect.objectContaining({ action: "events.unsubscribed", target: domain }));
+	});
+
+	it("does not let a non-administrator subscribe domains", async () => {
+		const response = await api.fetch(
+			new Request(`${BASE}/api/admin/events/subscribe`, { method: "POST" }),
+			{ ...env, DEV_USER_EMAIL: "stranger@example.test" } as Env,
+			ctx,
+		);
+		expect(response.status).toBe(403);
+	});
 });
