@@ -69,11 +69,12 @@ only the checks below.
 Do these on a staging deployment before you announce 1.0. Record the result of
 each one.
 
-- **Queue setup.** Create `cfw-mailbox-email-events` and
-  `cfw-mailbox-email-events-dlq`, subscribe a sending domain, send a message and
-  confirm the ledger shows **Delivered**. Confirm a bounce or a complaint
-  arrives when you can produce one. Confirm no message sits in the dead-letter
-  queue.
+- **Queue setup.** Confirm `cfw-mailbox-email-events` and
+  `cfw-mailbox-email-events-dlq` exist. `pnpm run deploy` and the Deploy button
+  create them; `pnpm run setup:queues` does it by hand. Subscribe a sending
+  domain, send a message and confirm the ledger shows **Delivered**. Confirm a
+  bounce or a complaint arrives when you can produce one. Confirm no message
+  sits in the dead-letter queue.
 - **One-click deploy.** Run the button on a fresh account and follow the
   checklist below. The button forks, creates R2 and the Durable Objects, and
   prompts for the secrets.
@@ -196,9 +197,9 @@ Use a fresh account or a staging account. Replace addresses with your own.
    arrives in the Inbox with a body and no broken images.
 8. Send a reply from the app to an address you control; confirm it arrives and
    Sent shows **Sent**, then **Delivered** when provider events are subscribed.
-9. Create the `cfw-mailbox-email-events` queue and the
-   `cfw-mailbox-email-events-dlq` dead-letter queue, and subscribe the sending
-   domain. Send again and confirm the delivery event reaches the ledger.
+9. Confirm `cfw-mailbox-email-events` and `cfw-mailbox-email-events-dlq` exist
+   (the deploy creates them), and subscribe the sending domain. Send again and
+   confirm the delivery event reaches the ledger.
 10. Create an API token with `mail:read`. Call `/api/me` and `/mcp` with it.
 11. Create a webhook endpoint and use **Send test**; confirm a `2xx`.
 12. Take a snapshot, download it and restore it into a test mailbox.

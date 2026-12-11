@@ -30,6 +30,8 @@
 		"check:isolation": "node scripts/check-isolation.mjs",
 		"check:version": "node scripts/check-version.mjs",
 		"check:build": "node scripts/check-build.mjs",
+		"setup:queues": "node scripts/setup-queues.mjs",
+		"predeploy": "node scripts/setup-queues.mjs",
 		"cf-typegen": "wrangler types --strict-vars=false",
 		"postinstall": "wrangler types --strict-vars=false",
 		"test": "vitest run",

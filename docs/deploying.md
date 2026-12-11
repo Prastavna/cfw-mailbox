@@ -69,9 +69,11 @@ to the queue through their Email Service subscription, not through the Worker.
 The deployment needs one queue, one dead-letter queue and one event
 subscription:
 
-1. Create both queues in the same account:
-   `npx wrangler queues create cfw-mailbox-email-events` and
-   `npx wrangler queues create cfw-mailbox-email-events-dlq`.
+1. **Queues are automatic.** `pnpm run deploy` runs `scripts/setup-queues.mjs`
+   before `wrangler deploy` and creates both queues if they are missing. The
+   Deploy to Cloudflare button also provisions Queues. If you deploy with
+   `wrangler deploy` directly, run `pnpm run setup:queues` once first. Set
+   `SKIP_QUEUE_SETUP=1` when another process owns the queues.
 2. In **Email Service**, open each sending domain and add an event
    subscription that publishes to `cfw-mailbox-email-events`. Subscribe these
    events:

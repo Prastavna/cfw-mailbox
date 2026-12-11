@@ -72,6 +72,7 @@ pnpm test                 # unit and integration tests in workerd
 pnpm run typecheck
 pnpm run build
 pnpm run check:build      # removes local secrets from build/ and fails if one remains
+pnpm run setup:queues     # creates the delivery-events queue and DLQ (deploy runs this)
 pnpm run build:demo       # the static GitHub Pages demo must still build
 pnpm exec playwright install chromium   # once
 pnpm test:e2e             # end-to-end, against its own `pnpm dev` on port 5180

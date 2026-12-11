@@ -28,7 +28,10 @@ and closes the integrity gaps found during the release review.
   registry's `provider_messages` map resolves it to the mailbox and message. The
   map keeps a row for 30 days, and delivery events are pruned after 180 days.
   The operator creates the queue, the dead-letter queue and the domain
-  subscription ([Deploying](docs/deploying.md#delivery-events)).
+  subscription ([Deploying](docs/deploying.md#delivery-events)). `pnpm run deploy`
+  creates both queues before it deploys; the Deploy button provisions them too.
+  `pnpm run setup:queues` does it by hand and is safe to re-run. The per-domain
+  Email Service event subscription is still a dashboard step.
 - **Raw sent copy.** A sent message now keeps a rebuilt raw MIME copy for
   **Show original** and raw download. Email Service does not return the message
   it built, so the Worker rebuilds it from what it sent. Sent mail from an

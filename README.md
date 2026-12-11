@@ -79,6 +79,10 @@ arbitrary recipients needs Workers Paid; the Free plan can send only to verified
 destinations. See [Plans and cost](docs/deploying.md#plans-and-cost) for the full
 table.
 
+`pnpm run deploy` creates the delivery-events queue and its dead-letter queue
+before it deploys. The Deploy to Cloudflare button provisions them too, so a new
+install does not need a separate queue command.
+
 ## Compatibility
 
 Version 1.0 starts the supported 1.x line. Within 1.x:
