@@ -285,7 +285,7 @@ describe("analytics aggregates", () => {
 		expect(engagement.messages.find((message) => message.subject === "Sent 2")).toMatchObject({
 			status: "delivered",
 			opens: 0,
-			clicks: 3,
+			clicks: 2,
 			recipientCount: 1,
 		});
 		expect(engagement.messages.find((message) => message.subject === "Sent 2")!.lastClickedAt).toEqual(expect.any(Number));
@@ -294,7 +294,7 @@ describe("analytics aggregates", () => {
 		expect(engagement.messages.find((message) => message.subject === "Sent 8")).toMatchObject({ status: "sent" });
 
 		expect(engagement.links).toHaveLength(2);
-		expect(engagement.links.find((link) => link.url === "https://example.net/a")).toMatchObject({ clicks: 2 });
+		expect(engagement.links.find((link) => link.url === "https://example.net/a")).toMatchObject({ clicks: 1 });
 		expect(engagement.links.find((link) => link.url === "https://example.net/b")).toMatchObject({ clicks: 1 });
 		// The last click was on /b, so the newest activity sorts first.
 		expect(engagement.links[0]!.url).toBe("https://example.net/b");
@@ -420,6 +420,22 @@ describe("analytics limits", () => {
 			{ url: "https://example.net/b", clicks: 1, lastClickedAt: expect.any(Number) },
 			{ url: "https://example.net/a", clicks: 2, lastClickedAt: expect.any(Number) },
 		]);
+	});
+});
+
+describe("click ledger bounds", () => {
+	it("collapses repeat clicks and caps the rows one message can add", async () => {
+		const { mb, stub, sendMail } = await setup(0);
+		const message = await sendMail("Click bomb");
+
+		for (let i = 0; i < 50; i++) await stub.recordClick(message.id, "https://example.net/same");
+		let report = await analytics(mb.id);
+		expect(report.engagement.messages.find((entry) => entry.subject === "Click bomb")).toMatchObject({ clicks: 1 });
+
+		// Different targets do not dedupe, but the per-message ceiling still holds.
+		for (let i = 0; i < 250; i++) await stub.recordClick(message.id, `https://example.net/${i}`);
+		report = await analytics(mb.id);
+		expect(report.engagement.messages.find((entry) => entry.subject === "Click bomb")).toMatchObject({ clicks: 200 });
 	});
 });
 

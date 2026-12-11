@@ -496,6 +496,10 @@ const MERGE_INTERVAL_MS = 30_000;
 const MAX_PENDING_MERGE_RECIPIENTS = 5_000;
 /** Ignore repeat pixel fetches for the same message within this window. */
 const OPEN_DEBOUNCE_MS = 60_000;
+/** Repeat clicks on one link inside this window collapse into the first row. */
+const CLICK_DEBOUNCE_MS = 60_000;
+/** A public, reusable tracking URL cannot grow one message's click ledger past this. */
+const MAX_CLICK_ROWS_PER_MESSAGE = 200;
 
 /** Retention runs at most once a day, in bounded batches. */
 const RETENTION_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -5225,8 +5229,23 @@ export class MailboxDO extends DurableObject<Env> {
 			)
 			.toArray()[0];
 		if (!row) return;
+		const now = Date.now();
+		const bucket = Math.floor(now / CLICK_DEBOUNCE_MS);
+		// Keep the clicked flag bounded: a public link can be fetched without limit.
+		const clicks = this.sql
+			.exec<{ n: number }>("SELECT COUNT(*) AS n FROM delivery_events WHERE email_id = ? AND type = 'clicked'", messageId)
+			.one().n;
+		if (clicks >= MAX_CLICK_ROWS_PER_MESSAGE) return;
 		this.ctx.storage.transactionSync(() =>
-			this.recordDeliveryEvent({ messageId, type: "clicked", source: "redirect", url }),
+			// A repeat click on the same link in the same window is the same click.
+			this.recordDeliveryEvent({
+				messageId,
+				type: "clicked",
+				source: "redirect",
+				url,
+				occurredAt: now,
+				dedupeKey: `click:${messageId}:${url}:${bucket}`,
+			}),
 		);
 		this.broadcast({ type: "threads.changed", threadIds: [row.thread_id] });
 		this.flushWebhooksSoon();
