@@ -89,7 +89,7 @@ import { pushRoutes } from "./push";
 import { updateRoutes } from "./update";
 import { MAX_QUERY_LENGTH } from "../../shared/search";
 import { isSafeImportFilename, messageKeys } from "../mailbox/keys";
-import { getMailbox, SOCKET_MAILBOX_HEADER, SOCKET_USER_HEADER } from "../mailbox/MailboxDO";
+import { getMailbox, SOCKET_MAILBOX_HEADER, SOCKET_TOKEN_HEADER, SOCKET_USER_HEADER } from "../mailbox/MailboxDO";
 import { mailboxBackupKeys } from "../backup/keys";
 import { zipStreams } from "../backup/archive";
 import { readIdempotencyKey, runIdempotent } from "../mailbox/idempotency";
@@ -1228,8 +1228,15 @@ api.post("/tokens", async (c) => {
 api.delete("/tokens/:id", async (c) => {
 	await requireTokenAdmin(c);
 	const id = c.req.param("id");
-	const revoked = await getRegistry(c.env).revokeApiToken(id);
+	const registry = getRegistry(c.env);
+	// Read the scope before the row is marked revoked, so its live sockets can be closed now.
+	const token = await registry.getApiToken(id);
+	const revoked = await registry.revokeApiToken(id);
 	if (!revoked) throw new HttpError(404, "Token not found or already revoked");
+	if (token) {
+		const mailboxIds = token.mailboxIds.length ? token.mailboxIds : (await registry.listMailboxes()).map((mailbox) => mailbox.id);
+		await Promise.allSettled(mailboxIds.map((mailboxId) => getMailbox(c.env, mailboxId).revokeTokenSockets(id)));
+	}
 	await audit(c, "token.revoked", id);
 	return c.body(null, 204);
 });
@@ -1401,6 +1408,7 @@ mailbox.delete("/members/:email", async (c) => {
 	await getMailbox(c.env, mailboxId).clearAssignments(email);
 	await getMailbox(c.env, mailboxId).clearFilterAssignments(email);
 	await getMailbox(c.env, mailboxId).cancelQueuedSends(email);
+	await getMailbox(c.env, mailboxId).revokeSockets(email);
 	await audit(c, "member.removed", mailboxId, { email });
 	return c.body(null, 204);
 });
@@ -2114,9 +2122,12 @@ mailbox.post("/drafts/:draftId/cancel-send", async (c) => {
 mailbox.get("/events", async (c) => {
 	if (c.req.header("Upgrade")?.toLowerCase() !== "websocket") throw new HttpError(426, "Expected a WebSocket upgrade");
 	// Name the user and mailbox for the Durable Object, replacing anything the client sent.
+	const identity = c.get("identity");
 	const headers = new Headers(c.req.raw.headers);
-	headers.set(SOCKET_USER_HEADER, normalizeAddress(c.get("identity").email));
+	headers.set(SOCKET_USER_HEADER, normalizeAddress(identity.email));
 	headers.set(SOCKET_MAILBOX_HEADER, c.req.param("mailboxId")!);
+	if (identity.kind === "token") headers.set(SOCKET_TOKEN_HEADER, identity.tokenId);
+	else headers.delete(SOCKET_TOKEN_HEADER);
 	return mailboxStub(c).fetch(new Request(c.req.raw, { headers }));
 });
 

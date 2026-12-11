@@ -4340,6 +4340,7 @@ export class MailboxDO extends DurableObject<Env> {
 	 * what's due and re-arms for the earliest next thing.
 	 */
 	async alarm(): Promise<void> {
+		await this.recheckSockets();
 		const woken = this.wakeSnoozes();
 		if (woken.length) await this.notifySnoozeWake(woken);
 		this.pruneOutbox();
@@ -4422,6 +4423,8 @@ export class MailboxDO extends DurableObject<Env> {
 			// doesn't go out in one burst.
 			merging ? Date.now() + (immediateMerge ? MERGE_FIRST_BATCH_DELAY_MS : MERGE_INTERVAL_MS) : null,
 			retentionNext,
+			// While a reader is connected, re-check its access on a timer.
+			this.ctx.getWebSockets().length ? Date.now() + SOCKET_RECHECK_MS : null,
 		].filter((t): t is number => t !== null);
 		if (!times.length) {
 			await this.ctx.storage.deleteAlarm();
@@ -6218,10 +6221,15 @@ export class MailboxDO extends DurableObject<Env> {
 		}
 		const user = request.headers.get(SOCKET_USER_HEADER);
 		const mailboxId = request.headers.get(SOCKET_MAILBOX_HEADER);
+		const rawToken = request.headers.get(SOCKET_TOKEN_HEADER);
+		const tokenId = rawToken && /^[A-Za-z0-9_-]{1,100}$/.test(rawToken) ? rawToken : null;
 		if (!user || !mailboxId) return new Response("Missing socket identity", { status: 400 });
 		const { 0: client, 1: server } = new WebSocketPair();
-		this.ctx.acceptWebSocket(server, [user]);
-		server.serializeAttachment({ user, mailboxId, checkedAt: Date.now() } satisfies SocketInfo);
+		const tags = tokenId ? [user, SOCKET_TOKEN_TAG + tokenId] : [user];
+		this.ctx.acceptWebSocket(server, tags);
+		server.serializeAttachment({ user, mailboxId, tokenId, checkedAt: Date.now() } satisfies SocketInfo);
+		// Re-check access on a timer, not only when the client happens to send a ping.
+		await this.scheduleAlarm();
 		return new Response(null, { status: 101, webSocket: client });
 	}
 
@@ -6233,6 +6241,60 @@ export class MailboxDO extends DurableObject<Env> {
 			} catch {
 				// Already closed.
 			}
+		}
+	}
+
+	/** Closes the sockets opened with one API token, when that token is revoked. */
+	async revokeTokenSockets(tokenId: string): Promise<void> {
+		for (const ws of this.ctx.getWebSockets(SOCKET_TOKEN_TAG + tokenId)) {
+			try {
+				ws.close(SOCKET_REVOKED, "Access revoked");
+			} catch {
+				// Already closed.
+			}
+		}
+	}
+
+	/**
+	 * Re-checks every open socket against the current directory and token rows.
+	 * Runs from the alarm so a revocation reaches an idle reader too.
+	 */
+	private async recheckSockets(): Promise<void> {
+		const sockets = this.ctx.getWebSockets();
+		if (!sockets.length) return;
+		const registry = getRegistry(this.env);
+		const adminCache = new Map<string, boolean>();
+		const now = Date.now();
+		for (const ws of sockets) {
+			const info = ws.deserializeAttachment() as SocketInfo | null;
+			if (!info) {
+				ws.close(SOCKET_REVOKED, "Access revoked");
+				continue;
+			}
+			// Another alarm may have checked it already.
+			if (now - info.checkedAt < SOCKET_RECHECK_MS) continue;
+			let allowed = true;
+			if (info.tokenId) {
+				const token = await registry.getApiToken(info.tokenId);
+				allowed =
+					!!token &&
+					!token.revokedAt &&
+					(token.expiresAt === null || token.expiresAt > Date.now()) &&
+					(token.mailboxIds.length === 0 || token.mailboxIds.includes(info.mailboxId));
+			}
+			if (allowed) {
+				let admin = adminCache.get(info.user);
+				if (admin === undefined) {
+					admin = await this.isAdminAddress(info.user);
+					adminCache.set(info.user, admin);
+				}
+				allowed = !!(await registry.roleFor(info.mailboxId, info.user, admin));
+			}
+			if (!allowed) {
+				ws.close(SOCKET_REVOKED, "Access revoked");
+				continue;
+			}
+			ws.serializeAttachment({ ...info, checkedAt: Date.now() } satisfies SocketInfo);
 		}
 	}
 
@@ -6288,15 +6350,7 @@ export class MailboxDO extends DurableObject<Env> {
 
 	async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
 		if (message !== "ping") return;
-		// Re-check access now and then, which also covers changes no route
-		// can hook (an admin removed from ADMIN_EMAILS).
-		const info = ws.deserializeAttachment() as SocketInfo | null;
-		if (!info) return ws.close(SOCKET_REVOKED, "Access revoked");
-		if (Date.now() - info.checkedAt > SOCKET_RECHECK_MS) {
-			const role = await getRegistry(this.env).roleFor(info.mailboxId, info.user, await this.isAdminAddress(info.user));
-			if (!role) return ws.close(SOCKET_REVOKED, "Access revoked");
-			ws.serializeAttachment({ ...info, checkedAt: Date.now() } satisfies SocketInfo);
-		}
+		// The alarm re-checks access on a timer, so a ping only keeps the connection warm.
 		ws.send("pong");
 	}
 
@@ -6319,14 +6373,19 @@ export class MailboxDO extends DurableObject<Env> {
 /** Trusted headers the Worker sets on /events before forwarding the upgrade. */
 export const SOCKET_USER_HEADER = "X-Mailbox-User";
 export const SOCKET_MAILBOX_HEADER = "X-Mailbox-Id";
+/** The API token that opened the socket, when one did. */
+export const SOCKET_TOKEN_HEADER = "X-Mailbox-Token";
 /** Close code for a socket whose user lost access to the mailbox. */
 const SOCKET_REVOKED = 4403;
-/** How often an open socket's access is re-checked (on its next ping). */
+/** How often the alarm re-checks an open socket's access. */
 const SOCKET_RECHECK_MS = 5 * 60_000;
+/** Tag prefix so a revoked token's sockets can be closed directly. */
+const SOCKET_TOKEN_TAG = "token:";
 
 interface SocketInfo {
 	user: string;
 	mailboxId: string;
+	tokenId?: string | null;
 	checkedAt: number;
 }
 
