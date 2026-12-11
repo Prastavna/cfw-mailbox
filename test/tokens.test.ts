@@ -11,6 +11,7 @@ import type {
 	SendResult,
 	ThreadPage,
 } from "../shared/api";
+import { api } from "../workers/api";
 import { transport } from "../workers/email/outbound";
 import { handleMcp } from "../workers/mcp";
 import { getRegistry } from "../workers/registry/RegistryDO";
@@ -70,6 +71,15 @@ describe("API tokens", () => {
 		// Revoked: rejected, and revoking twice is a 404.
 		expect((await call("/api/me", { headers: asToken(created.token) })).status).toBe(401);
 		expect((await call(`/api/tokens/${created.tokenInfo.id}`, { method: "DELETE" })).status).toBe(404);
+	});
+
+	it("refuses to revoke a token for a signed-in non-admin", async () => {
+		const created = await newToken();
+		const asStranger = (path: string, init?: RequestInit) =>
+			api.fetch(new Request(`${BASE}${path}`, init), { ...env, DEV_USER_EMAIL: "stranger@example.test" } as Env);
+		expect((await asStranger(`/api/tokens/${created.tokenInfo.id}`, { method: "DELETE" })).status).toBe(403);
+		// The refused call must not have revoked the token.
+		expect((await call("/api/me", { headers: asToken(created.token) })).status).toBe(200);
 	});
 
 	it("rejects a wrong secret and an expired token", async () => {

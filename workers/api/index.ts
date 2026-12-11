@@ -1224,7 +1224,7 @@ api.post("/tokens", async (c) => {
 });
 
 api.delete("/tokens/:id", async (c) => {
-	requireTokenAdmin(c);
+	await requireTokenAdmin(c);
 	const id = c.req.param("id");
 	const revoked = await getRegistry(c.env).revokeApiToken(id);
 	if (!revoked) throw new HttpError(404, "Token not found or already revoked");
