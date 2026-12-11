@@ -1,6 +1,7 @@
 import { env, exports } from "cloudflare:workers";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { DEFAULT_PUSH_PREFERENCES } from "../shared/api";
 import type { CreateApiTokenResponse, DraftDetail, PushConfig, PushPayload, PushSubscriptionState, ThreadPage } from "../shared/api";
 import { handleInbound } from "../workers/email/inbound";
 import { getMailbox } from "../workers/mailbox/MailboxDO";
@@ -116,9 +117,9 @@ describe("new-mail notifications", () => {
 
 		const saved = await send("/api/push/subscription", { subscription: browser.subscription, mailboxIds: [mb.id, "not-a-mailbox"] }, "PUT");
 		expect(saved.status).toBe(200);
-		expect(await saved.json<PushSubscriptionState>()).toEqual({ mailboxIds: [mb.id] });
+		expect(await saved.json<PushSubscriptionState>()).toEqual({ mailboxIds: [mb.id], preferences: DEFAULT_PUSH_PREFERENCES });
 		const state = await (await call(`/api/push/subscription?endpoint=${encodeURIComponent(browser.subscription.endpoint)}`)).json();
-		expect(state).toEqual({ mailboxIds: [mb.id] });
+		expect(state).toEqual({ mailboxIds: [mb.id], preferences: DEFAULT_PUSH_PREFERENCES });
 
 		await deliver({ from: "Alice <alice@sender.test>", subject: "Lunch?", text: "Are you free on Friday?" });
 		expect(sent).toHaveLength(1);
@@ -181,7 +182,7 @@ describe("new-mail notifications", () => {
 
 		await getRegistry(env).savePushSubscription("someone@else.test", { endpoint: browser.subscription.endpoint, ...browser.subscription.keys }, [mb.id]);
 		const state = await (await call(`/api/push/subscription?endpoint=${encodeURIComponent(browser.subscription.endpoint)}`)).json();
-		expect(state).toEqual({ mailboxIds: [] });
+		expect(state).toEqual({ mailboxIds: [], preferences: DEFAULT_PUSH_PREFERENCES });
 		expect((await send("/api/push/test", { endpoint: browser.subscription.endpoint })).status).toBe(404);
 		// Removing someone else's browser does nothing.
 		await send("/api/push/subscription/remove", { endpoint: browser.subscription.endpoint });

@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { and, asc, desc, eq, gte, inArray, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm";
 import { drizzle, type DrizzleSqliteDODatabase } from "drizzle-orm/durable-sqlite";
 import type {
+	AdminJobs,
 	Alias,
 	ApiToken,
 	AuditAction,
@@ -17,10 +18,19 @@ import type {
 	MailboxBackupTrigger,
 	MailboxRole,
 	Member,
+	PushPreferences,
 	RestoreResult,
 	Scope,
 } from "../../shared/api";
-import { BACKUP_FORMAT, DEFAULT_MAILBOX_BACKUP_SETTINGS, MAILBOX_BACKUP_KEEP_MAX, MAILBOX_BACKUP_KEEP_MIN } from "../../shared/api";
+import {
+	BACKUP_FORMAT,
+	DEFAULT_MAILBOX_BACKUP_SETTINGS,
+	DEFAULT_PUSH_PREFERENCES,
+	MAILBOX_BACKUP_KEEP_MAX,
+	MAILBOX_BACKUP_KEEP_MIN,
+	mergePushPreferences,
+	parsePushPreferences,
+} from "../../shared/api";
 import {
 	type WebhookDelivery,
 	type WebhookDeliverySummary,
@@ -246,6 +256,29 @@ export class RegistryDO extends DurableObject<Env> {
 	async getMailboxBackup(id: string): Promise<MailboxBackup | null> {
 		const row = this.db.select().from(mailboxBackups).where(eq(mailboxBackups.id, id)).get();
 		return row ? toMailboxBackup(row) : null;
+	}
+
+	/** Counts for the operations view, plus a bounded list of the newest failures. */
+	async backupJobView(limit = 10): Promise<AdminJobs["backups"]> {
+		const counts = { queued: 0, running: 0, failed: 0 };
+		const rows = this.db
+			.select({ status: mailboxBackups.status, n: sql<number>`count(*)` })
+			.from(mailboxBackups)
+			.where(inArray(mailboxBackups.status, ["queued", "running", "failed"]))
+			.groupBy(mailboxBackups.status)
+			.all();
+		for (const row of rows) {
+			if (row.status === "queued" || row.status === "running" || row.status === "failed") counts[row.status] = Number(row.n);
+		}
+		const failed = this.db
+			.select()
+			.from(mailboxBackups)
+			.where(eq(mailboxBackups.status, "failed"))
+			.orderBy(desc(mailboxBackups.createdAt), desc(mailboxBackups.id))
+			.limit(Math.min(Math.max(Math.trunc(limit), 1), 50))
+			.all()
+			.map(toMailboxBackup);
+		return { counts, failed };
 	}
 
 	/** A run interrupted by a crash would otherwise block this mailbox forever. */
@@ -723,6 +756,21 @@ export class RegistryDO extends DurableObject<Env> {
 			.orderBy(asc(mailboxes.domain), asc(mailboxes.address))
 			.all()
 			.map((row) => toMailbox(row, aliasesByMailbox.get(row.id)?.aliases ?? [], aliasesByMailbox.get(row.id)?.names ?? {}));
+	}
+
+	/**
+	 * A bounded page of mailbox IDs and addresses for background-job checks.
+	 * One extra row proves there are more without loading the rest.
+	 */
+	async listMailboxAddresses(limit: number): Promise<{ mailboxes: { id: string; address: string }[]; truncated: boolean }> {
+		const capped = Math.min(Math.max(Math.trunc(limit), 1), 500);
+		const rows = this.db
+			.select({ id: mailboxes.id, address: mailboxes.address })
+			.from(mailboxes)
+			.orderBy(asc(mailboxes.address), asc(mailboxes.id))
+			.limit(capped + 1)
+			.all();
+		return { mailboxes: rows.slice(0, capped), truncated: rows.length > capped };
 	}
 
 	async getMailbox(id: string): Promise<Mailbox | null> {
@@ -1259,10 +1307,25 @@ export class RegistryDO extends DurableObject<Env> {
 	 * Saves a browser's subscription for `mailboxIds` (already checked against the user's
 	 * access). A browser belongs to whoever subscribed it last.
 	 */
-	async savePushSubscription(rawEmail: string, sub: PushSubscriptionKeys, mailboxIds: string[], replaces?: string): Promise<void> {
+	async savePushSubscription(
+		rawEmail: string,
+		sub: PushSubscriptionKeys,
+		mailboxIds: string[],
+		replaces?: string,
+		preferences?: Partial<PushPreferences>,
+	): Promise<PushPreferences> {
 		const now = Date.now();
 		const userEmail = normalizeAddress(rawEmail);
-		this.ctx.storage.transactionSync(() => {
+		return this.ctx.storage.transactionSync(() => {
+			const existing = this.db.select().from(pushSubscriptions).where(eq(pushSubscriptions.endpoint, sub.endpoint)).get();
+			const replaced =
+				replaces && replaces !== sub.endpoint
+					? this.db
+							.select()
+							.from(pushSubscriptions)
+							.where(and(eq(pushSubscriptions.endpoint, replaces), eq(pushSubscriptions.userEmail, userEmail)))
+							.get()
+					: undefined;
 			if (replaces && replaces !== sub.endpoint) {
 				this.db
 					.delete(pushSubscriptions)
@@ -1271,28 +1334,58 @@ export class RegistryDO extends DurableObject<Env> {
 			}
 			if (!mailboxIds.length) {
 				this.db.delete(pushSubscriptions).where(eq(pushSubscriptions.endpoint, sub.endpoint)).run();
-				return;
+				return { ...DEFAULT_PUSH_PREFERENCES };
 			}
-			const row = { ...sub, userEmail, mailboxIds: JSON.stringify(mailboxIds), createdAt: now, updatedAt: now };
+			// Only carry choices over for the same person. A new owner of a shared
+			// browser starts with every kind on.
+			const previous = existing?.userEmail === userEmail ? existing : replaced;
+			const savedPreferences = mergePushPreferences(parsePushPreferences(previous?.preferences), preferences);
+			const row = {
+				...sub,
+				userEmail,
+				mailboxIds: JSON.stringify(mailboxIds),
+				preferences: JSON.stringify(savedPreferences),
+				createdAt: now,
+				updatedAt: now,
+			};
 			this.db
 				.insert(pushSubscriptions)
 				.values(row)
 				.onConflictDoUpdate({
 					target: pushSubscriptions.endpoint,
-					set: { userEmail, p256dh: sub.p256dh, auth: sub.auth, mailboxIds: row.mailboxIds, updatedAt: now },
+					set: {
+						userEmail,
+						p256dh: sub.p256dh,
+						auth: sub.auth,
+						mailboxIds: row.mailboxIds,
+						preferences: row.preferences,
+						updatedAt: now,
+					},
 				})
 				.run();
+			return savedPreferences;
 		});
 	}
 
 	/** This user's subscription for a browser, if it is theirs. */
-	async getPushSubscription(rawEmail: string, endpoint: string): Promise<(PushSubscriptionKeys & { mailboxIds: string[] }) | null> {
+	async getPushSubscription(
+		rawEmail: string,
+		endpoint: string,
+	): Promise<(PushSubscriptionKeys & { mailboxIds: string[]; preferences: PushPreferences }) | null> {
 		const row = this.db
 			.select()
 			.from(pushSubscriptions)
 			.where(and(eq(pushSubscriptions.endpoint, endpoint), eq(pushSubscriptions.userEmail, normalizeAddress(rawEmail))))
 			.get();
-		return row ? { endpoint: row.endpoint, p256dh: row.p256dh, auth: row.auth, mailboxIds: JSON.parse(row.mailboxIds) } : null;
+		return row
+			? {
+					endpoint: row.endpoint,
+					p256dh: row.p256dh,
+					auth: row.auth,
+					mailboxIds: JSON.parse(row.mailboxIds),
+					preferences: parsePushPreferences(row.preferences),
+				}
+			: null;
 	}
 
 	/** Forgets a browser: one the user turned off, or one its push service says is gone. */
@@ -1308,7 +1401,10 @@ export class RegistryDO extends DurableObject<Env> {
 	}
 
 	/** Browsers to notify about new mail in a mailbox: subscribed to it, and still allowed to open it. */
-	async pushTargets(mailboxId: string, admins: string[]): Promise<(PushSubscriptionKeys & { userEmail: string })[]> {
+	async pushTargets(
+		mailboxId: string,
+		admins: string[],
+	): Promise<(PushSubscriptionKeys & { userEmail: string; preferences: PushPreferences })[]> {
 		const rows = this.db
 			.select()
 			.from(pushSubscriptions)
@@ -1327,7 +1423,13 @@ export class RegistryDO extends DurableObject<Env> {
 		const exists = adminSet.size > 0 && !!(await this.getMailbox(mailboxId));
 		return rows
 			.filter((r) => members.has(r.userEmail) || (exists && adminSet.has(r.userEmail)))
-			.map((r) => ({ endpoint: r.endpoint, p256dh: r.p256dh, auth: r.auth, userEmail: r.userEmail }));
+			.map((r) => ({
+				endpoint: r.endpoint,
+				p256dh: r.p256dh,
+				auth: r.auth,
+				userEmail: r.userEmail,
+				preferences: parsePushPreferences(r.preferences),
+			}));
 	}
 
 	// ---- Webhook endpoints -------------------------------------------------
@@ -1515,6 +1617,43 @@ export class RegistryDO extends DurableObject<Env> {
 			.limit(capped)
 			.all()
 			.map(toWebhookDelivery);
+	}
+
+	/** Pending and failed delivery counts, plus the newest failures. */
+	async webhookJobView(limit = 10): Promise<AdminJobs["webhooks"]> {
+		const counts = { pending: 0, failed: 0 };
+		const rows = this.db
+			.select({ status: webhookDeliveries.status, n: sql<number>`count(*)` })
+			.from(webhookDeliveries)
+			.where(inArray(webhookDeliveries.status, ["pending", "failed"]))
+			.groupBy(webhookDeliveries.status)
+			.all();
+		for (const row of rows) {
+			if (row.status === "pending" || row.status === "failed") counts[row.status] = Number(row.n);
+		}
+		const failed = this.db
+			.select({
+				id: webhookDeliveries.id,
+				endpointId: webhookDeliveries.endpointId,
+				endpointName: webhookEndpoints.name,
+				type: webhookDeliveries.type,
+				attempts: webhookDeliveries.attempts,
+				responseStatus: webhookDeliveries.responseStatus,
+				error: webhookDeliveries.error,
+				updatedAt: webhookDeliveries.updatedAt,
+			})
+			.from(webhookDeliveries)
+			.leftJoin(webhookEndpoints, eq(webhookDeliveries.endpointId, webhookEndpoints.id))
+			.where(eq(webhookDeliveries.status, "failed"))
+			.orderBy(desc(webhookDeliveries.updatedAt), desc(webhookDeliveries.id))
+			.limit(Math.min(Math.max(Math.trunc(limit), 1), 50))
+			.all()
+			.map((row) => ({
+				...row,
+				endpointName: row.endpointName ?? "Deleted endpoint",
+				type: row.type as WebhookEventType,
+			}));
+		return { counts, failed };
 	}
 
 	async getWebhookDelivery(id: string): Promise<WebhookDelivery | null> {

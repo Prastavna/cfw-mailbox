@@ -1,9 +1,42 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, AtSign, ChevronDown, ChevronRight, Download, Globe, History, Inbox, Pencil, Plus, Trash2, Upload, UserPlus, Users } from "lucide-react";
+import {
+	Activity,
+	ArrowLeft,
+	AtSign,
+	ChevronDown,
+	ChevronRight,
+	Download,
+	Globe,
+	History,
+	Inbox,
+	Pencil,
+	Plus,
+	RefreshCw,
+	Trash2,
+	Upload,
+	UserPlus,
+	Users,
+} from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
 import { toast } from "sonner";
-import type { Alias, AuditEntry, BackupData, DirectoryUser, DirectoryUsers, Domain, DomainHealth, ImportJob, Mailbox, MailboxBackup, MailboxRole, Member, RestoreResult } from "../../shared/api";
+import type {
+	AdminHealth,
+	AdminJobs,
+	Alias,
+	AuditEntry,
+	BackupData,
+	DirectoryUser,
+	DirectoryUsers,
+	Domain,
+	DomainHealth,
+	ImportJob,
+	Mailbox,
+	MailboxBackup,
+	MailboxRole,
+	Member,
+	RestoreResult,
+} from "../../shared/api";
 import { AUDIT_ACTIONS } from "../../shared/api";
 import { ConfirmDialog } from "~/components/mail/LabelDialog";
 import { Button } from "~/components/ui/button";
@@ -28,6 +61,8 @@ const adminKeys = {
 	audit: (query: string) => ["admin", "audit", query] as const,
 	users: ["admin", "users"] as const,
 	health: ["admin", "health"] as const,
+	systemHealth: ["admin", "system-health"] as const,
+	jobs: ["admin", "jobs"] as const,
 };
 
 /** Admin screen: domains this install serves, mailboxes on them, and who can open each. */
@@ -64,6 +99,7 @@ export default function AdminPage() {
 					<DomainsSection />
 					<MailboxesSection />
 					<UsersSection />
+					<OperationsSection />
 					<BackupSection />
 					<AuditSection />
 				</main>
@@ -834,6 +870,181 @@ function UsersSection() {
 }
 
 // ---- Backup and restore ------------------------------------------------------
+
+// ---- Operations --------------------------------------------------------------
+
+interface FailureRow {
+	key: string;
+	kind: string;
+	title: string;
+	detail: string;
+	when: number;
+	href?: string;
+}
+
+function OperationsSection() {
+	const queryClient = useQueryClient();
+	const health = useQuery({ queryKey: adminKeys.systemHealth, queryFn: () => apiFetch<AdminHealth>("/admin/health") });
+	const jobs = useQuery({ queryKey: adminKeys.jobs, queryFn: () => apiFetch<AdminJobs>("/admin/jobs") });
+	const { data: mailboxes } = useQuery({ queryKey: adminKeys.mailboxes, queryFn: () => apiFetch<Mailbox[]>("/admin/mailboxes") });
+	const busy = health.isFetching || jobs.isFetching;
+	const addressOf = (id: string) => mailboxes?.find((mailbox) => mailbox.id === id)?.address ?? id;
+
+	const refresh = () => {
+		void queryClient.invalidateQueries({ queryKey: adminKeys.systemHealth });
+		void queryClient.invalidateQueries({ queryKey: adminKeys.jobs });
+	};
+
+	const failures: FailureRow[] = [];
+	if (jobs.data) {
+		for (const backup of jobs.data.backups.failed) {
+			failures.push({
+				key: `backup-${backup.id}`,
+				kind: "Backup",
+				title: addressOf(backup.mailboxId),
+				detail: backup.error ?? "The snapshot failed.",
+				when: backup.createdAt,
+				href: `/mail/${backup.mailboxId}/advanced`,
+			});
+		}
+		for (const mailbox of jobs.data.imports.mailboxes) {
+			for (const job of mailbox.rows) {
+				if (job.status !== "failed") continue;
+				failures.push({
+					key: `import-${job.id}`,
+					kind: "Import",
+					title: `${mailbox.address} · ${job.filename}`,
+					detail: job.error ?? "The import failed.",
+					when: job.updatedAt,
+					href: `/mail/${mailbox.mailboxId}/advanced`,
+				});
+			}
+		}
+		for (const mailbox of jobs.data.outbox.mailboxes) {
+			for (const send of mailbox.rows) {
+				failures.push({
+					key: `outbox-${send.id}`,
+					kind: "Send",
+					title: `${mailbox.address} · ${send.subject || "(no subject)"}`,
+					detail: send.error ?? "The send failed.",
+					when: send.createdAt,
+					href: `/mail/${mailbox.mailboxId}/drafts`,
+				});
+			}
+		}
+		for (const delivery of jobs.data.webhooks.failed) {
+			failures.push({
+				key: `webhook-${delivery.id}`,
+				kind: "Webhook",
+				title: delivery.endpointName,
+				detail: `${delivery.type} · ${delivery.error ?? `HTTP ${delivery.responseStatus ?? "failed"}`}`,
+				when: delivery.updatedAt,
+			});
+		}
+		failures.sort((a, b) => b.when - a.when);
+	}
+
+	const pending = jobs.data
+		? jobs.data.backups.counts.queued +
+			jobs.data.backups.counts.running +
+			jobs.data.imports.running +
+			jobs.data.webhooks.counts.pending +
+			jobs.data.outbox.queued
+		: 0;
+	const failed = jobs.data
+		? jobs.data.backups.counts.failed + jobs.data.imports.failed + jobs.data.webhooks.counts.failed + jobs.data.outbox.failed
+		: 0;
+
+	return (
+		<Section title="Operations" icon={Activity}>
+			<div className="mb-4 flex items-start justify-between gap-3">
+				<p className="text-muted-foreground text-xs">
+					Background work, failures and service checks. Queue counts cover at most the first 50 mailboxes.
+				</p>
+				<Button variant="outline" size="sm" onClick={refresh} disabled={busy}>
+					<RefreshCw className={cn("size-4", busy && "animate-spin")} /> Refresh
+				</Button>
+			</div>
+
+			<div className="grid gap-4 text-sm sm:grid-cols-2">
+				<div>
+					<h3 className="mb-2 text-xs font-medium">Service checks</h3>
+					{health.isPending && <p className="text-muted-foreground text-xs">Checking…</p>}
+					{health.isError && <p className="text-muted-foreground text-xs">Health check failed: {health.error.message}</p>}
+					{health.data && (
+						<ul className="grid gap-1 text-xs">
+							{health.data.checks.map((check) => (
+								<li key={check.name} className="flex items-start gap-1.5">
+									<span className={cn("mt-1 size-1.5 shrink-0 rounded-full", check.ok ? "bg-green-600" : "bg-red-600")} />
+									<span>
+										<span className="font-medium">{check.name}</span>{" "}
+										<span className="text-muted-foreground">{check.detail}</span>
+									</span>
+								</li>
+							))}
+						</ul>
+					)}
+				</div>
+
+				<div>
+					<h3 className="mb-2 text-xs font-medium">Queues</h3>
+					{jobs.isPending && <p className="text-muted-foreground text-xs">Loading…</p>}
+					{jobs.isError && <p className="text-muted-foreground text-xs">Couldn't load jobs: {jobs.error.message}</p>}
+					{jobs.data && (
+						<ul className="grid gap-1 text-xs">
+							<li>
+								Backups: {jobs.data.backups.counts.queued} queued, {jobs.data.backups.counts.running} running,{" "}
+								{jobs.data.backups.counts.failed} failed
+							</li>
+							<li>
+								Imports: {jobs.data.imports.running} running, {jobs.data.imports.failed} failed
+							</li>
+							<li>
+								Webhooks: {jobs.data.webhooks.counts.pending} pending, {jobs.data.webhooks.counts.failed} failed
+							</li>
+							<li>
+								Outbox: {jobs.data.outbox.queued} queued, {jobs.data.outbox.failed} failed
+							</li>
+						</ul>
+					)}
+				</div>
+			</div>
+
+			{jobs.data && (
+				<div className="mt-4 border-t pt-3">
+					<h3 className="mb-2 text-xs font-medium">Recent failures</h3>
+					{pending === 0 && failed === 0 ? (
+						<p className="text-muted-foreground text-xs">Nothing is queued, running or failed.</p>
+					) : failures.length === 0 ? (
+						<p className="text-muted-foreground text-xs">No failures to show.</p>
+					) : (
+						<ul className="grid gap-1 text-xs">
+							{failures.slice(0, 8).map((failure) => (
+								<li key={failure.key} className="flex items-baseline gap-2">
+									<span className="text-muted-foreground w-16 shrink-0">{failure.kind}</span>
+									<span className="min-w-0 flex-1">
+										{failure.href ? (
+											<Link to={failure.href} className="font-medium text-primary underline-offset-2 hover:underline">
+												{failure.title}
+											</Link>
+										) : (
+											<span className="font-medium">{failure.title}</span>
+										)}{" "}
+										<span className="text-muted-foreground">{failure.detail}</span>
+									</span>
+									<span className="text-muted-foreground shrink-0">{formatRelativeShort(failure.when)}</span>
+								</li>
+							))}
+						</ul>
+					)}
+					{(jobs.data.imports.truncated || jobs.data.outbox.truncated) && (
+						<p className="text-muted-foreground mt-2 text-xs">Only the first 50 mailboxes were checked.</p>
+					)}
+				</div>
+			)}
+		</Section>
+	);
+}
 
 function BackupSection() {
 	const invalidate = useInvalidateAll();

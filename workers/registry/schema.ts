@@ -73,6 +73,8 @@ export const pushSubscriptions = sqliteTable(
 		auth: text("auth").notNull(),
 		/** JSON array of mailbox IDs. Access is checked again before every notification. */
 		mailboxIds: text("mailbox_ids").notNull(),
+		/** JSON object of PushPreferences; an empty object means every event kind is on. */
+		preferences: text("preferences").notNull().default("{}"),
 		createdAt: integer("created_at").notNull(),
 		updatedAt: integer("updated_at").notNull(),
 	},
@@ -552,6 +554,15 @@ export const REGISTRY_MIGRATIONS: readonly Migration[] = [
 				created_at INTEGER NOT NULL,
 				created_by TEXT NOT NULL
 			);
+		`,
+	},
+	{
+		version: 15,
+		name: "notification preferences",
+		sql: `
+			-- Which event kinds this browser wants. An empty object means all are on,
+			-- so subscriptions written before this migration keep working.
+			ALTER TABLE push_subscriptions ADD COLUMN preferences TEXT NOT NULL DEFAULT '{}';
 		`,
 	},
 ];

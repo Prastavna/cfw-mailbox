@@ -7,7 +7,7 @@ import { HttpError } from "../lib/http";
 
 export type AppEnv = {
 	Bindings: Env;
-	Variables: { identity: Principal; role: MailboxRole };
+	Variables: { identity: Principal; role: MailboxRole; requestId?: string };
 };
 
 export type AppContext = Context<AppEnv>;

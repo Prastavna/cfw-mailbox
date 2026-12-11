@@ -1,8 +1,15 @@
 import { BellRing, Download } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import {
+	DEFAULT_PUSH_PREFERENCES,
+	type PushPreferences,
+	type PushSubscriptionState,
+	type PushPreferenceKey,
+} from "../../../shared/api";
 import { Button } from "~/components/ui/button";
 import { Switch } from "~/components/ui/switch";
+import { apiFetch } from "~/lib/api";
 import { setOfflineMail, swSupported, syncOfflineMail, useInstallPrompt, useOfflineMail, usePush } from "~/lib/pwa";
 
 /** Settings that belong to this browser, not the mailbox: notifications, offline mail, install. */
@@ -25,6 +32,84 @@ function Row({ title, description, children }: { title: string; description: Rea
 				<div className="mt-0.5 text-xs text-muted-foreground">{description}</div>
 			</div>
 			<div className="shrink-0 pt-0.5">{children}</div>
+		</div>
+	);
+}
+
+const PREFERENCE_ROWS: { key: PushPreferenceKey; title: string; description: string }[] = [
+	{ key: "newMail", title: "New mail", description: "When a message arrives in this mailbox." },
+	{ key: "snooze", title: "Snoozed conversations", description: "When a snoozed conversation comes back." },
+	{ key: "assignment", title: "Assignments", description: "When someone assigns a conversation to you." },
+	{ key: "mention", title: "Mentions", description: "When a note on a conversation mentions you." },
+	{ key: "approval", title: "Approval requests", description: "When an agent's send waits for your approval." },
+];
+
+async function currentPushSubscription(): Promise<PushSubscription | null> {
+	if (!swSupported()) return null;
+	const registration = await navigator.serviceWorker.ready;
+	return registration.pushManager.getSubscription();
+}
+
+/** Per-browser event choices. Saving keeps the mailbox list and the subscription intact. */
+function NotificationPreferences({ enabled }: { enabled: boolean }) {
+	const [preferences, setPreferences] = useState<PushPreferences | null>(null);
+	const [busy, setBusy] = useState<PushPreferenceKey | null>(null);
+
+	useEffect(() => {
+		if (!enabled) return;
+		let cancelled = false;
+		(async () => {
+			const sub = await currentPushSubscription();
+			if (!sub) return null;
+			const state = await apiFetch<PushSubscriptionState>(`/push/subscription?endpoint=${encodeURIComponent(sub.endpoint)}`);
+			return state.preferences;
+		})()
+			.then((saved) => !cancelled && setPreferences(saved ?? { ...DEFAULT_PUSH_PREFERENCES }))
+			.catch(() => !cancelled && setPreferences({ ...DEFAULT_PUSH_PREFERENCES }));
+		return () => {
+			cancelled = true;
+		};
+	}, [enabled]);
+
+	const toggle = async (key: PushPreferenceKey, value: boolean) => {
+		setBusy(key);
+		try {
+			const sub = await currentPushSubscription();
+			if (!sub) throw new Error("Turn notifications on first");
+			const json = sub.toJSON() as { endpoint: string; keys: { p256dh: string; auth: string } };
+			const state = await apiFetch<PushSubscriptionState>(`/push/subscription?endpoint=${encodeURIComponent(json.endpoint)}`);
+			const next = { ...state.preferences, [key]: value };
+			const saved = await apiFetch<PushSubscriptionState>("/push/subscription", {
+				method: "PUT",
+				body: JSON.stringify({
+					subscription: { endpoint: json.endpoint, keys: json.keys },
+					mailboxIds: state.mailboxIds,
+					preferences: next,
+				}),
+			});
+			setPreferences(saved.preferences);
+		} catch (err) {
+			toast.error(`Couldn't change notification preferences: ${(err as Error).message}`);
+		} finally {
+			setBusy(null);
+		}
+	};
+
+	if (!enabled) return null;
+
+	return (
+		<div className="mt-2 grid gap-2 border-t pt-3">
+			<p className="text-xs font-medium">Notify me about</p>
+			{PREFERENCE_ROWS.map((row) => (
+				<Row key={row.key} title={row.title} description={row.description}>
+					<Switch
+						checked={preferences?.[row.key] ?? true}
+						disabled={!preferences || busy !== null}
+						onCheckedChange={(value) => void toggle(row.key, value)}
+						aria-label={row.title}
+					/>
+				</Row>
+			))}
 		</div>
 	);
 }
@@ -81,6 +166,7 @@ function NotificationsSection({ mailboxId, address }: { mailboxId: string; addre
 					</Button>
 				</div>
 			)}
+			<NotificationPreferences enabled={!!push.enabled} />
 		</section>
 	);
 }

@@ -1,4 +1,4 @@
-import type { EmailAddress, PushPayload } from "../../shared/api";
+import type { EmailAddress, PushPayload, PushPreferenceKey } from "../../shared/api";
 import { normalizeAddress } from "../../shared/address";
 import { adminEmails } from "../auth/access";
 import { getRegistry } from "../registry/RegistryDO";
@@ -63,6 +63,8 @@ async function notifyMailbox(
 	options: { topic?: string; ttlSeconds?: number; exclude?: string[] } = {},
 	/** When set, only these people's browsers are told. */
 	only?: string[],
+	/** The browser's per-event switch this notification obeys. */
+	preference?: PushPreferenceKey,
 ): Promise<void> {
 	const registry = getRegistry(env);
 	let targets = await registry.pushTargets(mailbox.id, [...adminEmails(env)]);
@@ -72,6 +74,7 @@ async function notifyMailbox(
 		const wanted = new Set(only.map((address) => normalizeAddress(address)));
 		targets = targets.filter((target) => wanted.has(normalizeAddress(target.userEmail)));
 	}
+	if (preference) targets = targets.filter((target) => target.preferences[preference]);
 	if (!targets.length) return;
 	const vapid = await registry.vapidKeys();
 	const outcomes = await Promise.all(
@@ -102,6 +105,8 @@ export async function notifyNewMail(
 				body: [message.subject || "(no subject)", message.snippet].filter(Boolean).join("\n"),
 			},
 			{ topic: message.threadId.replace(/-/g, ""), exclude: message.exclude },
+			undefined,
+			"newMail",
 		);
 	} catch (err) {
 		console.warn("New-mail notification failed", String(err));
@@ -133,7 +138,7 @@ export async function notifySnoozed(
 						.map((thread) => thread.subject || "(no subject)")
 						.join("\n"),
 		};
-		await notifyMailbox(env, mailbox, payload, { topic: one ? one.id.replace(/-/g, "") : `snooze-${mailbox.id}` });
+		await notifyMailbox(env, mailbox, payload, { topic: one ? one.id.replace(/-/g, "") : `snooze-${mailbox.id}` }, undefined, "snooze");
 	} catch (err) {
 		console.warn("Snooze notification failed", String(err));
 	}
@@ -160,6 +165,8 @@ export async function notifyApproval(
 				body: [approval.subject || "(no subject)", recipients ? `To: ${recipients}` : ""].filter(Boolean).join("\n"),
 			},
 			{ topic: `approval-${approval.id}` },
+			undefined,
+			"approval",
 		);
 	} catch (err) {
 		console.warn("Approval notification failed", String(err));
@@ -190,6 +197,7 @@ export async function notifyAssignment(
 			},
 			{ topic: `assign-${info.threadId}` },
 			[assignee],
+			"assignment",
 		);
 	} catch (err) {
 		console.warn("Assignment notification failed", String(err));
@@ -219,6 +227,7 @@ export async function notifyMention(
 			},
 			{ topic: `mention-${info.threadId}` },
 			mentions,
+			"mention",
 		);
 	} catch (err) {
 		console.warn("Mention notification failed", String(err));

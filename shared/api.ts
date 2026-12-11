@@ -1,6 +1,7 @@
 /** Request/response shapes for the HTTP API, shared by the Worker and the browser. */
 
 import type { DeliveryStatus, DeliverySummary } from "./delivery";
+import type { WebhookEventType } from "./webhooks";
 
 export type { DeliveryEvent, DeliveryStatus, DeliverySummary, MessageDelivery } from "./delivery";
 
@@ -160,6 +161,20 @@ export interface DomainHealth {
 	checks: DomainCheck[];
 }
 
+/** One readiness check shown in the admin Operations section. */
+export interface AdminHealthCheck {
+	name: string;
+	ok: boolean;
+	detail: string;
+}
+
+/** GET /api/admin/health */
+export interface AdminHealth {
+	ok: boolean;
+	version: string;
+	checks: AdminHealthCheck[];
+}
+
 /**
  * A directory backup: the configuration that makes mailboxes exist, not the
  * mail itself (export a mailbox as mbox), personal tokens or personal settings.
@@ -300,6 +315,93 @@ export interface StartMailboxBackupResponse {
 export interface RestoreMailboxRequest {
 	/** Restore settings, labels, filters, blocked senders and contacts too (default true). */
 	metadata?: boolean;
+}
+
+// ---- Operations --------------------------------------------------------------
+
+/** A send that is waiting, or whose last automatic attempt failed. */
+export interface OutboxSendSummary {
+	id: string;
+	threadId: string;
+	subject: string;
+	error: string | null;
+	/** When the next attempt is due, or null when it is not in the Outbox. */
+	scheduledFor: number | null;
+	createdAt: number;
+}
+
+/** The bounded queue view one mailbox Durable Object reports. */
+export interface MailboxJobSummary {
+	imports: {
+		running: number;
+		failed: number;
+		/** The newest failed or running jobs, capped by the mailbox. */
+		rows: ImportJob[];
+	};
+	outbox: {
+		queued: number;
+		failed: number;
+		/** The newest sends whose last attempt failed, capped by the mailbox. */
+		rows: OutboxSendSummary[];
+	};
+}
+
+/** Jobs in one mailbox, for the admin Operations section. */
+export interface MailboxImportJobs {
+	mailboxId: string;
+	address: string;
+	running: number;
+	failed: number;
+	rows: ImportJob[];
+}
+
+/** Outbox sends in one mailbox, for the admin Operations section. */
+export interface MailboxOutboxJobs {
+	mailboxId: string;
+	address: string;
+	queued: number;
+	failed: number;
+	rows: OutboxSendSummary[];
+}
+
+/** One failed webhook delivery, with the endpoint that owns it. */
+export interface AdminWebhookFailure {
+	id: string;
+	endpointId: string;
+	/** The endpoint's current name, or a fallback when it was deleted. */
+	endpointName: string;
+	type: WebhookEventType;
+	attempts: number;
+	responseStatus: number | null;
+	error: string | null;
+	updatedAt: number;
+}
+
+/** GET /api/admin/jobs: a bounded view of background work and failures. */
+export interface AdminJobs {
+	backups: {
+		counts: { queued: number; running: number; failed: number };
+		failed: MailboxBackup[];
+	};
+	imports: {
+		/** Totals across the mailboxes that were checked (at most the scan cap). */
+		running: number;
+		failed: number;
+		mailboxes: MailboxImportJobs[];
+		/** True when more mailboxes exist than the bounded scan checked. */
+		truncated: boolean;
+	};
+	webhooks: {
+		counts: { pending: number; failed: number };
+		failed: AdminWebhookFailure[];
+	};
+	outbox: {
+		queued: number;
+		failed: number;
+		mailboxes: MailboxOutboxJobs[];
+		/** True when more mailboxes exist than the bounded scan checked. */
+		truncated: boolean;
+	};
 }
 
 export interface Member {
@@ -1026,6 +1128,47 @@ export const MAIL_MERGE_LIMITS = {
 
 // ---- Notifications ---------------------------------------------------------------
 
+/** The event kinds each browser may turn off. */
+export const PUSH_PREFERENCE_KEYS = ["newMail", "snooze", "assignment", "mention", "approval"] as const;
+
+export type PushPreferenceKey = (typeof PUSH_PREFERENCE_KEYS)[number];
+
+/** Per-browser notification choices. New subscriptions start with every kind on. */
+export type PushPreferences = Record<PushPreferenceKey, boolean>;
+
+export const DEFAULT_PUSH_PREFERENCES: PushPreferences = {
+	newMail: true,
+	snooze: true,
+	assignment: true,
+	mention: true,
+	approval: true,
+};
+
+/** Accepts rows written by older versions, damaged JSON or a partial client object. */
+export function normalizePushPreferences(value: unknown): PushPreferences {
+	const source = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+	const result = { ...DEFAULT_PUSH_PREFERENCES };
+	for (const key of PUSH_PREFERENCE_KEYS) {
+		if (typeof source[key] === "boolean") result[key] = source[key];
+	}
+	return result;
+}
+
+/** Merges a client's partial update over the choices already stored for the browser. */
+export function mergePushPreferences(current: PushPreferences, patch?: Partial<PushPreferences> | null): PushPreferences {
+	return patch ? normalizePushPreferences({ ...current, ...patch }) : { ...current };
+}
+
+/** Reads the JSON column; anything unreadable means all event kinds stay on. */
+export function parsePushPreferences(raw: string | null | undefined): PushPreferences {
+	if (!raw) return { ...DEFAULT_PUSH_PREFERENCES };
+	try {
+		return normalizePushPreferences(JSON.parse(raw));
+	} catch {
+		return { ...DEFAULT_PUSH_PREFERENCES };
+	}
+}
+
 /** What the server pushes to a browser (encrypted end to end); the service worker shows it. */
 export type PushPayload =
 	| {
@@ -1089,11 +1232,14 @@ export interface SavePushSubscriptionRequest {
 	mailboxIds: string[];
 	/** An older endpoint of this browser to forget (after the push service rotated it). */
 	replaces?: string;
+	/** Omitted by older clients: the choices already stored for this browser are kept. */
+	preferences?: Partial<PushPreferences>;
 }
 
 /** GET /api/push/subscription?endpoint=… */
 export interface PushSubscriptionState {
 	mailboxIds: string[];
+	preferences: PushPreferences;
 }
 
 // ---- Address book ----------------------------------------------------------------------

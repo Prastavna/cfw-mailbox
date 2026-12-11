@@ -40,6 +40,7 @@ import {
 	type ImportKind,
 	type ImportStatus,
 	type MailboxBackupManifest,
+	type MailboxJobSummary,
 	type MailboxSettings,
 	type MailboxUsage,
 	type MailMerge,
@@ -606,6 +607,15 @@ function toImportJob(row: ImportRow): ImportJob {
 	};
 }
 
+type OutboxSummaryRow = {
+	id: string;
+	thread_id: string;
+	subject: string;
+	send_error: string | null;
+	send_at: number | null;
+	sent_at: number;
+};
+
 /** The R2 multipart upload ID for a job still uploading (not a column: it is transient). */
 const IMPORT_UPLOAD_KEY = "import:upload:";
 /** An upload abandoned for this long is aborted and its parts removed. */
@@ -912,6 +922,52 @@ export class MailboxDO extends DurableObject<Env> {
 			.exec<ImportRow>("SELECT * FROM imports ORDER BY created_at DESC, id DESC LIMIT 100")
 			.toArray()
 			.map(toImportJob);
+	}
+
+	/** A bounded queue view for the admin Operations section. */
+	async jobSummary(): Promise<MailboxJobSummary> {
+		const importCounts = this.sql
+			.exec<{ status: string; n: number }>("SELECT status, count(*) AS n FROM imports WHERE status IN ('running', 'failed') GROUP BY status")
+			.toArray();
+		const importRows = this.sql
+			.exec<ImportRow>("SELECT * FROM imports WHERE status IN ('running', 'failed') ORDER BY updated_at DESC, id DESC LIMIT 10")
+			.toArray()
+			.map(toImportJob);
+		const outboxCounts = this.sql
+			.exec<{ queued: number; failed: number }>(
+				`SELECT
+					(SELECT count(*) FROM messages m JOIN message_labels ml ON ml.message_id = m.id
+					 WHERE ml.label_id = 'OUTBOX' AND m.send_error IS NULL) AS queued,
+					(SELECT count(*) FROM messages WHERE send_error IS NOT NULL) AS failed`,
+			)
+			.one();
+		const failedRows = this.sql
+			.exec<OutboxSummaryRow>(
+				`SELECT id, thread_id, subject, send_error, send_at, sent_at
+				 FROM messages WHERE send_error IS NOT NULL
+				 ORDER BY sent_at DESC, id DESC LIMIT 10`,
+			)
+			.toArray()
+			.map((row) => ({
+				id: row.id,
+				threadId: row.thread_id,
+				subject: row.subject,
+				error: row.send_error,
+				scheduledFor: row.send_at,
+				createdAt: row.sent_at,
+			}));
+		return {
+			imports: {
+				running: Number(importCounts.find((row) => row.status === "running")?.n ?? 0),
+				failed: Number(importCounts.find((row) => row.status === "failed")?.n ?? 0),
+				rows: importRows,
+			},
+			outbox: {
+				queued: Number(outboxCounts.queued ?? 0),
+				failed: Number(outboxCounts.failed ?? 0),
+				rows: failedRows,
+			},
+		};
 	}
 
 	async getImport(id: string): Promise<ImportJob | null> {

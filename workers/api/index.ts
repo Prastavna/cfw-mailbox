@@ -3,6 +3,8 @@ import { z } from "zod";
 import {
 	ADDRESS_BOOK_LIMITS,
 	MAIL_MERGE_LIMITS,
+	type AdminHealth,
+	type AdminJobs,
 	type ApiToken,
 	type ApprovalCount,
 	type ApprovalDetail,
@@ -75,8 +77,10 @@ import { mailboxAiRoutes } from "../../extensions/ai/routes";
 import { extensionRoutes } from "../../extensions/routes";
 import { getTrackingSettings } from "../../extensions/tracking/routes";
 import { HttpError } from "../lib/http";
+import { logRequestError } from "../lib/log";
 import { type AppEnv, audit, parseBody, parseOptionalBody, rateLimit } from "./common";
 import { eventRoutes } from "./events";
+import { adminJobs } from "./jobs";
 import { webhookRoutes } from "./webhooks";
 import { parseVCards, toVCards } from "../../shared/vcard";
 import { pushRoutes } from "./push";
@@ -523,8 +527,12 @@ function unwrap<T>(result: Result<T>): T {
 
 export const api = new Hono<AppEnv>().basePath("/api");
 
+const REQUEST_ID_HEADER = "X-Request-Id";
+
 api.onError(async (err, c) => {
 	const status = err instanceof HttpError ? err.status : 500;
+	const requestId = c.get("requestId") ?? crypto.randomUUID();
+	c.header(REQUEST_ID_HEADER, requestId);
 	// A refused or failed administrative action is part of the trail too. It is
 	// recorded here because Hono turns a route error into a response before the
 	// admin router's own middleware sees it again.
@@ -541,17 +549,32 @@ api.onError(async (err, c) => {
 			});
 		}
 	}
+	logRequestError({ requestId, method: c.req.method, path, status });
 	if (err instanceof HttpError) {
 		if (err.status === 429) c.header("Retry-After", "60");
 		return c.json({ error: err.message }, err.status);
 	}
-	console.error(err);
 	return c.json({ error: "Internal error" }, 500);
 });
-api.notFound((c) => c.json({ error: "Not found" }, 404));
+api.notFound((c) => {
+	c.header(REQUEST_ID_HEADER, c.get("requestId") ?? crypto.randomUUID());
+	return c.json({ error: "Not found" }, 404);
+});
+
+// Every API answer, including an error, carries the ID of the request that made it.
+api.use("*", async (c, next) => {
+	const requestId = crypto.randomUUID();
+	c.set("requestId", requestId);
+	c.header(REQUEST_ID_HEADER, requestId);
+	try {
+		await next();
+	} finally {
+		c.header(REQUEST_ID_HEADER, requestId);
+	}
+});
 
 // Answers without signing in, so an operator can read the running version with curl.
-api.get("/health", (c) => c.json({ ok: true, version: APP_VERSION }));
+api.get("/health", (c) => c.json<AdminHealth>({ ok: true, version: APP_VERSION, checks: [] }));
 
 // The UI is served from this same origin, so a browser request from anywhere
 // else that changes state (or opens a WebSocket) is cross-site and refused.
@@ -737,8 +760,11 @@ admin.get("/health", async (c) => {
 		ok: !!c.env.EMAIL,
 		detail: c.env.EMAIL ? "The Email Service binding is configured." : "The Email Service binding is missing.",
 	});
-	return c.json({ ok: checks.every((check) => check.ok), version: APP_VERSION, checks });
+	return c.json<AdminHealth>({ ok: checks.every((check) => check.ok), version: APP_VERSION, checks });
 });
+
+/** Bounded background-work counts and the newest failures. */
+admin.get("/jobs", async (c) => c.json<AdminJobs>(await adminJobs(c.env)));
 
 // The people the directory knows about, and the registry-backed admins.
 admin.get("/users", async (c) => c.json<DirectoryUsers>({ users: await getRegistry(c.env).directoryUsers() }));

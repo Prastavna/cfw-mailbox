@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import type { PushConfig, PushSubscriptionState } from "../../shared/api";
+import { DEFAULT_PUSH_PREFERENCES, type PushConfig, type PushSubscriptionState } from "../../shared/api";
 import { HttpError } from "../lib/http";
 import { sendPush } from "../push/notify";
 import { isAllowedPushEndpoint } from "../push/webpush";
@@ -10,6 +10,14 @@ import { type AppEnv, parseBody } from "./common";
 const Endpoint = z.string().max(2048).refine(isAllowedPushEndpoint, "Unsupported push service");
 const Base64Url = z.string().regex(/^[A-Za-z0-9_-]+$/, "Invalid key");
 
+const PushPreferencesBody = z.object({
+	newMail: z.boolean().optional(),
+	snooze: z.boolean().optional(),
+	assignment: z.boolean().optional(),
+	mention: z.boolean().optional(),
+	approval: z.boolean().optional(),
+});
+
 const SaveBody = z.object({
 	subscription: z.object({
 		endpoint: Endpoint,
@@ -17,6 +25,8 @@ const SaveBody = z.object({
 	}),
 	mailboxIds: z.array(z.string().min(1).max(100)).max(200),
 	replaces: z.string().max(2048).optional(),
+	/** Older clients omit this; whatever the browser already chose is kept. */
+	preferences: PushPreferencesBody.optional(),
 });
 const EndpointBody = z.object({ endpoint: z.string().max(2048) });
 
@@ -28,18 +38,21 @@ pushRoutes.get("/", async (c) => c.json<PushConfig>({ publicKey: (await getRegis
 pushRoutes.get("/subscription", async (c) => {
 	const endpoint = c.req.query("endpoint") ?? "";
 	const sub = endpoint ? await getRegistry(c.env).getPushSubscription(c.get("identity").email, endpoint) : null;
-	return c.json<PushSubscriptionState>({ mailboxIds: sub?.mailboxIds ?? [] });
+	return c.json<PushSubscriptionState>({
+		mailboxIds: sub?.mailboxIds ?? [],
+		preferences: sub?.preferences ?? { ...DEFAULT_PUSH_PREFERENCES },
+	});
 });
 
 pushRoutes.put("/subscription", async (c) => {
-	const { subscription, mailboxIds, replaces } = await parseBody(c.req.raw, SaveBody);
+	const { subscription, mailboxIds, replaces, preferences } = await parseBody(c.req.raw, SaveBody);
 	const { email, isAdmin } = c.get("identity");
 	const registry = getRegistry(c.env);
 	// Only mailboxes this user may open; access is checked again before each notification.
 	const allowed = new Set((await registry.mailboxesFor(email, isAdmin)).map((m) => m.id));
 	const ids = [...new Set(mailboxIds)].filter((id) => allowed.has(id));
-	await registry.savePushSubscription(email, { endpoint: subscription.endpoint, ...subscription.keys }, ids, replaces);
-	return c.json<PushSubscriptionState>({ mailboxIds: ids });
+	const saved = await registry.savePushSubscription(email, { endpoint: subscription.endpoint, ...subscription.keys }, ids, replaces, preferences);
+	return c.json<PushSubscriptionState>({ mailboxIds: ids, preferences: saved });
 });
 
 pushRoutes.post("/subscription/remove", async (c) => {
