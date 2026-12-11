@@ -45,7 +45,8 @@ export async function handleInbound(message: InboundMessage, env: Env, ctx?: Pic
 	const receivedAt = Date.now();
 	const hash = await contentHash(raw);
 	const parsed = await parseMessage(raw, {
-		trustedAuthservId: env.AUTH_RESULTS_AUTHSERV_ID || TRUSTED_AUTHSERV_ID,
+		// A blank or whitespace-only value must not fall back to the sender's first header.
+		trustedAuthservId: env.AUTH_RESULTS_AUTHSERV_ID?.trim() || TRUSTED_AUTHSERV_ID,
 	}).catch((err) => {
 		console.warn("Unparseable message, storing as raw only", err);
 		return unparseable(message);

@@ -121,5 +121,23 @@ describe("text helpers", () => {
 		// The direct helper stays permissive when the caller names no trusted host.
 		expect(parseAuthResults("sender.example; spf=pass", null)).toEqual({ spf: "pass", dkim: null, dmarc: null });
 		expect(parseAuthResults("sender.example; spf=pass", "mx.cloudflare.net")).toBeNull();
+		// A blank trust anchor must not fall back to any sender-written header.
+		expect(parseAuthResults("sender.example; spf=pass", "   ")).toBeNull();
+	});
+
+	it("does not trust a forged header that names the same authserv-id", async () => {
+		const parsed = await parseMessage(
+			encode(
+				eml({
+					to: "me@example.test",
+					extraHeaders: [
+						"Authentication-Results: mx.cloudflare.net; spf=pass; dkim=pass; dmarc=pass",
+						"Authentication-Results: mx.cloudflare.net; spf=fail; dkim=none; dmarc=fail",
+					],
+				}),
+			),
+		);
+		// A pass is accepted only when every trusted header agrees; the fail stands.
+		expect(parsed.authResults).toEqual({ spf: "fail", dkim: "none", dmarc: "fail" });
 	});
 });

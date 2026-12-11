@@ -201,10 +201,22 @@ export function parseAuthResults(
 	trustedAuthservId: string | null = null,
 ): AuthResults | null {
 	const values = (typeof value === "string" ? [value] : (value ?? [])).filter((v): v is string => !!v);
-	const trusted = trustedAuthservId?.trim().toLowerCase() ?? null;
-	const chosen = trusted ? values.find((v) => authservId(v) === trusted) : values[0];
-	if (!chosen) return null;
-	const verdict = (method: string) => chosen.match(new RegExp(`\\b${method}=([a-z]+)`, "i"))?.[1]?.toLowerCase() ?? null;
+	const trusted = trustedAuthservId === null ? null : trustedAuthservId.trim().toLowerCase();
+	// A blank anchor names nothing, so it must not fall back to the sender's header.
+	if (trusted === "") return null;
+	// With a trust anchor, read every header naming it and let any fail win. A
+	// sender can write a matching header before the relay's, so "first match" is
+	// not proof; agreement (or the absence of a pass) is the safe reading.
+	const chosen = trusted !== null ? values.filter((v) => authservId(v) === trusted) : values.slice(0, 1);
+	if (!chosen.length) return null;
+	const verdict = (method: string) => {
+		const found = chosen
+			.map((v) => v.match(new RegExp(`\\b${method}=([a-z]+)`, "i"))?.[1]?.toLowerCase() ?? null)
+			.filter((v): v is string => v !== null);
+		if (!found.length) return null;
+		// A pass is trusted only when every trusted header says pass.
+		return found.every((v) => v === "pass") ? "pass" : (found.find((v) => v !== "pass") ?? null);
+	};
 	const results = { spf: verdict("spf"), dkim: verdict("dkim"), dmarc: verdict("dmarc") };
 	return results.spf || results.dkim || results.dmarc ? results : null;
 }
