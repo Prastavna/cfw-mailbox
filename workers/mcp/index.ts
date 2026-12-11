@@ -575,6 +575,8 @@ function buildServer(env: Env, principal: Principal): McpServer {
 		async ({ mailboxId, draftId, at, idempotencyKey }) =>
 			run(async () => {
 				const { stub } = await access(env, principal, mailboxId, "send");
+				// The /api send route charges this budget; the MCP door must too.
+				await rateLimit(env.HEAVY_LIMITER, principal.email);
 				const outcome = await runIdempotent(stub, parseIdempotencyKey(idempotencyKey), `send:${draftId}`, async () => {
 					const result = must(
 						await sendDraftAs({
@@ -622,6 +624,8 @@ function buildServer(env: Env, principal: Principal): McpServer {
 				const { mailbox, stub } = await access(env, principal, mailboxId, "draft");
 				if (isAgent(principal) && !hasScope(principal, "mail:send")) throw new Error("This token doesn't have the mail:send scope");
 				if (!bodyText && !html) throw new Error("Write text or html");
+				// Each batched tool call pays the send budget, not just the HTTP request.
+				await rateLimit(env.HEAVY_LIMITER, principal.email);
 				const outcome = await runIdempotent(
 					stub,
 					parseIdempotencyKey(idempotencyKey),

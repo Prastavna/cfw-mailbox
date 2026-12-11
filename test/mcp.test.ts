@@ -111,6 +111,26 @@ describe("MCP", () => {
 		});
 	});
 
+	it("charges the send budget for each MCP send", async () => {
+		const mb = await makeMailbox();
+		let charges = 0;
+		const heavy = {
+			limit: async () => {
+				charges++;
+				return { success: true };
+			},
+		};
+		const mcpEnv = { ...env, HEAVY_LIMITER: heavy } as unknown as Env;
+		await initialize({ env: mcpEnv });
+		const sent = await tool(
+			"send_email",
+			{ mailboxId: mb.id, to: ["bob@else.test"], subject: "Budgeted", text: "Hello" },
+			{ env: mcpEnv },
+		);
+		expect(sent.isError).toBe(false);
+		expect(charges).toBe(1);
+	});
+
 	it("initializes and lists the user's mailboxes", async () => {
 		await initialize();
 		const { message } = await call({ jsonrpc: "2.0", id: 2, method: "tools/list" });
