@@ -1,8 +1,10 @@
 import { env, exports } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CreateApiTokenResponse, MailFilter, ThreadPage } from "../shared/api";
 import { handleInbound } from "../workers/email/inbound";
 import { transport } from "../workers/email/outbound";
+import { getMailbox } from "../workers/mailbox/MailboxDO";
 import { getRegistry } from "../workers/registry/RegistryDO";
 import { eml, inbound, makeMailbox } from "./helpers";
 
@@ -103,6 +105,27 @@ describe("forwarding filters", () => {
 		expect((await filter("from:news@example.test", { forwardTo: "archive@else.test" })).status).toBe(201);
 		expect(outbox).toHaveLength(0);
 		expect(await subjects("INBOX")).toEqual(["Old"]);
+	});
+
+	it("does not forward from a rule with no recorded author, and pauses it on a membership change", async () => {
+		const { mb, api, deliver } = await setup();
+		await runInDurableObject(getMailbox(env, mb.id), (_instance, state) => {
+			state.storage.sql.exec(
+				`INSERT INTO filters (id, query, actions, enabled, position, created_at, created_by)
+				 VALUES ('legacy-forward', 'from:news@example.test', '{"forwardTo":"archive@else.test"}', 1, 0, ?, NULL)`,
+				Date.now(),
+			);
+		});
+
+		// No author means no role to re-check at delivery time, so nothing goes out.
+		await deliver({ subject: "Legacy", messageId: "fw6@x.test", from: "News <news@example.test>", text: "Hi" });
+		expect(outbox).toHaveLength(0);
+
+		const member = `member-${crypto.randomUUID().slice(0, 8)}@else.test`;
+		expect((await getRegistry(env).setMember(mb.id, member, "member")).ok).toBe(true);
+		expect((await call(`/api/mailboxes/${mb.id}/members/${encodeURIComponent(member)}`, { method: "DELETE" })).status).toBe(204);
+		const filters = await get<MailFilter[]>(`${api}/filters`);
+		expect(filters.find((filter) => filter.id === "legacy-forward")).toMatchObject({ enabled: false, actions: { forwardTo: null } });
 	});
 
 	it("stops a removed member's forwarding rule", async () => {

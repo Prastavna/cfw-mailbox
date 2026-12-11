@@ -2453,9 +2453,12 @@ export class MailboxDO extends DurableObject<Env> {
 			const actions = normalizeFilterActions(JSON.parse(row.actions));
 			const authored = !!row.created_by && normalizeAddress(row.created_by) === wanted;
 			const assigned = actions.assignTo === wanted;
-			if (!authored && !assigned) continue;
+			// A forwarding rule with no recorded author cannot be re-checked against
+			// a live role, so a membership change stops it instead of leaving it live.
+			const authorlessForward = !row.created_by && !!actions.forwardTo;
+			if (!authored && !assigned && !authorlessForward) continue;
 			if (assigned) actions.assignTo = null;
-			if (authored) {
+			if (authored || authorlessForward) {
 				actions.forwardTo = null;
 				this.sql.exec("UPDATE filters SET enabled = 0 WHERE id = ?", row.id);
 			}
@@ -6035,10 +6038,10 @@ export class MailboxDO extends DurableObject<Env> {
 		const registry = getRegistry(this.env);
 		const allowed: string[] = [];
 		for (const target of targets) {
-			if (target.author) {
-				const role = await registry.roleFor(mailboxId, target.author, await this.isAdminAddress(target.author));
-				if (!role || role === "viewer") continue;
-			}
+			// No author means no role to re-check, so the rule does not forward.
+			if (!target.author) continue;
+			const role = await registry.roleFor(mailboxId, target.author, await this.isAdminAddress(target.author));
+			if (!role || role === "viewer") continue;
 			allowed.push(target.to);
 		}
 		return allowed;

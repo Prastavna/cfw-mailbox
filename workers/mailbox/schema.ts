@@ -714,4 +714,17 @@ export const MAILBOX_MIGRATIONS: readonly Migration[] = [
 			);
 		`,
 	},
+	{
+		version: 32,
+		name: "pause authorless forwarding",
+		sql: `
+			-- A rule with no author cannot be re-checked against a live role. Stop
+			-- legacy and imported forwarding rules until a current member saves them.
+			UPDATE filters
+			   SET enabled = 0,
+			       actions = json_set(actions, '$.forwardTo', NULL)
+			 WHERE created_by IS NULL
+			   AND json_extract(actions, '$.forwardTo') IS NOT NULL;
+		`,
+	},
 ];
