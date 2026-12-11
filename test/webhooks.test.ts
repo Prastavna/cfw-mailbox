@@ -542,7 +542,7 @@ describe("what does not emit", () => {
 		const mailbox = await makeMailbox();
 		await deliverMail(mailbox, {
 			subject: "Failed authentication",
-			extraHeaders: ["Authentication-Results: mx.example.test; spf=fail; dkim=none; dmarc=fail"],
+			extraHeaders: ["Authentication-Results: mx.cloudflare.net; spf=fail; dkim=none; dmarc=fail"],
 		});
 		const events = await eventsOf(mailbox);
 		expect(events).toHaveLength(1);

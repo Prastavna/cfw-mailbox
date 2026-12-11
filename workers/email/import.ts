@@ -17,7 +17,7 @@ export interface ImportReader {
 /** Messages larger than inbound mail's cap are skipped, not parsed. */
 export const MAX_IMPORT_MESSAGE_BYTES = 25 * 1024 * 1024;
 /** A ZIP is read whole, so it has to fit in a Worker's memory. */
-export const MAX_IMPORT_ZIP_BYTES = 100 * 1024 * 1024;
+export const MAX_IMPORT_ZIP_BYTES = 64 * 1024 * 1024;
 /** How much of an mbox is read before searching for a message boundary. */
 const MBOX_WINDOW_BYTES = 512 * 1024;
 /** Extra bytes read past the message cap, so the boundary that ends an oversize message can be found. */

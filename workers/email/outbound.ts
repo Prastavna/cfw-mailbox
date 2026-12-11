@@ -1,5 +1,6 @@
 import type { EmailAddress } from "../../shared/api";
 import { isTrackableLink } from "../../extensions/tracking/click";
+import { buildMime } from "./mime";
 
 /** A draft ready to go out, as MailboxDO hands it over. Attachment bodies are still in R2. */
 export interface OutgoingMessage {
@@ -166,6 +167,46 @@ export async function buildEmail(env: Env, msg: OutgoingMessage): Promise<EmailM
 		...(Object.keys(headers).length ? { headers } : {}),
 		...(attachments.length ? { attachments } : {}),
 	} as EmailMessageBuilder;
+}
+
+/**
+ * Builds the raw RFC 5322 message for a sent copy. Email Service does not hand
+ * the original back, so this is the closest thing to "Show original". It is
+ * best-effort: a failure never blocks the send.
+ */
+export async function buildRawMime(
+	env: Env,
+	msg: OutgoingMessage,
+	options: { date: number; messageId: string | null },
+): Promise<Uint8Array> {
+	const attachments = await Promise.all(
+		msg.attachments.map(async (a) => {
+			const object = await env.BUCKET.get(a.r2Key);
+			if (!object) throw new SendError("E_ATTACHMENT_MISSING", `Attachment "${a.filename}" is missing`, false);
+			return {
+				filename: a.filename,
+				mimeType: a.mimeType,
+				disposition: a.disposition,
+				contentId: a.contentId,
+				content: new Uint8Array(await object.arrayBuffer()),
+			};
+		}),
+	);
+	return buildMime({
+		from: msg.from,
+		to: msg.to,
+		cc: msg.cc,
+		bcc: msg.bcc,
+		replyTo: msg.replyTo ? [msg.replyTo] : [],
+		subject: msg.subject,
+		date: options.date,
+		messageId: options.messageId,
+		inReplyTo: msg.inReplyTo,
+		references: msg.references,
+		text: msg.text,
+		html: msg.html,
+		attachments,
+	});
 }
 
 export class SendError extends Error {

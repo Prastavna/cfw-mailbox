@@ -686,4 +686,32 @@ export const MAILBOX_MIGRATIONS: readonly Migration[] = [
 			ALTER TABLE filters ADD COLUMN created_by TEXT;
 		`,
 	},
+	{
+		version: 30,
+		name: "content hashes",
+		sql: `
+			-- A Message-ID can repeat for different messages. The content hash lets
+			-- dedupe skip a redelivery without dropping a distinct message.
+			ALTER TABLE messages ADD COLUMN content_hash TEXT;
+			CREATE INDEX idx_messages_message_hash ON messages(message_id, content_hash);
+			-- Delivery events are kept for analytics, then pruned by age.
+			CREATE INDEX idx_events_occurred ON delivery_events(occurred_at);
+		`,
+	},
+	{
+		version: 31,
+		name: "per-user writing identity",
+		sql: `
+			-- A shared mailbox can have one signature, default From and alias
+			-- identity per person. A missing row falls back to the mailbox settings,
+			-- so existing mailboxes keep their current behaviour.
+			CREATE TABLE user_identity (
+				user_email TEXT PRIMARY KEY,
+				signature TEXT NOT NULL DEFAULT '',
+				default_from TEXT,
+				alias_identities TEXT NOT NULL DEFAULT '{}',
+				updated_at INTEGER NOT NULL
+			);
+		`,
+	},
 ];

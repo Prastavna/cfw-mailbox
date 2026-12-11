@@ -406,7 +406,7 @@ describe("bounce reports", () => {
 		const message = await sentMessage((await list("SENT"))[0]!.id);
 		const blocks = Array.from(
 			{ length: 300 },
-			(_, i) => `Final-Recipient: rfc822; r${i}@else.test\r\nAction: failed\r\nStatus: 5.1.1\r\n`,
+			(_, i) => `Final-Recipient: rfc822; bob@else.test\r\nAction: failed\r\nStatus: 5.1.${i}\r\n`,
 		).join("\r\n");
 		const raw = [
 			"From: Mail Delivery System <MAILER-DAEMON@example.test>",

@@ -114,6 +114,32 @@ export const serverKeys = sqliteTable("server_keys", {
 });
 
 /**
+ * A person who may manage every domain, mailbox and member on this deployment.
+ * `ADMIN_EMAILS` is the bootstrap and always stays an admin; rows here add more.
+ */
+export const admins = sqliteTable("admins", {
+	email: text("email").primaryKey(),
+	createdAt: integer("created_at").notNull(),
+	createdBy: text("created_by").notNull(),
+});
+
+/**
+ * The directory's short-lived map from an Email Service Message-ID to the
+ * mailbox and internal message it belongs to. Provider delivery events name
+ * only the provider's ID, so this map lets the Queue consumer find the ledger.
+ */
+export const providerMessages = sqliteTable(
+	"provider_messages",
+	{
+		providerMessageId: text("provider_message_id").primaryKey(),
+		mailboxId: text("mailbox_id").notNull(),
+		messageId: text("message_id").notNull(),
+		createdAt: integer("created_at").notNull(),
+	},
+	(t) => [index("idx_provider_messages_created").on(t.createdAt)],
+);
+
+/**
  * A destination for signed event webhooks. The signing secret is sealed with
  * `ENCRYPTION_KEY` under the endpoint's own ID, so a row copied to another
  * endpoint can't be opened.
@@ -497,6 +523,35 @@ export const REGISTRY_MIGRATIONS: readonly Migration[] = [
 			);
 			CREATE INDEX idx_mailbox_backups_mailbox ON mailbox_backups(mailbox_id, created_at);
 			CREATE INDEX idx_mailbox_backups_status ON mailbox_backups(status);
+		`,
+	},
+	{
+		version: 13,
+		name: "provider delivery messages",
+		sql: `
+			-- Provider delivery events name only the Email Service Message-ID. This
+			-- map turns that into the mailbox and internal message. Rows are pruned
+			-- after the provider's event window has passed.
+			CREATE TABLE provider_messages (
+				provider_message_id TEXT PRIMARY KEY,
+				mailbox_id TEXT NOT NULL,
+				message_id TEXT NOT NULL,
+				created_at INTEGER NOT NULL
+			);
+			CREATE INDEX idx_provider_messages_created ON provider_messages(created_at);
+		`,
+	},
+	{
+		version: 14,
+		name: "directory admins",
+		sql: `
+			-- Extra administrators beyond ADMIN_EMAILS. The environment list is the
+			-- bootstrap and cannot be revoked here.
+			CREATE TABLE admins (
+				email TEXT PRIMARY KEY,
+				created_at INTEGER NOT NULL,
+				created_by TEXT NOT NULL
+			);
 		`,
 	},
 ];

@@ -1,10 +1,11 @@
 import { normalizeAddress } from "../../shared/address";
+import { contentHash } from "../lib/hash";
 import { INLINE_HTML_LIMIT, messageKeys, TEXT_LIMIT } from "../mailbox/keys";
 import { getMailbox, MAX_REFERENCES, type IngestInput } from "../mailbox/MailboxDO";
 import { SystemLabel } from "../mailbox/schema";
 import { notifyNewMail } from "../push/notify";
 import { getRegistry } from "../registry/RegistryDO";
-import { htmlToText, parseMessage, type ParsedMessage } from "./parse";
+import { htmlToText, isNoReplyAddress, parseMessage, TRUSTED_AUTHSERV_ID, type ParsedMessage } from "./parse";
 import { parseDeliveryReport } from "./dsn";
 import { notifyReplyWebhook } from "./reply-webhook";
 import { splitSubaddress } from "./subaddress";
@@ -42,7 +43,10 @@ export async function handleInbound(message: InboundMessage, env: Env, ctx?: Pic
 
 	const raw = new Uint8Array(await new Response(message.raw).arrayBuffer());
 	const receivedAt = Date.now();
-	const parsed = await parseMessage(raw).catch((err) => {
+	const hash = await contentHash(raw);
+	const parsed = await parseMessage(raw, {
+		trustedAuthservId: env.AUTH_RESULTS_AUTHSERV_ID || TRUSTED_AUTHSERV_ID,
+	}).catch((err) => {
 		console.warn("Unparseable message, storing as raw only", err);
 		return unparseable(message);
 	});
@@ -50,7 +54,9 @@ export async function handleInbound(message: InboundMessage, env: Env, ctx?: Pic
 	const mailbox = getMailbox(env, mailboxEntry.id);
 	// A bounce report is still stored like any other message; it also updates the
 	// ledger for the message it names. Best-effort: never bounce or drop the report.
-	const report = parsed.deliveryReport ? parseDeliveryReport(parsed) : null;
+	// Only a system sender can change the ledger, and the mailbox checks the
+	// reported recipient against the original message.
+	const report = parsed.deliveryReport && isNoReplyAddress(parsed.from.address) ? parseDeliveryReport(parsed) : null;
 	const recordReport = async () => {
 		if (!report?.originalMessageId) return;
 		try {
@@ -71,10 +77,16 @@ export async function handleInbound(message: InboundMessage, env: Env, ctx?: Pic
 		if (ctx) ctx.waitUntil(notified);
 		else await notified;
 	};
-	// Email Routing may redeliver; skip before uploading anything.
-	if (parsed.messageId && (await mailbox.hasMessage(parsed.messageId))) {
+	// Email Routing may redeliver; skip before uploading anything. A redelivery
+	// has the same content hash. A different message that reuses the Message-ID
+	// has a different hash and is stored. A message with no Message-ID is
+	// identified by its bytes alone.
+	const duplicate = parsed.messageId
+		? await mailbox.hasMessage(parsed.messageId, hash)
+		: await mailbox.hasContentHash(hash);
+	if (duplicate) {
 		await recordReport();
-		await handOff(parsed.messageId);
+		await handOff(parsed.messageId ?? hash);
 		return;
 	}
 
@@ -94,6 +106,7 @@ export async function handleInbound(message: InboundMessage, env: Env, ctx?: Pic
 		const input: IngestInput = {
 			id,
 			messageId: parsed.messageId,
+			contentHash: hash,
 			inReplyTo: parsed.inReplyTo,
 			// A References header can be megabytes of tokens; keep only the window threading reads
 			// before handing the message to the Durable Object.

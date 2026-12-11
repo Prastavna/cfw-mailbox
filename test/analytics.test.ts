@@ -207,7 +207,7 @@ describe("analytics aggregates", () => {
 			subject: "R1",
 			from: "Alice <alice@sender.test>",
 			messageId: "r1@else.test",
-			extraHeaders: ["Authentication-Results: mx.else.test; spf=pass dkim=pass dmarc=pass"],
+			extraHeaders: ["Authentication-Results: mx.cloudflare.net; spf=pass dkim=pass dmarc=pass"],
 			attachments: [{ filename: "a.png", mimeType: "image/png", content: PNG }],
 		});
 		await deliver(mb, {
@@ -215,26 +215,26 @@ describe("analytics aggregates", () => {
 			subject: "R2",
 			from: "Alice New <alice@sender.test>",
 			messageId: "r2@else.test",
-			extraHeaders: ["Authentication-Results: mx.else.test; spf=fail dkim=none dmarc=softfail"],
+			extraHeaders: ["Authentication-Results: mx.cloudflare.net; spf=fail dkim=none dmarc=softfail"],
 		});
 		await deliver(mb, {
 			subject: "R3",
 			from: "Bob <bob@sender.test>",
 			messageId: "r3@else.test",
-			extraHeaders: ["Authentication-Results: mx.else.test; spf=neutral dkim=pass dmarc=permerror"],
+			extraHeaders: ["Authentication-Results: mx.cloudflare.net; spf=neutral dkim=pass dmarc=permerror"],
 		});
 		await deliver(mb, { subject: "R4", from: "Carol <carol@sender.test>", messageId: "r4@else.test" });
 		await deliver(mb, {
 			subject: "R5",
 			from: "Dave <dave@sender.test>",
 			messageId: "r5@else.test",
-			extraHeaders: ["Authentication-Results: mx.else.test; spf=temperror dkim=pass dmarc=none"],
+			extraHeaders: ["Authentication-Results: mx.cloudflare.net; spf=temperror dkim=pass dmarc=none"],
 		});
 		await deliver(mb, {
 			subject: "R6",
 			from: "Erin <erin@sender.test>",
 			messageId: "r6@else.test",
-			extraHeaders: ["Authentication-Results: mx.else.test; spf=pass dkim=softfail dmarc=fail"],
+			extraHeaders: ["Authentication-Results: mx.cloudflare.net; spf=pass dkim=softfail dmarc=fail"],
 		});
 
 		const r = (name: string) => messageIdOf(mb.id, name);

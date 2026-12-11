@@ -88,35 +88,43 @@ export function buildMime(src: MimeSource): Uint8Array<ArrayBuffer> {
 	];
 
 	const text = src.text ?? "";
-	const bodyParts: string[] = [];
+	let bodyPart: string;
 	if (src.html !== null) {
 		const alt = boundary("alt");
-		bodyParts.push(
+		bodyPart =
 			`Content-Type: multipart/alternative; boundary="${alt}"${CRLF}${CRLF}` +
-				`--${alt}${CRLF}${contentHeaders("text/plain; charset=utf-8")}${CRLF}${base64Lines(encoder.encode(text))}${CRLF}` +
-				`--${alt}${CRLF}${contentHeaders("text/html; charset=utf-8")}${CRLF}${base64Lines(encoder.encode(src.html))}${CRLF}` +
-				`--${alt}--`,
-		);
+			`--${alt}${CRLF}${contentHeaders("text/plain; charset=utf-8")}${CRLF}${base64Lines(encoder.encode(text))}${CRLF}` +
+			`--${alt}${CRLF}${contentHeaders("text/html; charset=utf-8")}${CRLF}${base64Lines(encoder.encode(src.html))}${CRLF}` +
+			`--${alt}--`;
 	} else {
-		bodyParts.push(`${contentHeaders("text/plain; charset=utf-8")}${CRLF}${base64Lines(encoder.encode(text))}`);
+		bodyPart = `${contentHeaders("text/plain; charset=utf-8")}${CRLF}${base64Lines(encoder.encode(text))}`;
+	}
+
+	const attachmentPart = (a: MimeSource["attachments"][number]) =>
+		contentHeaders(`${a.mimeType}; ${param("name", a.filename)}`, `${a.disposition}; ${param("filename", a.filename)}`) +
+		(a.contentId ? `Content-ID: <${a.contentId}>${CRLF}` : "") +
+		CRLF +
+		base64Lines(a.content);
+	// Inline parts belong in multipart/related, so a cid: image resolves next to
+	// the HTML that names it. Ordinary attachments stay in multipart/mixed.
+	const inline = src.attachments.filter((a) => a.disposition === "inline" && a.contentId);
+	const regular = src.attachments.filter((a) => !(a.disposition === "inline" && a.contentId));
+	if (inline.length) {
+		const related = boundary("related");
+		const parts = [bodyPart, ...inline.map(attachmentPart)];
+		bodyPart =
+			`Content-Type: multipart/related; boundary="${related}"${CRLF}${CRLF}` +
+			parts.map((part) => `--${related}${CRLF}${part}${CRLF}`).join("") +
+			`--${related}--`;
 	}
 
 	let body: string;
-	if (src.attachments.length) {
+	if (regular.length) {
 		const mixed = boundary("mixed");
-		const parts = [
-			...bodyParts,
-			...src.attachments.map(
-				(a) =>
-					contentHeaders(`${a.mimeType}; ${param("name", a.filename)}`, `${a.disposition}; ${param("filename", a.filename)}`) +
-					(a.contentId ? `Content-ID: <${a.contentId}>${CRLF}` : "") +
-					CRLF +
-					base64Lines(a.content),
-			),
-		];
+		const parts = [bodyPart, ...regular.map(attachmentPart)];
 		body = `Content-Type: multipart/mixed; boundary="${mixed}"${CRLF}${CRLF}${parts.map((p) => `--${mixed}${CRLF}${p}${CRLF}`).join("")}--${mixed}--${CRLF}`;
 	} else {
-		body = `${bodyParts[0]}${CRLF}`;
+		body = `${bodyPart}${CRLF}`;
 	}
 	// The body part starts with its own Content-* headers, which become the message's.
 	return encoder.encode(`${headers.join(CRLF)}${CRLF}${body}`);

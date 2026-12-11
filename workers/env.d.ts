@@ -24,6 +24,11 @@ interface CfwMailboxSecrets {
 	REPLY_WEBHOOK_URL: string;
 	/** Optional bearer token sent with each reply-webhook request. */
 	REPLY_WEBHOOK_SECRET: string;
+	/**
+	 * Optional authserv-id for the trusted Authentication-Results header.
+	 * Defaults to Cloudflare Email Routing's `mx.cloudflare.net`.
+	 */
+	AUTH_RESULTS_AUTHSERV_ID: string;
 }
 interface Env extends CfwMailboxSecrets {}
 declare namespace Cloudflare {

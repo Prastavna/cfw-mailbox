@@ -24,7 +24,7 @@ export const DELIVERY_EVENT_TYPES = [
 export type DeliveryEventType = (typeof DELIVERY_EVENT_TYPES)[number];
 
 /** Where an event came from. */
-export const DELIVERY_SOURCES = ["send", "pixel", "redirect", "dsn", "provider"] as const;
+export const DELIVERY_SOURCES = ["send", "pixel", "redirect", "download", "dsn", "provider"] as const;
 export type DeliverySource = (typeof DELIVERY_SOURCES)[number];
 
 /** The lifecycle states a message can be in. Engagement never changes this. */

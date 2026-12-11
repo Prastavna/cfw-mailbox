@@ -127,8 +127,11 @@ describe("sending", () => {
 		const sent = await list("SENT");
 		expect(sent.map((t) => t.subject)).toEqual(["Hello"]);
 		const detail = await get<ThreadDetail>(`${api}/threads/${sent[0]!.id}`);
-		expect(detail.messages[0]).toMatchObject({ messageId: "sent-1@cfw.test", hasRaw: false });
+		expect(detail.messages[0]).toMatchObject({ messageId: "sent-1@cfw.test", hasRaw: true });
 		expect(detail.messages[0]!.labelIds).toEqual(["SENT"]);
+		const raw = await call(`${api}/messages/${detail.messages[0]!.id}/raw`);
+		expect(raw.status).toBe(200);
+		expect(await raw.text()).toContain("Subject: Hello");
 		// Already sent: can't be edited or sent again.
 		expect((await send(`${api}/drafts/${draft.id}`, { subject: "x" }, "PUT")).status).toBe(409);
 		expect((await send(`${api}/drafts/${draft.id}/send`, {})).status).toBe(409);

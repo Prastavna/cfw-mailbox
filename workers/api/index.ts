@@ -14,6 +14,7 @@ import {
 	type ContactGroupSummary,
 	type CreateApiTokenResponse,
 	type DomainHealth,
+	type DirectoryUsers,
 	type DraftDetail,
 	type ImportContactsResult,
 	type MailboxBackup,
@@ -67,8 +68,7 @@ import {
 	type AnalyticsDays,
 	type AnalyticsResponse,
 } from "../../shared/analytics";
-import { authenticateRequest, canUseMailbox, hashTokenSecret, hasScope, isAdminPerson, isAgent, newTokenSecret, TOKEN_PREFIX } from "../auth/principal";
-import { adminEmails } from "../auth/access";
+import { authenticateRequest, canUseMailbox, hashTokenSecret, hasScope, isAdminEmail, isAdminForMailboxes, isAdminRequest, isAgent, newTokenSecret, TOKEN_PREFIX } from "../auth/principal";
 import { exportEmlZip, exportFilename, exportMbox, exportMessageBytes } from "../email/export";
 import { createZip, uniqueNames, type ZipEntry } from "../email/zip";
 import { mailboxAiRoutes } from "../../extensions/ai/routes";
@@ -107,6 +107,8 @@ const CreateAliasBody = z.object({
 const AliasNameBody = z.object({ displayName: z.string().trim().max(100) });
 const CatchAllBody = z.object({ mailboxId: z.string().min(1).max(100).nullable() });
 const SetMemberBody = z.object({ email: addressSchema, role: z.enum(["owner", "member", "viewer"]) });
+const MailboxMemberBody = z.object({ role: z.enum(["owner", "member", "viewer"]) });
+const DisplayNameBody = z.object({ displayName: z.string().trim().min(1).max(100) });
 const ListThreadsQuery = z.object({
 	label: z.string().min(1).max(100).default("INBOX"),
 	/** A Gmail-style search; when present, `label` is ignored. */
@@ -640,14 +642,15 @@ api.use("*", async (c, next) => {
 
 api.get("/me", async (c) => {
 	const identity = c.get("identity");
-	const isAdmin = isAdminPerson(identity, adminEmails(c.env));
-	const mailboxes = (await getRegistry(c.env).mailboxesFor(identity.email, isAdmin)).filter((mailbox) =>
+	const seesAllMailboxes = await isAdminForMailboxes(c.env, identity);
+	const isAdmin = await isAdminRequest(c.env, identity);
+	const mailboxes = (await getRegistry(c.env).mailboxesFor(identity.email, seesAllMailboxes)).filter((mailbox) =>
 		canUseMailbox(identity, mailbox.id),
 	);
 	return c.json<Me>({
 		email: identity.email,
 		// What the /api/me caller itself may administer (a token needs the admin scope).
-		isAdmin: identity.isAdmin,
+		isAdmin,
 		mailboxes: mailboxes.map((mailbox) => ({
 			...mailbox,
 			trackingByDefault: addressInDomains(mailbox.address, c.env.TRACK_BY_DEFAULT_DOMAINS),
@@ -668,7 +671,7 @@ api.get("/unified/threads", async (c) => {
 	if (!query.success) throw new HttpError(400, query.error.issues.map((i) => i.message).join("; "));
 	const { label, q, tz, cursor, limit } = query.data;
 	const identity = c.get("identity");
-	const isAdmin = isAdminPerson(identity, adminEmails(c.env));
+	const isAdmin = await isAdminForMailboxes(c.env, identity);
 	const entries = (await getRegistry(c.env).mailboxesFor(identity.email, isAdmin)).filter((mailbox) =>
 		canUseMailbox(identity, mailbox.id),
 	);
@@ -708,11 +711,52 @@ api.get("/unified/threads", async (c) => {
 
 const admin = new Hono<AppEnv>();
 admin.use("*", async (c, next) => {
-	if (!c.get("identity").isAdmin) throw new HttpError(403, "Admins only");
+	if (!(await isAdminRequest(c.env, c.get("identity")))) throw new HttpError(403, "Admins only");
 	await next();
 });
 
 admin.get("/domains", async (c) => c.json(await getRegistry(c.env).listDomains()));
+
+/** A small readiness check for the operator. It never sends mail or catches errors silently. */
+admin.get("/health", async (c) => {
+	const checks: { name: string; ok: boolean; detail: string }[] = [];
+	try {
+		await getRegistry(c.env).listDomains();
+		checks.push({ name: "directory", ok: true, detail: "Registry Durable Object answered." });
+	} catch (err) {
+		checks.push({ name: "directory", ok: false, detail: err instanceof Error ? err.message : String(err) });
+	}
+	try {
+		await c.env.BUCKET.list({ limit: 1 });
+		checks.push({ name: "r2", ok: true, detail: "R2 bucket answered." });
+	} catch (err) {
+		checks.push({ name: "r2", ok: false, detail: err instanceof Error ? err.message : String(err) });
+	}
+	checks.push({
+		name: "email-service",
+		ok: !!c.env.EMAIL,
+		detail: c.env.EMAIL ? "The Email Service binding is configured." : "The Email Service binding is missing.",
+	});
+	return c.json({ ok: checks.every((check) => check.ok), version: APP_VERSION, checks });
+});
+
+// The people the directory knows about, and the registry-backed admins.
+admin.get("/users", async (c) => c.json<DirectoryUsers>({ users: await getRegistry(c.env).directoryUsers() }));
+
+admin.post("/users/:email/admin", async (c) => {
+	const email = normalizeAddress(c.req.param("email"));
+	if (!isValidAddress(email)) throw new HttpError(400, "Invalid email address");
+	const created = await getRegistry(c.env).grantAdmin(email, c.get("identity").email);
+	await audit(c, "admin.granted", created.email, { createdBy: created.createdBy });
+	return c.json(created, 201);
+});
+
+admin.delete("/users/:email/admin", async (c) => {
+	const email = normalizeAddress(c.req.param("email"));
+	unwrap(await getRegistry(c.env).revokeAdmin(email));
+	await audit(c, "admin.revoked", email);
+	return c.body(null, 204);
+});
 
 // Setup checks that need no outside service: what the directory holds, and
 // whether mail has actually arrived or gone out yet.
@@ -840,6 +884,13 @@ admin.post("/mailboxes", async (c) => {
 	const created = unwrap(await getRegistry(c.env).createMailbox(body));
 	await audit(c, "mailbox.created", created.id, { address: created.address, domain: created.domain });
 	return c.json(created, 201);
+});
+admin.patch("/mailboxes/:id", async (c) => {
+	const id = c.req.param("id");
+	const { displayName } = await parseBody(c.req.raw, DisplayNameBody);
+	const saved = unwrap(await getRegistry(c.env).setMailboxDisplayName(id, displayName));
+	await audit(c, "mailbox.renamed", id, { displayName: saved.displayName });
+	return c.json(saved);
 });
 admin.delete("/mailboxes/:id", async (c) => {
 	const id = c.req.param("id");
@@ -1075,23 +1126,26 @@ api.route("/admin", admin);
 
 // ---- API tokens: personal, scoped credentials -----------------------------
 
-function requireTokenAdmin(c: Context<AppEnv>): void {
+async function requireTokenAdmin(c: Context<AppEnv>): Promise<void> {
 	const identity = c.get("identity");
-	const allowed = identity.kind === "token" ? hasScope(identity, "admin") : identity.isAdmin;
-	if (!allowed) throw new HttpError(403, "Admins only");
+	if (identity.kind === "token") {
+		if (!hasScope(identity, "admin")) throw new HttpError(403, "Admins only");
+		return;
+	}
+	if (!(await isAdminRequest(c.env, identity))) throw new HttpError(403, "Admins only");
 }
 
 api.get("/tokens", async (c) => {
-	requireTokenAdmin(c);
+	await requireTokenAdmin(c);
 	return c.json<ApiToken[]>(await getRegistry(c.env).listApiTokens());
 });
 
 api.post("/tokens", async (c) => {
-	requireTokenAdmin(c);
+	await requireTokenAdmin(c);
 	const body = await parseBody(c.req.raw, CreateApiTokenBody);
 	const registry = getRegistry(c.env);
 	const email = normalizeAddress(body.email);
-	const isAdmin = adminEmails(c.env).has(email);
+	const isAdmin = await isAdminEmail(c.env, email);
 	if (!isAdmin && (await registry.mailboxesFor(email, false)).length === 0) {
 		throw new HttpError(400, `${email} can't open any mailbox`);
 	}
@@ -1145,7 +1199,7 @@ mailbox.use("*", async (c, next) => {
 	const mailboxId = c.req.param("mailboxId")!;
 	// A token restricted to some mailboxes gets 404 elsewhere, so IDs can't be probed.
 	if (!canUseMailbox(identity, mailboxId)) throw new HttpError(404, "Mailbox not found");
-	const role = await getRegistry(c.env).roleFor(mailboxId, identity.email, isAdminPerson(identity, adminEmails(c.env)));
+	const role = await getRegistry(c.env).roleFor(mailboxId, identity.email, await isAdminForMailboxes(c.env, identity));
 	// 404 rather than 403, so mailbox IDs can't be probed.
 	if (!role) throw new HttpError(404, "Mailbox not found");
 	c.set("role", role);
@@ -1249,6 +1303,52 @@ mailbox.get("/threads/:threadId", async (c) => {
 /** Who can work in this mailbox, for the assignment menu. Any role may read it. */
 mailbox.get("/members", async (c) => c.json(await getRegistry(c.env).listMembers(c.req.param("mailboxId")!)));
 
+/** Owners and administrators manage a mailbox's members. */
+async function requireMailboxOwner(c: Context<AppEnv>): Promise<void> {
+	if (c.get("role") === "owner") return;
+	if (await isAdminRequest(c.env, c.get("identity"))) return;
+	throw new HttpError(403, "Only an owner or an administrator can manage members");
+}
+
+/** Refuses to leave a mailbox with no owner through this route. */
+async function assertKeepsAnOwner(c: Context<AppEnv>, mailboxId: string, email: string, nextRole?: "owner" | "member" | "viewer"): Promise<void> {
+	const members = await getRegistry(c.env).listMembers(mailboxId);
+	const owners = members.filter((member) => member.role === "owner");
+	if (nextRole === "owner" || owners.length !== 1) return;
+	if (owners[0]!.userEmail === normalizeAddress(email)) {
+		throw new HttpError(409, "A mailbox needs at least one owner. Make somebody else an owner first.");
+	}
+}
+
+mailbox.put("/members/:email", async (c) => {
+	await requireMailboxOwner(c);
+	const mailboxId = c.req.param("mailboxId")!;
+	const email = normalizeAddress(c.req.param("email"));
+	if (!isValidAddress(email)) throw new HttpError(400, "Invalid email address");
+	const { role } = await parseBody(c.req.raw, MailboxMemberBody);
+	await assertKeepsAnOwner(c, mailboxId, email, role);
+	const saved = unwrap(await getRegistry(c.env).setMember(mailboxId, email, role));
+	if (role === "viewer") {
+		await getMailbox(c.env, mailboxId).clearAssignments(saved.userEmail);
+		await getMailbox(c.env, mailboxId).clearFilterAssignments(saved.userEmail);
+	}
+	await audit(c, "member.added", mailboxId, { email: saved.userEmail, role: saved.role });
+	return c.json(saved);
+});
+
+mailbox.delete("/members/:email", async (c) => {
+	await requireMailboxOwner(c);
+	const mailboxId = c.req.param("mailboxId")!;
+	const email = normalizeAddress(c.req.param("email"));
+	await assertKeepsAnOwner(c, mailboxId, email);
+	unwrap(await getRegistry(c.env).removeMember(mailboxId, email));
+	await getMailbox(c.env, mailboxId).clearAssignments(email);
+	await getMailbox(c.env, mailboxId).clearFilterAssignments(email);
+	await getMailbox(c.env, mailboxId).cancelQueuedSends(email);
+	await audit(c, "member.removed", mailboxId, { email });
+	return c.body(null, 204);
+});
+
 mailbox.post("/threads/:threadId/assign", async (c) => {
 	const { to } = await parseBody(c.req.raw, AssignThreadBody);
 	const mailboxId = c.req.param("mailboxId")!;
@@ -1274,10 +1374,10 @@ mailbox.post("/threads/:threadId/notes", async (c) => {
 	const me = normalizeAddress(c.get("identity").email);
 	const named = [...new Set(mentions.map((address) => normalizeAddress(address)))];
 	if (named.length) {
-		const admins = adminEmails(c.env);
 		const roles = new Map((await getRegistry(c.env).listMembers(mailboxId)).map((member) => [member.userEmail, member.role]));
 		for (const email of named) {
-			if (email === me || admins.has(email)) continue;
+			if (email === me) continue;
+			if (await isAdminEmail(c.env, email)) continue;
 			const role = roles.get(email);
 			if (!role) throw new HttpError(400, `${email} can't open this mailbox`);
 			if (role === "viewer") throw new HttpError(400, `${email} is a read-only viewer and can't see notes`);
@@ -1316,6 +1416,7 @@ mailbox.get("/messages/:messageId/attachments/:attachmentId", async (c) => {
 			kind: "attachment",
 			filename: meta.filename,
 		});
+		await mailboxStub(c).recordAttachmentDownloaded(c.req.param("messageId"));
 	}
 	return new Response(object.body, {
 		headers: {
@@ -1339,6 +1440,7 @@ mailbox.get("/messages/:messageId/attachments.zip", async (c) => {
 		kind: "attachments",
 		count: attachments.length,
 	});
+	await mailboxStub(c).recordAttachmentDownloaded(c.req.param("messageId"));
 	const names = uniqueNames(attachments.map((a) => zipSafeName(a.filename)));
 	const entries: ZipEntry[] = [];
 	for (let i = 0; i < attachments.length; i++) {
@@ -1613,7 +1715,7 @@ mailbox.delete("/filters/:filterId", async (c) => {
 
 // ---- Writing: drafts, attachments, sending ---------------------------------
 
-mailbox.get("/settings", async (c) => c.json<MailboxSettings>(await mailboxStub(c).getSettings()));
+mailbox.get("/settings", async (c) => c.json<MailboxSettings>(await mailboxStub(c).getSettings(c.get("identity").email)));
 mailbox.get("/usage", async (c) => {
 	const mailboxId = c.req.param("mailboxId")!;
 	const usage = await mailboxStub(c).usage();
@@ -1750,7 +1852,8 @@ mailbox.get("/export.zip", async (c) => {
 });
 mailbox.patch("/settings", async (c) => {
 	const stub = mailboxStub(c);
-	const before = await stub.getSettings();
+	const identity = c.get("identity").email;
+	const before = await stub.getSettings(identity);
 	const patch = await parseBody(c.req.raw, SettingsBody);
 	const mailboxId = c.req.param("mailboxId")!;
 	// Alias identities and the default From are keyed by address, so normalise
@@ -1774,9 +1877,14 @@ mailbox.patch("/settings", async (c) => {
 		}
 		patch.defaultFrom = normalized;
 	}
-	const after = await stub.updateSettings(patch);
+	const { signature, defaultFrom, aliasIdentities, ...mailboxPatch } = patch;
+	const hasIdentity = signature !== undefined || defaultFrom !== undefined || aliasIdentities !== undefined;
+	if (Object.keys(mailboxPatch).length) await stub.updateSettings(mailboxPatch);
+	const after = hasIdentity
+		? await stub.updateUserIdentity(identity, { signature, defaultFrom, aliasIdentities })
+		: await stub.getSettings(identity);
 	const changed = Object.keys(patch).filter((key) => JSON.stringify(before[key as keyof MailboxSettings]) !== JSON.stringify(after[key as keyof MailboxSettings]));
-	if (changed.length) await audit(c, "mailbox.settings", mailboxId, { changed });
+	if (changed.length) await audit(c, "mailbox.settings", mailboxId, { changed, personal: hasIdentity });
 	return c.json<MailboxSettings>(after);
 });
 
@@ -1863,7 +1971,7 @@ mailbox.post("/drafts", async (c) => {
 	const entry = await getRegistry(c.env).getMailbox(mailboxId);
 	if (!entry) throw new HttpError(404, "Mailbox not found");
 	const sender = { name: entry.displayName, address: entry.address };
-	return c.json<DraftDetail>(unwrap(await mailboxStub(c).createDraft({ mailboxId, sender, request })), 201);
+	return c.json<DraftDetail>(unwrap(await mailboxStub(c).createDraft({ mailboxId, sender, actor: c.get("identity").email, request })), 201);
 });
 mailbox.get("/drafts/:draftId", async (c) => {
 	const draft = await mailboxStub(c).getDraft(c.req.param("draftId"));

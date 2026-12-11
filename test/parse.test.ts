@@ -104,4 +104,22 @@ describe("text helpers", () => {
 		expect(parseAuthResults("mx; spf=softfail; dmarc=FAIL")).toEqual({ spf: "softfail", dkim: null, dmarc: "fail" });
 		expect(parseAuthResults("mx; none")).toBeNull();
 	});
+
+	it("ignores a sender-written Authentication-Results header", async () => {
+		const parsed = await parseMessage(
+			encode(
+				eml({
+					to: "me@example.test",
+					extraHeaders: [
+						"Authentication-Results: sender.example; spf=pass; dkim=pass; dmarc=pass",
+						"Authentication-Results: mx.cloudflare.net; spf=fail; dkim=none; dmarc=fail",
+					],
+				}),
+			),
+		);
+		expect(parsed.authResults).toEqual({ spf: "fail", dkim: "none", dmarc: "fail" });
+		// The direct helper stays permissive when the caller names no trusted host.
+		expect(parseAuthResults("sender.example; spf=pass", null)).toEqual({ spf: "pass", dkim: null, dmarc: null });
+		expect(parseAuthResults("sender.example; spf=pass", "mx.cloudflare.net")).toBeNull();
+	});
 });

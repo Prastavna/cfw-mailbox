@@ -45,6 +45,21 @@ export interface ParsedMessage {
 
 const NO_REPLY_SENDER = /^(mailer-daemon|postmaster|no-?reply|do-?not-?reply|bounces?|notifications?)([+.@-]|$)/i;
 
+/**
+ * The authserv-id Cloudflare Email Routing writes on the
+ * `Authentication-Results` header it adds. A sender can add its own header
+ * with a passing result, so only the header naming this host is trusted.
+ */
+export const TRUSTED_AUTHSERV_ID = "mx.cloudflare.net";
+
+export interface ParseOptions {
+	/**
+	 * The authserv-id to trust. Defaults to Cloudflare's. Pass a different value
+	 * when another receiving server writes the header.
+	 */
+	trustedAuthservId?: string | null;
+}
+
 /** Machine senders that should never be held for screening or answered automatically. */
 export function isNoReplyAddress(address: string): boolean {
 	return NO_REPLY_SENDER.test(address);
@@ -70,7 +85,7 @@ export function isAutomated(header: (key: string) => string | null, from: string
 	return !from || NO_REPLY_SENDER.test(from);
 }
 
-export async function parseMessage(raw: Uint8Array): Promise<ParsedMessage> {
+export async function parseMessage(raw: Uint8Array, options: ParseOptions = {}): Promise<ParsedMessage> {
 	const email = await PostalMime.parse(raw, {
 		attachmentEncoding: "arraybuffer",
 		maxPartCount: MAX_INBOUND_PARTS,
@@ -82,6 +97,9 @@ export async function parseMessage(raw: Uint8Array): Promise<ParsedMessage> {
 	const date = email.date ? Date.parse(email.date) : NaN;
 	const received = Number(header("x-mailbox-received-at"));
 	const from = flatten(email.from ? [email.from] : [])[0] ?? flatten(email.sender ? [email.sender] : [])[0];
+	// A message may carry several Authentication-Results headers. The sender can
+	// write one; only the receiving server's authserv-id is trusted.
+	const authHeaders = email.headers.filter((h) => h.key === "authentication-results").map((h) => h.value);
 
 	return {
 		messageId: firstMessageId(email.messageId),
@@ -98,7 +116,7 @@ export async function parseMessage(raw: Uint8Array): Promise<ParsedMessage> {
 		text: email.text?.trim() ? email.text : null,
 		html: email.html?.trim() ? email.html : null,
 		attachments: email.attachments.slice(0, MAX_INBOUND_ATTACHMENTS).map(toAttachment),
-		authResults: parseAuthResults(header("authentication-results")),
+		authResults: parseAuthResults(authHeaders, options.trustedAuthservId ?? TRUSTED_AUTHSERV_ID),
 		autoSubmitted: header("auto-submitted"),
 		automated: isAutomated(header, from?.address ?? "", header("content-type")),
 		deliveryReport: isDeliveryReport(header("content-type")),
@@ -166,10 +184,27 @@ function toAttachment(a: Attachment, index: number): ParsedAttachment {
 	};
 }
 
-/** Pulls spf/dkim/dmarc verdicts out of an Authentication-Results header. */
-export function parseAuthResults(value: string | null): AuthResults | null {
-	if (!value) return null;
-	const verdict = (method: string) => value.match(new RegExp(`\\b${method}=([a-z]+)`, "i"))?.[1]?.toLowerCase() ?? null;
+/** The authserv-id at the start of an Authentication-Results value. */
+function authservId(value: string): string {
+	return (value.split(";")[0] ?? "").trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+}
+
+/**
+ * Pulls spf/dkim/dmarc verdicts out of Authentication-Results.
+ *
+ * When `trustedAuthservId` is given, only a header naming that host is read.
+ * A sender can add its own header with a passing result, so callers that make
+ * a spam decision must pass the receiving server's authserv-id.
+ */
+export function parseAuthResults(
+	value: string | readonly string[] | null,
+	trustedAuthservId: string | null = null,
+): AuthResults | null {
+	const values = (typeof value === "string" ? [value] : (value ?? [])).filter((v): v is string => !!v);
+	const trusted = trustedAuthservId?.trim().toLowerCase() ?? null;
+	const chosen = trusted ? values.find((v) => authservId(v) === trusted) : values[0];
+	if (!chosen) return null;
+	const verdict = (method: string) => chosen.match(new RegExp(`\\b${method}=([a-z]+)`, "i"))?.[1]?.toLowerCase() ?? null;
 	const results = { spf: verdict("spf"), dkim: verdict("dkim"), dmarc: verdict("dmarc") };
 	return results.spf || results.dkim || results.dmarc ? results : null;
 }

@@ -1,6 +1,5 @@
 import { Hono, type Context } from "hono";
-import { adminEmails } from "../auth/access";
-import { canUseMailbox, isAdminPerson } from "../auth/principal";
+import { canUseMailbox, isAdminForMailboxes } from "../auth/principal";
 import { HttpError } from "../lib/http";
 import { getMailbox, type OutboxEventRow } from "../mailbox/MailboxDO";
 import { getRegistry } from "../registry/RegistryDO";
@@ -63,7 +62,7 @@ async function watchedMailboxes(c: Context<AppEnv>): Promise<string[]> {
 	const identity = c.get("identity");
 	const requested = c.req.queries("mailbox") ?? [];
 	const registry = getRegistry(c.env);
-	const isAdmin = isAdminPerson(identity, adminEmails(c.env));
+	const isAdmin = await isAdminForMailboxes(c.env, identity);
 
 	if (requested.length > MAX_MAILBOXES) throw new HttpError(400, `At most ${MAX_MAILBOXES} mailboxes per stream`);
 
@@ -95,7 +94,7 @@ eventRoutes.get("/", async (c) => {
 
 	const watched = await watchedMailboxes(c);
 	const identity = c.get("identity");
-	const isAdmin = isAdminPerson(identity, adminEmails(c.env));
+	const isAdmin = await isAdminForMailboxes(c.env, identity);
 	const cursors = parseCursors(lastEventId);
 	// Every watched mailbox starts at its own cursor, or at `since`.
 	for (const id of watched) if (!cursors.has(id)) cursors.set(id, Math.trunc(since));

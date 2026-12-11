@@ -130,6 +130,31 @@ export function isAdminPerson(principal: Principal, admins: Set<string>): boolea
 	return principal.isAdmin || admins.has(principal.email);
 }
 
+/**
+ * Whether this request may administer the deployment. A person is an admin
+ * through ADMIN_EMAILS or the registry; a token needs the `admin` scope, even
+ * when the person it acts for is an admin.
+ */
+export async function isAdminRequest(env: Env, principal: Principal): Promise<boolean> {
+	if (principal.kind === "token") return principal.isAdmin;
+	return isAdminEmail(env, principal.email);
+}
+
+/**
+ * Whether this request sees every mailbox as an owner. A token still only
+ * reaches the mailbox IDs it was limited to; this only decides whether the
+ * person behind it is an administrator.
+ */
+export async function isAdminForMailboxes(env: Env, principal: Principal): Promise<boolean> {
+	if (principal.isAdmin) return true;
+	return isAdminEmail(env, principal.email);
+}
+
+/** Whether an address is an administrator, including registry admins. */
+export async function isAdminEmail(env: Env, email: string): Promise<boolean> {
+	return adminEmails(env).has(normalizeAddress(email)) || getRegistry(env).isAdmin(email);
+}
+
 /** A token restricted to some mailboxes can't use the others. */
 export function canUseMailbox(principal: Principal, mailboxId: string): boolean {
 	return principal.kind === "user" || principal.mailboxIds.length === 0 || principal.mailboxIds.includes(mailboxId);

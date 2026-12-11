@@ -10,8 +10,8 @@ const send = (path: string, body: unknown, method = "POST") =>
 	call(path, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 const get = async <T>(path: string) => (await call(path)).json<T>();
 
-const FAILED = ["Authentication-Results: mx.test; spf=fail; dkim=none; dmarc=fail"];
-const PASSED = ["Authentication-Results: mx.test; spf=pass; dkim=pass; dmarc=pass"];
+const FAILED = ["Authentication-Results: mx.cloudflare.net; spf=fail; dkim=none; dmarc=fail"];
+const PASSED = ["Authentication-Results: mx.cloudflare.net; spf=pass; dkim=pass; dmarc=pass"];
 
 async function setup() {
 	const mb = await makeMailbox();

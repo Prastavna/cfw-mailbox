@@ -119,7 +119,16 @@ importApi.post("/message", async (c) => {
 	const declared = Number(c.req.header("content-length") ?? 0);
 	if (declared > MAX_MESSAGE_BYTES) throw new HttpError(413, "Message is too large");
 
-	const body = await c.req.json<ImportBody>();
+	// A chunked request has no content-length. Read the body once and enforce the
+	// real size, so the header cannot be omitted to bypass the cap.
+	const rawBody = await c.req.arrayBuffer();
+	if (rawBody.byteLength > MAX_MESSAGE_BYTES) throw new HttpError(413, "Message is too large");
+	let body: ImportBody;
+	try {
+		body = JSON.parse(new TextDecoder().decode(rawBody)) as ImportBody;
+	} catch {
+		throw new HttpError(400, "Invalid JSON");
+	}
 	const mailboxId = (body.mailboxId ?? "").trim();
 	const id = (body.id ?? "").trim();
 	if (!mailboxId || !id || id.length > 100) throw new HttpError(400, "mailboxId and id are required");
@@ -151,6 +160,8 @@ importApi.post("/message", async (c) => {
 			size: content.byteLength,
 		};
 	});
+	const attachmentBytes = attachments.reduce((total, attachment) => total + attachment.size, 0);
+	if (attachmentBytes > MAX_MESSAGE_BYTES) throw new HttpError(413, "Message is too large");
 
 	const sentAt = Number.isFinite(body.sentAt) && body.sentAt! > 0 ? body.sentAt! : Date.now();
 	const receivedAt = Number.isFinite(body.receivedAt) && body.receivedAt! > 0 ? body.receivedAt! : sentAt;

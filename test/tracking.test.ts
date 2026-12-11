@@ -384,6 +384,12 @@ describe("migration", () => {
 			for (const index of ["idx_messages_sent_at", "idx_messages_received_at", "idx_messages_from", "idx_delivery_events_type"]) {
 				sql.exec(`DROP INDEX IF EXISTS ${index}`);
 			}
+			// v30 added message content hashes and the delivery-event age index.
+			sql.exec("DROP INDEX IF EXISTS idx_events_occurred");
+			sql.exec("DROP INDEX IF EXISTS idx_messages_message_hash");
+			sql.exec("ALTER TABLE messages DROP COLUMN content_hash");
+			// v31 added per-user writing identities.
+			sql.exec("DROP TABLE IF EXISTS user_identity");
 			sql.exec("DELETE FROM _migrations WHERE version >= 10");
 			runMigrations(state.storage, MAILBOX_MIGRATIONS);
 

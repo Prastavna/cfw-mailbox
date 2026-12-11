@@ -1,5 +1,6 @@
 import { api } from "./api";
 import { importApi } from "./api/import";
+import { handleEmailEventBatch } from "./email/events";
 import { handleInbound } from "./email/inbound";
 import { withSecurityHeaders } from "./lib/security-headers";
 import { handleMcp } from "./mcp";
@@ -35,6 +36,11 @@ export function createWorker(fallback: Fallback) {
 		},
 		async email(message, env, ctx) {
 			await handleInbound(message, env, ctx);
+		},
+		async queue(batch: MessageBatch<unknown>, env: Env) {
+			// Cloudflare Email Service delivery events arrive here. The consumer
+			// binding is documented in docs/deploying.md.
+			await handleEmailEventBatch(batch, env);
 		},
 		async scheduled(_controller, env, _ctx) {
 			// Queue today's snapshots; the registry alarm writes them one at a time so

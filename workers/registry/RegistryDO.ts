@@ -8,6 +8,7 @@ import type {
 	AuditEntry,
 	BackupData,
 	BackupWebhook,
+	DirectoryUser,
 	Domain,
 	Mailbox,
 	MailboxAccess,
@@ -30,6 +31,7 @@ import {
 } from "../../shared/webhooks";
 import { domainOf, normalizeAddress, normalizeDomain } from "../../shared/address";
 import { checkOutboundUrl } from "../../shared/outbound-url";
+import { adminEmails } from "../auth/access";
 import { openSecret, sealSecret } from "../lib/crypto";
 import { runMigrations } from "../lib/migrate";
 import { ok, type Result } from "../lib/result";
@@ -48,12 +50,14 @@ import { MAILBOX_BACKUP_INTERVAL_MS, mailboxBackupKeys } from "../backup/keys";
 import {
 	aliases,
 	apiTokens,
+	admins,
 	auditLog,
 	deletedMailboxes,
 	domains,
 	mailboxBackups,
 	mailboxes,
 	mailboxMembers,
+	providerMessages,
 	pushSubscriptions,
 	REGISTRY_MIGRATIONS,
 	serverKeys,
@@ -67,6 +71,10 @@ import { splitSubaddress } from "../email/subaddress";
 
 /** How many audit entries are kept; older rows are pruned on write. */
 const AUDIT_LOG_LIMIT = 5000;
+/** A pending webhook backlog beyond this is marked failed, never silently dropped. */
+const WEBHOOK_PENDING_LIMIT = 1000;
+/** Provider Message-ID mappings are kept long enough for delivery events to arrive. */
+const PROVIDER_MESSAGE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 /** Filters for the admin page and the exported audit file. */
 export interface AuditQuery {
@@ -293,6 +301,7 @@ export class RegistryDO extends DurableObject<Env> {
 	 */
 	async enqueueScheduledBackups(): Promise<number> {
 		const now = Date.now();
+		this.pruneProviderMessages(now - PROVIDER_MESSAGE_TTL_MS);
 		const settings = await this.getBackupSettings();
 		if (!settings.enabled) return 0;
 		// The cron wakes every hour; only the selected hour takes snapshots.
@@ -721,6 +730,97 @@ export class RegistryDO extends DurableObject<Env> {
 		return row ? toMailbox(row, this.aliasAddresses(row.id), this.aliasNames(row.id)) : null;
 	}
 
+	/** Changes the display name only; the address and the Durable Object ID stay. */
+	async setMailboxDisplayName(id: string, rawName: string): Promise<Result<Mailbox>> {
+		const name = rawName.trim().slice(0, 100);
+		if (!name) return { ok: false, code: "invalid", message: "Give the mailbox a display name" };
+		const row = this.db.update(mailboxes).set({ displayName: name }).where(eq(mailboxes.id, id)).returning().get();
+		return row ? ok(toMailbox(row, this.aliasAddresses(row.id), this.aliasNames(row.id))) : { ok: false, code: "not_found", message: "Mailbox not found" };
+	}
+
+	// ---- Directory admins and users ---------------------------------------
+
+	async isAdmin(rawEmail: string): Promise<boolean> {
+		return !!this.db.select({ email: admins.email }).from(admins).where(eq(admins.email, normalizeAddress(rawEmail))).get();
+	}
+
+	async listAdmins(): Promise<{ email: string; createdAt: number; createdBy: string }[]> {
+		return this.db.select().from(admins).orderBy(asc(admins.email)).all();
+	}
+
+	async grantAdmin(rawEmail: string, createdBy: string): Promise<{ email: string; createdAt: number; createdBy: string }> {
+		const email = normalizeAddress(rawEmail);
+		const now = Date.now();
+		const row = this.db
+			.insert(admins)
+			.values({ email, createdAt: now, createdBy: normalizeAddress(createdBy) })
+			.onConflictDoUpdate({ target: admins.email, set: { createdBy: normalizeAddress(createdBy) } })
+			.returning()
+			.get();
+		return row!;
+	}
+
+	/** Refuses to remove the last admin when ADMIN_EMAILS is empty. */
+	async revokeAdmin(rawEmail: string): Promise<Result<null>> {
+		const email = normalizeAddress(rawEmail);
+		const bootstrap = adminEmails(this.env);
+		if (bootstrap.has(email)) {
+			return { ok: false, code: "conflict", message: "This address is an ADMIN_EMAILS entry. Change the deployment secret instead." };
+		}
+		const total = this.db.select({ n: sql<number>`count(*)` }).from(admins).get()?.n ?? 0;
+		if (total <= 1 && bootstrap.size === 0) {
+			return { ok: false, code: "conflict", message: "Keep at least one administrator, or set ADMIN_EMAILS first." };
+		}
+		const row = this.db.delete(admins).where(eq(admins.email, email)).returning().get();
+		return row ? ok(null) : { ok: false, code: "not_found", message: "Administrator not found" };
+	}
+
+	/** Everyone with a mailbox role, an admin entry, an API token or a user setting. */
+	async directoryUsers(): Promise<DirectoryUser[]> {
+		const bootstrap = adminEmails(this.env);
+		const adminRows = new Set(this.db.select({ email: admins.email }).from(admins).all().map((row) => row.email));
+		const members = this.db
+			.select({
+				email: mailboxMembers.userEmail,
+				role: mailboxMembers.role,
+				id: mailboxes.id,
+				address: mailboxes.address,
+				displayName: mailboxes.displayName,
+			})
+			.from(mailboxMembers)
+			.innerJoin(mailboxes, eq(mailboxes.id, mailboxMembers.mailboxId))
+			.all();
+		const tokenRows = this.db
+			.select({ email: apiTokens.userEmail, lastUsedAt: apiTokens.lastUsedAt, revokedAt: apiTokens.revokedAt })
+			.from(apiTokens)
+			.all();
+		const extensionUsers = this.db.select({ email: userExtensions.userEmail }).from(userExtensions).all();
+		const pushUsers = this.db.select({ email: pushSubscriptions.userEmail }).from(pushSubscriptions).all();
+		const emails = new Set<string>([
+			...bootstrap,
+			...adminRows,
+			...members.map((row) => row.email),
+			...tokenRows.map((row) => row.email),
+			...extensionUsers.map((row) => row.email),
+			...pushUsers.map((row) => row.email),
+		]);
+		return [...emails]
+			.map((email): DirectoryUser => {
+				const roles = members.filter((row) => row.email === email);
+				const tokens = tokenRows.filter((row) => row.email === email && row.revokedAt === null);
+				const lastUsed = tokens.reduce<number | null>((max, row) => (row.lastUsedAt && (!max || row.lastUsedAt > max) ? row.lastUsedAt : max), null);
+				return {
+					email,
+					isAdmin: bootstrap.has(email) || adminRows.has(email),
+					bootstrapAdmin: bootstrap.has(email),
+					mailboxes: roles.map((row) => ({ id: row.id, address: row.address, displayName: row.displayName, role: row.role })),
+					tokenCount: tokens.length,
+					lastTokenUsedAt: lastUsed,
+				};
+			})
+			.sort((a, b) => a.email.localeCompare(b.email));
+	}
+
 	/** Which mailbox owns this exact address, if any. Aliases are not mailboxes; see `resolveRecipient`. */
 	async resolveAddress(rawAddress: string): Promise<Mailbox | null> {
 		const row = this.db.select().from(mailboxes).where(eq(mailboxes.address, normalizeAddress(rawAddress))).get();
@@ -1050,6 +1150,40 @@ export class RegistryDO extends DurableObject<Env> {
 			.run();
 	}
 
+	// ---- Provider delivery messages --------------------------------------
+
+	/**
+	 * Remembers which mailbox a provider Message-ID belongs to. The Queue
+	 * consumer reads this map when a delivery event arrives.
+	 */
+	async recordProviderMessage(providerMessageId: string, mailboxId: string, messageId: string): Promise<void> {
+		if (!providerMessageId) return;
+		this.db
+			.insert(providerMessages)
+			.values({ providerMessageId, mailboxId, messageId, createdAt: Date.now() })
+			.onConflictDoUpdate({
+				target: providerMessages.providerMessageId,
+				set: { mailboxId, messageId, createdAt: Date.now() },
+			})
+			.run();
+	}
+
+	async lookupProviderMessage(providerMessageId: string): Promise<{ mailboxId: string; messageId: string } | null> {
+		const row = this.db
+			.select({ mailboxId: providerMessages.mailboxId, messageId: providerMessages.messageId })
+			.from(providerMessages)
+			.where(eq(providerMessages.providerMessageId, providerMessageId))
+			.get();
+		return row ?? null;
+	}
+
+	private pruneProviderMessages(cutoff: number): void {
+		this.ctx.storage.sql.exec(
+			"DELETE FROM provider_messages WHERE provider_message_id IN (SELECT provider_message_id FROM provider_messages WHERE created_at < ? LIMIT 1000)",
+			cutoff,
+		);
+	}
+
 	// ---- API tokens -------------------------------------------------------
 	async listApiTokens(): Promise<ApiToken[]> {
 		return this.db.select().from(apiTokens).orderBy(desc(apiTokens.createdAt)).all().map(toApiToken);
@@ -1336,14 +1470,35 @@ export class RegistryDO extends DurableObject<Env> {
 					}
 				}
 			}
-			// Each endpoint keeps the newest 100 deliveries; the log is for debugging, not history.
+			// Keep every pending delivery. Only settled rows are pruned, so a burst
+			// of events can never silently delete work that has not been sent yet.
+			// A very large backlog is bounded by marking its oldest rows failed with
+			// a visible reason, not by dropping them.
 			for (const id of touched) {
 				this.ctx.storage.sql.exec(
-					`DELETE FROM webhook_deliveries WHERE endpoint_id = ?1 AND id NOT IN (
-						SELECT id FROM webhook_deliveries WHERE endpoint_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT 100
+					`DELETE FROM webhook_deliveries WHERE endpoint_id = ?1 AND status IN ('success', 'failed') AND id NOT IN (
+						SELECT id FROM webhook_deliveries
+						WHERE endpoint_id = ?1 AND status IN ('success', 'failed')
+						ORDER BY created_at DESC, rowid DESC LIMIT 100
 					)`,
 					id,
 				);
+				const pending = this.ctx.storage.sql
+					.exec<{ n: number }>("SELECT COUNT(*) AS n FROM webhook_deliveries WHERE endpoint_id = ? AND status = 'pending'", id)
+					.one().n;
+				if (pending > WEBHOOK_PENDING_LIMIT) {
+					this.ctx.storage.sql.exec(
+						`UPDATE webhook_deliveries SET status = 'failed', next_attempt_at = NULL, error = ?, updated_at = ?
+						 WHERE id IN (
+							SELECT id FROM webhook_deliveries WHERE endpoint_id = ? AND status = 'pending'
+							ORDER BY created_at ASC, rowid ASC LIMIT ?
+						 )`,
+						"Delivery backlog overflow",
+						now,
+						id,
+						pending - WEBHOOK_PENDING_LIMIT,
+					);
+				}
 			}
 		});
 		if (created) await this.scheduleAlarm();
@@ -1671,6 +1826,7 @@ export class RegistryDO extends DurableObject<Env> {
 	/** Runs due purges and deliveries. The alarm stays armed for the next one. */
 	async alarm(): Promise<void> {
 		await this.purgeDeletedMailboxes();
+		this.pruneProviderMessages(Date.now() - PROVIDER_MESSAGE_TTL_MS);
 		if (!(await this.webhookDeliveryPaused())) {
 			const now = Date.now();
 			const due = this.db

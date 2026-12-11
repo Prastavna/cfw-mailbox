@@ -30,6 +30,7 @@ import {
 	type ScreenerSender,
 	type SpamSignals,
 	DEFAULT_VACATION,
+	type AliasIdentity,
 	type FilterActions,
 	type FilterPreview,
 	type MailFilter,
@@ -66,7 +67,7 @@ import type {
 	ThreadSummary,
 } from "../../shared/api";
 import type { MimeSource } from "../email/mime";
-import { buildEmail, describeSendError, normalizeMessageId, type OutgoingMessage, referencesHeader, transport } from "../email/outbound";
+import { buildEmail, buildRawMime, describeSendError, normalizeMessageId, type OutgoingMessage, referencesHeader, transport } from "../email/outbound";
 import { htmlToText, isNoReplyAddress, isReplySubject, makeSnippet, normalizeSubject, parseMessage, type ParsedMessage } from "../email/parse";
 import {
 	emailEntryName,
@@ -82,6 +83,7 @@ import {
 import { adminEmails } from "../auth/access";
 import { addressInDomains, domainOf, isValidAddress, isValidDomain, normalizeAddress } from "../../shared/address";
 import { runMigrations } from "../lib/migrate";
+import { contentHash } from "../lib/hash";
 import { getRegistry } from "../registry/RegistryDO";
 import { fail, ok, type Result } from "../lib/result";
 import { importKey, messageKeys, TEXT_LIMIT, INLINE_HTML_LIMIT } from "./keys";
@@ -121,6 +123,8 @@ import { notifyApproval, notifyAssignment, notifyMention, notifySnoozed } from "
 export interface IngestInput {
 	id: string;
 	messageId: string | null;
+	/** SHA-256 of the raw message. A redelivery has the same hash; a distinct message does not. */
+	contentHash?: string | null;
 	inReplyTo: string | null;
 	references: string[];
 	from: EmailAddress;
@@ -180,8 +184,11 @@ export interface ImportInput extends IngestInput {
 /**
  * A SQLite-backed Durable Object holds at most 10 GB. New mail is refused a little before
  * that, so there's room left to read, delete and move what's there. Mutable for tests.
+ *
+ * `messageBytes` is a soft R2 budget. The bucket itself has no per-mailbox limit, so
+ * the app refuses nothing at this size; Settings and Analytics warn as it approaches.
  */
-export const STORAGE_LIMITS = { databaseBytes: 9 * 1024 ** 3 };
+export const STORAGE_LIMITS = { databaseBytes: 9 * 1024 ** 3, messageBytes: 50 * 1024 ** 3 };
 
 /** One message for the mbox export: its raw copy, or what's needed to rebuild it. */
 export interface ExportItem {
@@ -457,6 +464,8 @@ const DEFAULT_SETTINGS: MailboxSettings = {
 };
 /** Trash and Spam are emptied of messages that have been there this long. */
 export const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+/** Delivery events feed the Sent timeline and the 90-day Analytics window, then are pruned. */
+const DELIVERY_EVENT_RETENTION_MS = 180 * 24 * 60 * 60 * 1000;
 /** A sender gets at most one vacation reply in this period, like Gmail. */
 const VACATION_INTERVAL_MS = 4 * 24 * 60 * 60 * 1000;
 /** Most messages deleted per alarm run when emptying Trash/Spam; the alarm re-arms for the rest. */
@@ -618,8 +627,8 @@ function parseCursor(value: string | null): number {
 }
 
 /** A stable id for an imported message, so a re-run is a no-op even before its Message-ID check. */
-async function importedMessageId(messageId: string | null, bytes: Uint8Array): Promise<string> {
-	const data = messageId ? new TextEncoder().encode(`message-id:${messageId}`) : bytes;
+async function importedMessageId(messageId: string | null, bytes: Uint8Array, hash: string): Promise<string> {
+	const data = messageId ? new TextEncoder().encode(`message-id:${messageId}\0content:${hash}`) : bytes;
 	const buffer = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
 	const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", buffer));
 	let hex = "";
@@ -711,8 +720,21 @@ export class MailboxDO extends DurableObject<Env> {
 
 	// ---- Receiving ---------------------------------------------------------
 
-	async hasMessage(messageId: string): Promise<boolean> {
-		return this.sql.exec("SELECT 1 FROM messages WHERE message_id = ? LIMIT 1", messageId).toArray().length > 0;
+	async hasMessage(messageId: string, contentHashValue?: string | null): Promise<boolean> {
+		const rows = this.sql
+			.exec<{ content_hash: string | null }>("SELECT content_hash FROM messages WHERE message_id = ?", messageId)
+			.toArray();
+		// A caller that has no hash keeps the old behaviour: any copy is a duplicate.
+		return rows.some((row) => !contentHashValue || !row.content_hash || row.content_hash === contentHashValue);
+	}
+
+	/** Whether a message with the same bytes and no Message-ID is already stored. */
+	async hasContentHash(hash: string): Promise<boolean> {
+		return (
+			this.sql
+				.exec("SELECT 1 FROM messages WHERE message_id IS NULL AND content_hash = ? LIMIT 1", hash)
+				.toArray().length > 0
+		);
 	}
 
 	/** Stores a message and files it into a thread. Messages already stored (same Message-ID) are skipped. */
@@ -732,9 +754,25 @@ export class MailboxDO extends DurableObject<Env> {
 		const result = this.ctx.storage.transactionSync((): IngestResult => {
 			if (input.messageId) {
 				const existing = this.sql
-					.exec<{ thread_id: string }>("SELECT thread_id FROM messages WHERE message_id = ? LIMIT 1", input.messageId)
+					.exec<{ thread_id: string; content_hash: string | null }>(
+						"SELECT thread_id, content_hash FROM messages WHERE message_id = ?",
+						input.messageId,
+					)
+					.toArray();
+				// A redelivery has the same content hash. A different message that
+				// reuses the Message-ID has a different hash and is stored.
+				const duplicate = existing.find(
+					(row) => !input.contentHash || !row.content_hash || row.content_hash === input.contentHash,
+				);
+				if (duplicate) return { status: "duplicate", threadId: duplicate.thread_id };
+			} else if (input.contentHash) {
+				const duplicate = this.sql
+					.exec<{ thread_id: string }>(
+						"SELECT thread_id FROM messages WHERE message_id IS NULL AND content_hash = ? LIMIT 1",
+						input.contentHash,
+					)
 					.toArray()[0];
-				if (existing) return { status: "duplicate", threadId: existing.thread_id };
+				if (duplicate) return { status: "duplicate", threadId: duplicate.thread_id };
 			}
 
 			const [found, ...strays] = this.findThreads(input);
@@ -830,12 +868,24 @@ export class MailboxDO extends DurableObject<Env> {
 				.exec<{ thread_id: string }>("SELECT thread_id FROM messages WHERE id = ? LIMIT 1", input.id)
 				.toArray()[0];
 			if (existing) return { status: "duplicate", threadId: existing.thread_id };
-			// The same message may already be here from ordinary delivery; a second copy is a no-op.
+			// The same message may already be here from ordinary delivery; a second
+			// copy of the same content is a no-op. A distinct message that reuses
+			// the Message-ID is kept.
+			// Imports and restores are idempotent by Message-ID: an mbox rebuild can
+			// change the raw bytes, so comparing hashes would duplicate restored mail.
 			if (input.messageId) {
 				const sameMessage = this.sql
 					.exec<{ thread_id: string }>("SELECT thread_id FROM messages WHERE message_id = ? LIMIT 1", input.messageId)
 					.toArray()[0];
 				if (sameMessage) return { status: "duplicate", threadId: sameMessage.thread_id };
+			} else if (input.contentHash) {
+				const sameBytes = this.sql
+					.exec<{ thread_id: string }>(
+						"SELECT thread_id FROM messages WHERE message_id IS NULL AND content_hash = ? LIMIT 1",
+						input.contentHash,
+					)
+					.toArray()[0];
+				if (sameBytes) return { status: "duplicate", threadId: sameBytes.thread_id };
 			}
 
 			const [found, ...strays] = this.findThreads(input, input.threadBySubject !== false);
@@ -1197,8 +1247,10 @@ export class MailboxDO extends DurableObject<Env> {
 		const mailboxId = this.ctx.id.name;
 		if (!mailboxId) return "failed";
 
-		const id = await importedMessageId(parsed.messageId, bytes);
-		// A message already here (imported before, or normal mail) is left alone.
+		const hash = await contentHash(bytes);
+		const id = await importedMessageId(parsed.messageId, bytes, hash);
+		// Imports and restores are idempotent by Message-ID: an mbox rebuild can
+		// change the raw bytes, so comparing hashes would duplicate restored mail.
 		if (parsed.messageId) {
 			const exists = this.sql.exec("SELECT 1 FROM messages WHERE message_id = ? LIMIT 1", parsed.messageId).toArray().length > 0;
 			if (exists) return "skipped";
@@ -1239,6 +1291,7 @@ export class MailboxDO extends DurableObject<Env> {
 			const input: ImportInput = {
 				id,
 				messageId: parsed.messageId,
+				contentHash: hash,
 				inReplyTo: parsed.inReplyTo,
 				references: parsed.references.slice(-MAX_REFERENCES),
 				from: parsed.from.address ? parsed.from : { name: "", address: "unknown@import.invalid" },
@@ -1427,13 +1480,14 @@ export class MailboxDO extends DurableObject<Env> {
 		// appended last so the stored list keeps RFC 5322 oldest-to-newest order.
 		const refs = [...new Set([...input.references, input.inReplyTo].filter((x): x is string => !!x))].slice(-MAX_REFERENCES);
 		this.sql.exec(
-			`INSERT INTO messages (id, thread_id, message_id, in_reply_to, "references", from_address, from_name,
+			`INSERT INTO messages (id, thread_id, message_id, content_hash, in_reply_to, "references", from_address, from_name,
 				"to", cc, bcc, reply_to, subject, snippet, text_body, html_body, html_key, raw_key, size,
 				has_attachments, auth_results, sent_at, received_at, delivered_to)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			input.id,
 			threadId,
 			input.messageId,
+			input.contentHash ?? null,
 			input.inReplyTo,
 			JSON.stringify(refs),
 			input.from.address,
@@ -1586,10 +1640,15 @@ export class MailboxDO extends DurableObject<Env> {
 	}): Promise<{ messageCount: number; sizeBytes: number }> {
 		const own = await this.ownAddresses();
 		if (!own) throw new Error("Mailbox not found");
+		// A backup is a consistent point: new mail that arrives while the mbox is
+		// streamed has a higher rowid and is left for the next snapshot.
+		const cutoff = this.sql.exec<{ r: number | null }>("SELECT MAX(rowid) AS r FROM messages").one().r ?? 0;
 		const messageCount = this.sql
 			.exec<{ n: number }>(
 				`SELECT COUNT(*) AS n FROM messages m
-				 WHERE NOT EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label_id IN ('DRAFT', 'OUTBOX'))`,
+				 WHERE m.rowid <= ?
+				   AND NOT EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label_id IN ('DRAFT', 'OUTBOX'))`,
+				cutoff,
 			)
 			.one().n;
 		const labels = this.sql
@@ -1610,6 +1669,21 @@ export class MailboxDO extends DurableObject<Env> {
 		)
 			.filter((group): group is ContactGroup => !!group)
 			.map((group) => ({ name: group.name, members: group.members }));
+		const userIdentities = this.sql
+			.exec<{ user_email: string; signature: string; default_from: string | null; alias_identities: string }>(
+				"SELECT user_email, signature, default_from, alias_identities FROM user_identity ORDER BY user_email",
+			)
+			.toArray()
+			.map((row) => {
+				let aliasIdentities: Record<string, AliasIdentity> = {};
+				try {
+					const parsed = JSON.parse(row.alias_identities) as unknown;
+					if (parsed && typeof parsed === "object") aliasIdentities = parsed as Record<string, AliasIdentity>;
+				} catch {
+					// A damaged row restores as an empty identity.
+				}
+				return { email: row.user_email, signature: row.signature, defaultFrom: row.default_from, aliasIdentities };
+			});
 		const manifest: MailboxBackupManifest = {
 			format: MAILBOX_BACKUP_FORMAT,
 			version: 1,
@@ -1623,14 +1697,20 @@ export class MailboxDO extends DurableObject<Env> {
 			blockedSenders: await this.listBlockedSenders(),
 			contacts,
 			groups,
+			userIdentities,
 		};
 		const manifestBytes = new TextEncoder().encode(JSON.stringify(manifest));
 		await this.env.BUCKET.put(input.manifestKey, manifestBytes, {
 			httpMetadata: { contentType: "application/json; charset=utf-8" },
 		});
-		await putStream(this.env.BUCKET, input.mboxKey, exportMbox(this.env.BUCKET, this), {
-			httpMetadata: { contentType: "application/mbox" },
-		});
+		await putStream(
+			this.env.BUCKET,
+			input.mboxKey,
+			exportMbox(this.env.BUCKET, {
+				exportPage: (cursor, limit) => this.exportPage(cursor, limit, undefined, cutoff),
+			}),
+			{ httpMetadata: { contentType: "application/mbox" } },
+		);
 		const head = await this.env.BUCKET.head(input.mboxKey);
 		return { messageCount, sizeBytes: head?.size ?? 0 };
 	}
@@ -1727,6 +1807,16 @@ export class MailboxDO extends DurableObject<Env> {
 		}));
 		if (cards.length) await this.importContacts(cards);
 		if (manifest.groups?.length) this.restoreContactGroups(manifest.groups);
+		for (const identity of manifest.userIdentities ?? []) {
+			this.sql.exec(
+				"INSERT OR REPLACE INTO user_identity (user_email, signature, default_from, alias_identities, updated_at) VALUES (?, ?, ?, ?, ?)",
+				normalizeAddress(identity.email),
+				identity.signature ?? "",
+				identity.defaultFrom ?? null,
+				JSON.stringify(identity.aliasIdentities ?? {}),
+				Date.now(),
+			);
+		}
 		if (manifest.settings) await this.updateSettings(manifest.settings);
 	}
 
@@ -2666,16 +2756,23 @@ export class MailboxDO extends DurableObject<Env> {
 	 * Messages for the mbox or .eml.zip export, oldest first, `limit` at a time after `cursor`
 	 * (a rowid). `threadIds` narrows it to the chosen conversations. Unsent drafts are left out.
 	 */
-	exportPage(cursor: number, limit = 100, threadIds?: string[]): { items: ExportItem[]; nextCursor: number | null } {
+	exportPage(cursor: number, limit = 100, threadIds?: string[], maxRowid?: number): { items: ExportItem[]; nextCursor: number | null } {
 		const chosen = threadIds?.length ? threadIds : null;
 		const rows = this.sql
 			.exec<ExportRow>(
 				`${EXPORT_SELECT}
 				 WHERE m.rowid > ?
+				   ${maxRowid === undefined ? "" : "AND m.rowid <= ?"}
 				   AND NOT EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label_id IN ('DRAFT', 'OUTBOX'))
 				   ${chosen ? "AND m.thread_id IN (SELECT value FROM json_each(?))" : ""}
 				 ORDER BY m.rowid LIMIT ?`,
-				...(chosen ? [cursor, JSON.stringify(chosen), limit + 1] : [cursor, limit + 1]),
+				...(maxRowid === undefined
+					? chosen
+						? [cursor, JSON.stringify(chosen), limit + 1]
+						: [cursor, limit + 1]
+					: chosen
+						? [cursor, maxRowid, JSON.stringify(chosen), limit + 1]
+						: [cursor, maxRowid, limit + 1]),
 			)
 			.toArray();
 		const page = rows.slice(0, limit);
@@ -2728,6 +2825,7 @@ export class MailboxDO extends DurableObject<Env> {
 		return {
 			messages: row.n,
 			messageBytes: row.bytes,
+			messageLimitBytes: STORAGE_LIMITS.messageBytes,
 			databaseBytes: this.ctx.storage.sql.databaseSize,
 			databaseLimitBytes: STORAGE_LIMITS.databaseBytes,
 			// The API adds the directory's snapshot totals; a Durable Object has no view of them.
@@ -3181,13 +3279,13 @@ export class MailboxDO extends DurableObject<Env> {
 		};
 	}
 
-	async getSettings(): Promise<MailboxSettings> {
+	async getSettings(viewer?: string): Promise<MailboxSettings> {
 		const rows = this.sql.exec<{ key: string; value: string }>("SELECT key, value FROM settings").toArray();
 		// Internal bookkeeping (retention timestamps) lives in the same table but isn't a setting.
 		const stored = Object.fromEntries(
 			rows.filter((r) => r.key in DEFAULT_SETTINGS).map((r) => [r.key, JSON.parse(r.value)]),
 		) as Partial<MailboxSettings>;
-		return {
+		const base: MailboxSettings = {
 			...DEFAULT_SETTINGS,
 			...stored,
 			vacation: { ...DEFAULT_VACATION, ...stored.vacation },
@@ -3197,6 +3295,70 @@ export class MailboxDO extends DurableObject<Env> {
 				stored.aliasIdentities && typeof stored.aliasIdentities === "object" ? stored.aliasIdentities : DEFAULT_SETTINGS.aliasIdentities,
 			defaultFrom: typeof stored.defaultFrom === "string" ? stored.defaultFrom : null,
 		};
+		const identity = this.userIdentity(viewer);
+		if (!identity) return base;
+		let aliasIdentities = base.aliasIdentities;
+		try {
+			const parsed = JSON.parse(identity.alias_identities) as unknown;
+			if (parsed && typeof parsed === "object") aliasIdentities = parsed as MailboxSettings["aliasIdentities"];
+		} catch {
+			// A damaged row falls back to the mailbox identity.
+		}
+		return {
+			...base,
+			signature: identity.signature,
+			defaultFrom: identity.default_from,
+			aliasIdentities,
+		};
+	}
+
+	private userIdentity(rawEmail: string | null | undefined): {
+		user_email: string;
+		signature: string;
+		default_from: string | null;
+		alias_identities: string;
+		updated_at: number;
+	} | undefined {
+		if (!rawEmail) return undefined;
+		return this.sql
+			.exec<{ user_email: string; signature: string; default_from: string | null; alias_identities: string; updated_at: number }>(
+				"SELECT * FROM user_identity WHERE user_email = ?",
+				normalizeAddress(rawEmail),
+			)
+			.toArray()[0];
+	}
+
+	/**
+	 * Saves this person's signature, default From and alias identities. A row is
+	 * created on first save; until then the mailbox settings remain the fallback.
+	 */
+	async updateUserIdentity(
+		rawEmail: string,
+		patch: Partial<Pick<MailboxSettings, "signature" | "defaultFrom" | "aliasIdentities">>,
+	): Promise<MailboxSettings> {
+		const email = normalizeAddress(rawEmail);
+		const current = this.userIdentity(email);
+		const base = await this.getSettings();
+		const signature = patch.signature ?? current?.signature ?? base.signature;
+		const defaultFrom = patch.defaultFrom === undefined ? (current ? current.default_from : base.defaultFrom) : patch.defaultFrom;
+		let aliasIdentities = patch.aliasIdentities ?? base.aliasIdentities;
+		if (patch.aliasIdentities === undefined && current) {
+			try {
+				const parsed = JSON.parse(current.alias_identities) as unknown;
+				if (parsed && typeof parsed === "object") aliasIdentities = parsed as MailboxSettings["aliasIdentities"];
+			} catch {
+				// Keep the mailbox identity.
+			}
+		}
+		this.sql.exec(
+			"INSERT OR REPLACE INTO user_identity (user_email, signature, default_from, alias_identities, updated_at) VALUES (?, ?, ?, ?, ?)",
+			email,
+			signature,
+			defaultFrom,
+			JSON.stringify(aliasIdentities),
+			Date.now(),
+		);
+		return this.getSettings(email);
 	}
 
 	async updateSettings(patch: Partial<MailboxSettings>): Promise<MailboxSettings> {
@@ -3238,6 +3400,31 @@ export class MailboxDO extends DurableObject<Env> {
 				} else if (typeof value === "string" && normalizeAddress(value) === address) {
 					this.sql.exec("DELETE FROM settings WHERE key = 'defaultFrom'");
 				}
+			}
+			// Each person's identity may name the alias too.
+			const people = this.sql
+				.exec<{ user_email: string; default_from: string | null; alias_identities: string }>(
+					"SELECT user_email, default_from, alias_identities FROM user_identity",
+				)
+				.toArray();
+			for (const person of people) {
+				let aliases: Record<string, unknown> = {};
+				try {
+					const parsed = JSON.parse(person.alias_identities) as unknown;
+					if (parsed && typeof parsed === "object") aliases = parsed as Record<string, unknown>;
+				} catch {
+					// Start from an empty map.
+				}
+				const hadAlias = address in aliases;
+				const hadDefault = person.default_from ? normalizeAddress(person.default_from) === address : false;
+				if (!hadAlias && !hadDefault) continue;
+				delete aliases[address];
+				this.sql.exec(
+					"UPDATE user_identity SET alias_identities = ?, default_from = ? WHERE user_email = ?",
+					JSON.stringify(aliases),
+					hadDefault ? null : person.default_from,
+					person.user_email,
+				);
 			}
 		});
 	}
@@ -3288,6 +3475,13 @@ export class MailboxDO extends DurableObject<Env> {
 
 	// ---- Drafts ----------------------------------------------------------------
 
+	/** Whether an address is an administrator through ADMIN_EMAILS or the directory. */
+	private async isAdminAddress(rawEmail: string | null | undefined): Promise<boolean> {
+		if (!rawEmail) return false;
+		const email = normalizeAddress(rawEmail);
+		return adminEmails(this.env).has(email) || (await getRegistry(this.env).isAdmin(email));
+	}
+
 	/** The addresses this mailbox may send from: its own, then its aliases and their names. */
 	private async ownAddresses(): Promise<{ address: string; displayName: string; aliases: string[]; aliasNames: Record<string, string> } | null> {
 		const mailboxId = this.ctx.id.name;
@@ -3319,6 +3513,8 @@ export class MailboxDO extends DurableObject<Env> {
 	async createDraft(input: {
 		mailboxId: string;
 		sender: EmailAddress;
+		/** The person writing; defaults to the mailbox address for older callers. */
+		actor?: string;
 		request: CreateDraftRequest;
 	}): Promise<Result<DraftDetail>> {
 		const { request } = input;
@@ -3337,7 +3533,7 @@ export class MailboxDO extends DurableObject<Env> {
 		// this mailbox's aliases; otherwise new mail and forwards use the default
 		// identity, and a reply falls back to the mailbox itself.
 		const own = await this.ownAddresses();
-		const { defaultFrom } = await this.getSettings();
+		const { defaultFrom } = await this.getSettings(input.actor ?? input.sender.address);
 		const composeFrom =
 			defaultFrom && (!own || normalizeAddress(defaultFrom) === own.address || own.aliases.includes(normalizeAddress(defaultFrom)))
 				? normalizeAddress(defaultFrom)
@@ -3888,7 +4084,20 @@ export class MailboxDO extends DurableObject<Env> {
 		) {
 			return fail("conflict", "This send changed since you reviewed it. Open it again before approving.");
 		}
-		const result = await this.sendDraft(row.draft_id, { trackingOrigin: options.trackingOrigin, queuedBy: options.decidedBy });
+		// Capture the content that passed the check, then re-check it inside the send
+		// transaction so a save that interleaves after this await cannot be sent.
+		const draftVersion = this.sql.exec<{ version: number }>("SELECT version FROM messages WHERE id = ?", row.draft_id).one().version;
+		const expectedAttachments = this.sql
+			.exec<{ id: string }>("SELECT id FROM attachments WHERE message_id = ? ORDER BY id", row.draft_id)
+			.toArray()
+			.map((a) => a.id)
+			.join(",");
+		const result = await this.sendDraft(row.draft_id, {
+			trackingOrigin: options.trackingOrigin,
+			queuedBy: options.decidedBy,
+			expectedVersion: draftVersion,
+			expectedAttachments,
+		});
 		this.decide(id, result.ok ? "sent" : "failed", options.decidedBy, result.ok ? null : result.message);
 		return result;
 	}
@@ -3912,7 +4121,18 @@ export class MailboxDO extends DurableObject<Env> {
 	 * Moves a draft to the Outbox. It goes out after the mailbox's undo-send
 	 * delay (via the alarm), or at `at` when the user scheduled it.
 	 */
-	async sendDraft(id: string, options: { at?: number; trackingOrigin?: string | null; queuedBy?: string } = {}): Promise<Result<SendResult>> {
+	async sendDraft(
+		id: string,
+		options: {
+			at?: number;
+			trackingOrigin?: string | null;
+			queuedBy?: string;
+			/** The draft version the approver saw; checked inside the send transaction. */
+			expectedVersion?: number;
+			/** The attachment id list the approver saw; checked inside the send transaction. */
+			expectedAttachments?: string;
+		} = {},
+	): Promise<Result<SendResult>> {
 		const problem = this.draftProblem(id);
 		if (problem) return problem;
 		const row = this.draftRow(id)!;
@@ -3937,7 +4157,26 @@ export class MailboxDO extends DurableObject<Env> {
 
 		const { undoSendSeconds } = await this.getSettings();
 		const sendAt = at ?? Date.now() + undoSendSeconds * 1000;
+		let raced = false;
 		this.ctx.storage.transactionSync(() => {
+			// The approval preview and the send must see the same content. Version
+			// changes on a body/recipient/subject edit; attachment ids change on an
+			// add or remove. Both are checked here, after every await above.
+			if (options.expectedVersion !== undefined || options.expectedAttachments !== undefined) {
+				const currentVersion = this.sql.exec<{ version: number }>("SELECT version FROM messages WHERE id = ?", id).one().version;
+				const currentAttachments = this.sql
+					.exec<{ id: string }>("SELECT id FROM attachments WHERE message_id = ? ORDER BY id", id)
+					.toArray()
+					.map((a) => a.id)
+					.join(",");
+				if (
+					(options.expectedVersion !== undefined && currentVersion !== options.expectedVersion) ||
+					(options.expectedAttachments !== undefined && currentAttachments !== options.expectedAttachments)
+				) {
+					raced = true;
+					return;
+				}
+			}
 			this.sql.exec("DELETE FROM message_labels WHERE message_id = ? AND label_id = 'DRAFT'", id);
 			this.sql.exec("INSERT OR IGNORE INTO message_labels (message_id, label_id) VALUES (?, 'OUTBOX')", id);
 			this.sql.exec(
@@ -3952,6 +4191,7 @@ export class MailboxDO extends DurableObject<Env> {
 			this.recordDeliveryEvent({ messageId: id, type: "queued", source: "send", metadata: { sendAt } });
 			this.refreshThreadLabels(row.thread_id);
 		});
+		if (raced) return fail("conflict", "This send changed since you reviewed it. Open it again before approving.");
 		this.broadcast({ type: "threads.changed", threadIds: [row.thread_id] });
 
 		if (at === undefined && undoSendSeconds === 0) {
@@ -4035,6 +4275,7 @@ export class MailboxDO extends DurableObject<Env> {
 		if (woken.length) await this.notifySnoozeWake(woken);
 		this.pruneOutbox();
 		this.pruneIdempotency();
+		this.pruneDeliveryEvents();
 		await this.purgeExpired();
 		await this.runRetention().catch((err) => console.warn("Retention pass failed", String(err)));
 		const due = this.sql
@@ -4138,7 +4379,7 @@ export class MailboxDO extends DurableObject<Env> {
 			return fail("not_found", "The mailbox was deleted");
 		}
 		if (row.queued_by) {
-			const role = await registry.roleFor(mailboxId, row.queued_by, adminEmails(this.env).has(row.queued_by));
+			const role = await registry.roleFor(mailboxId, row.queued_by, await this.isAdminAddress(row.queued_by));
 			if (!role || role === "viewer") {
 				this.parkOutbox(id, "The sender no longer has access to this mailbox");
 				return fail("rejected", "The sender no longer has access to this mailbox");
@@ -4169,7 +4410,7 @@ export class MailboxDO extends DurableObject<Env> {
 					return clickTrackingUrl(origin, mailboxId, id, signature, url);
 				};
 			}
-			const settings = await this.getSettings();
+			const settings = await this.getSettings(row.queued_by ?? undefined);
 			const fromAddress = normalizeAddress(row.from_address);
 			const aliasIdentity = entry.aliases.includes(fromAddress) ? settings.aliasIdentities[fromAddress] : undefined;
 			const replyTo = aliasIdentity?.replyTo ? { name: "", address: normalizeAddress(aliasIdentity.replyTo) } : null;
@@ -4199,18 +4440,39 @@ export class MailboxDO extends DurableObject<Env> {
 
 			const now = Date.now();
 			const providerMessageId = normalizeMessageId(messageId);
+			// The provider names only its own Message-ID in delivery events. Record
+			// the mailbox mapping before the ledger write so a fast event can find it.
+			if (providerMessageId && mailboxId) {
+				try {
+					await getRegistry(this.env).recordProviderMessage(providerMessageId, mailboxId, id);
+				} catch (err) {
+					console.warn("Could not record the provider message mapping", String(err));
+				}
+			}
+			// Keep a raw copy for "Show original" and raw downloads. Email Service
+			// does not return the message it built, so rebuild it from what was sent.
+			let storedRawKey: string | null = null;
+			try {
+				const raw = await buildRawMime(this.env, outgoing, { date: now, messageId: providerMessageId });
+				const rawKey = messageKeys(mailboxId, id).raw;
+				await this.env.BUCKET.put(rawKey, raw, { httpMetadata: { contentType: "message/rfc822" } });
+				storedRawKey = rawKey;
+			} catch (err) {
+				console.warn("Could not store the sent raw copy", String(err));
+			}
 			this.ctx.storage.transactionSync(() => {
 				this.sql.exec("DELETE FROM message_labels WHERE message_id = ? AND label_id = 'OUTBOX'", id);
 				this.sql.exec("INSERT OR IGNORE INTO message_labels (message_id, label_id) VALUES (?, 'SENT')", id);
 				this.sql.exec(
 					`UPDATE messages SET message_id = ?, sent_at = ?, received_at = ?, send_at = NULL, send_error = NULL, tracking_origin = ?, queued_by = NULL,
-					 reply_to = ?
+					 reply_to = ?, raw_key = coalesce(?, raw_key)
 					 WHERE id = ?`,
 					providerMessageId,
 					now,
 					now,
 					trackingUrl ? row.tracking_origin : null,
 					JSON.stringify(replyTo ? [replyTo] : []),
+					storedRawKey,
 					id,
 				);
 				this.recordDeliveryEvent({
@@ -4308,7 +4570,8 @@ export class MailboxDO extends DurableObject<Env> {
 			return fail("invalid", "Too much mail is already waiting for merge delivery; let it finish first");
 		}
 
-		const chosenFrom = await this.chosenFrom(request.from);
+		const { defaultFrom } = await this.getSettings(input.actor);
+		const chosenFrom = await this.chosenFrom(request.from ?? defaultFrom ?? undefined);
 		if (!chosenFrom.ok) return chosenFrom;
 
 		// Company is the only placeholder that lives in the address book.
@@ -4786,6 +5049,16 @@ export class MailboxDO extends DurableObject<Env> {
 		);
 	}
 
+	/** Deletes delivery events older than the analytics window. Called from the alarm. */
+	private pruneDeliveryEvents(): void {
+		const cutoff = Date.now() - DELIVERY_EVENT_RETENTION_MS;
+		this.sql.exec(
+			"DELETE FROM delivery_events WHERE id IN (SELECT id FROM delivery_events WHERE occurred_at < ? LIMIT ?)",
+			cutoff,
+			1000,
+		);
+	}
+
 	private deliveryEvents(messageId: string): DeliveryEvent[] {
 		return this.sql
 			.exec<DeliveryEventRow>("SELECT * FROM delivery_events WHERE email_id = ? ORDER BY occurred_at, rowid", messageId)
@@ -4837,6 +5110,32 @@ export class MailboxDO extends DurableObject<Env> {
 	 * Records a click on a tracked link. The public route has already verified the
 	 * token; this only ignores messages that aren't here or were never sent.
 	 */
+	/**
+	 * Records that a member downloaded an attachment from a sent message. One
+	 * row per message is enough for the engagement ledger; repeated downloads
+	 * do not grow it.
+	 */
+	async recordAttachmentDownloaded(messageId: string): Promise<void> {
+		const row = this.sql
+			.exec<{ thread_id: string }>(
+				`SELECT m.thread_id FROM messages m
+				 WHERE m.id = ? AND EXISTS (SELECT 1 FROM message_labels WHERE message_id = m.id AND label_id = 'SENT')`,
+				messageId,
+			)
+			.toArray()[0];
+		if (!row) return;
+		this.ctx.storage.transactionSync(() =>
+			this.recordDeliveryEvent({
+				messageId,
+				type: "attachment_downloaded",
+				source: "download",
+				dedupeKey: `download:${messageId}`,
+			}),
+		);
+		this.broadcast({ type: "threads.changed", threadIds: [row.thread_id] });
+		this.flushWebhooksSoon();
+	}
+
 	async recordClick(messageId: string, url: string): Promise<void> {
 		const row = this.sql
 			.exec<{ thread_id: string }>(
@@ -4869,8 +5168,8 @@ export class MailboxDO extends DurableObject<Env> {
 		// our address and a matching Message-ID, but a report about it is not a send
 		// outcome and must not rewrite its delivery state or emit a bounce event.
 		const row = this.sql
-			.exec<{ id: string; thread_id: string }>(
-				`SELECT m.id, m.thread_id FROM messages m
+			.exec<{ id: string; thread_id: string; "to": string; cc: string; bcc: string }>(
+				`SELECT m.id, m.thread_id, m."to", m.cc, m.bcc FROM messages m
 				 WHERE m.message_id = ?1
 				   AND EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label_id = 'SENT')
 				 LIMIT 1`,
@@ -4879,9 +5178,20 @@ export class MailboxDO extends DurableObject<Env> {
 			.toArray()[0];
 		if (!row) return 0;
 
-		// A report is untrusted input; bound how many outcomes one message can add
-		// and recompute the status once after all of them, not once per entry.
-		const reports = input.reports.slice(0, MAX_DSN_RECIPIENTS);
+		// A report is untrusted input. Only a recipient this mailbox actually
+		// addressed may change the message's outcome. A report with no recipient
+		// is accepted only when the original had exactly one, so it is unambiguous.
+		const originalRecipients = new Set(
+			[...JSON.parse(row.to), ...JSON.parse(row.cc), ...JSON.parse(row.bcc)]
+				.map((a: { address?: string }) => normalizeAddress(a.address ?? ""))
+				.filter(Boolean),
+		);
+		const reports = input.reports
+			.filter((report) =>
+				report.recipient ? originalRecipients.has(normalizeAddress(report.recipient)) : originalRecipients.size === 1,
+			)
+			.slice(0, MAX_DSN_RECIPIENTS);
+		if (!reports.length) return 0;
 		const recorded = this.ctx.storage.transactionSync(() => {
 			let count = 0;
 			for (const report of reports) {
@@ -4909,6 +5219,48 @@ export class MailboxDO extends DurableObject<Env> {
 		if (recorded) this.broadcast({ type: "threads.changed", threadIds: [row.thread_id] });
 		if (recorded) this.flushWebhooksSoon();
 		return recorded;
+	}
+
+	/**
+	 * Records one Cloudflare Email Service delivery event. The Queue consumer
+	 * has already resolved the provider Message-ID to this mailbox and message.
+	 * A redelivered event with the same provider id is a no-op.
+	 */
+	async recordProviderEvent(input: {
+		messageId: string;
+		type: DeliveryEventType;
+		recipient: string | null;
+		errorCause: string | null;
+		errorDetail: string | null;
+		metadata: Record<string, unknown> | null;
+		occurredAt: number;
+		dedupeKey: string;
+	}): Promise<boolean> {
+		const row = this.sql
+			.exec<{ thread_id: string }>(
+				`SELECT m.thread_id FROM messages m
+				 WHERE m.id = ? AND EXISTS (SELECT 1 FROM message_labels WHERE message_id = m.id AND label_id = 'SENT')`,
+				input.messageId,
+			)
+			.toArray()[0];
+		if (!row) return false;
+		const inserted = this.ctx.storage.transactionSync(() =>
+			this.recordDeliveryEvent({
+				messageId: input.messageId,
+				type: input.type,
+				source: "provider",
+				recipient: input.recipient,
+				errorCause: input.errorCause,
+				errorDetail: input.errorDetail,
+				metadata: input.metadata,
+				occurredAt: input.occurredAt,
+				dedupeKey: input.dedupeKey,
+			}),
+		);
+		if (!inserted) return false;
+		this.broadcast({ type: "threads.changed", threadIds: [row.thread_id] });
+		this.flushWebhooksSoon();
+		return true;
 	}
 
 	// ---- Open tracking ---------------------------------------------------------
@@ -5609,11 +5961,10 @@ export class MailboxDO extends DurableObject<Env> {
 		const mailboxId = this.ctx.id.name;
 		if (!mailboxId || !targets.length) return [];
 		const registry = getRegistry(this.env);
-		const admins = adminEmails(this.env);
 		const allowed: string[] = [];
 		for (const target of targets) {
 			if (target.author) {
-				const role = await registry.roleFor(mailboxId, target.author, admins.has(target.author));
+				const role = await registry.roleFor(mailboxId, target.author, await this.isAdminAddress(target.author));
 				if (!role || role === "viewer") continue;
 			}
 			allowed.push(target.to);
@@ -5873,7 +6224,7 @@ export class MailboxDO extends DurableObject<Env> {
 		const info = ws.deserializeAttachment() as SocketInfo | null;
 		if (!info) return ws.close(SOCKET_REVOKED, "Access revoked");
 		if (Date.now() - info.checkedAt > SOCKET_RECHECK_MS) {
-			const role = await getRegistry(this.env).roleFor(info.mailboxId, info.user, adminEmails(this.env).has(info.user));
+			const role = await getRegistry(this.env).roleFor(info.mailboxId, info.user, await this.isAdminAddress(info.user));
 			if (!role) return ws.close(SOCKET_REVOKED, "Access revoked");
 			ws.serializeAttachment({ ...info, checkedAt: Date.now() } satisfies SocketInfo);
 		}

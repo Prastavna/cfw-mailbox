@@ -20,6 +20,20 @@
 	// writes them one at a time.
 	"triggers": { "crons": ["0 * * * *"] },
 
+	// Cloudflare Email Service delivery events (delivered, bounced, complained…)
+	// are published to this queue by an event subscription on each sending domain.
+	// The operator creates the queue and the dead-letter queue; see docs/deploying.md.
+	"queues": {
+		"consumers": [
+			{
+				"queue": "cfw-mailbox-email-events",
+				"max_batch_size": 20,
+				"max_retries": 5,
+				"dead_letter_queue": "cfw-mailbox-email-events-dlq"
+			}
+		]
+	},
+
 	"vars": {
 		// "access" (production) or "dev" (local only). `pnpm dev` switches to "dev" automatically.
 		"AUTH_MODE": "access",

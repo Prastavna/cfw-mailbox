@@ -83,6 +83,7 @@ export const AUDIT_ACTIONS = [
 	"domain.catch_all",
 	"mailbox.created",
 	"mailbox.deleted",
+	"mailbox.renamed",
 	"mailbox.settings",
 	"mailbox.retention",
 	"mailbox.restored",
@@ -119,6 +120,8 @@ export const AUDIT_ACTIONS = [
 	"mail.downloaded",
 	"admin.denied",
 	"admin.failed",
+	"admin.granted",
+	"admin.revoked",
 ] as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
@@ -241,6 +244,13 @@ export interface MailboxBackupManifest {
 	contacts: SavedContactInput[];
 	/** Mailing lists, when the backup was made by a version that has them. */
 	groups?: ContactGroupInput[];
+	/** Per-user signatures and From lines, when the backup was made by 1.0 or later. */
+	userIdentities?: {
+		email: string;
+		signature: string;
+		defaultFrom: string | null;
+		aliasIdentities: Record<string, AliasIdentity>;
+	}[];
 }
 
 export type MailboxBackupStatus = "queued" | "running" | "done" | "failed";
@@ -297,6 +307,22 @@ export interface Member {
 	userEmail: string;
 	role: MailboxRole;
 	createdAt: number;
+}
+
+/** One person the directory knows about, for the admin user list. */
+export interface DirectoryUser {
+	email: string;
+	isAdmin: boolean;
+	/** An `ADMIN_EMAILS` entry; deployment configuration, not revocable in the app. */
+	bootstrapAdmin: boolean;
+	mailboxes: { id: string; address: string; displayName: string; role: MailboxRole }[];
+	/** Active (not revoked) API tokens. */
+	tokenCount: number;
+	lastTokenUsedAt: number | null;
+}
+
+export interface DirectoryUsers {
+	users: DirectoryUser[];
 }
 
 export interface ApiError {
@@ -644,6 +670,8 @@ export interface MailboxUsage {
 	messages: number;
 	/** Raw size of all messages (what R2 holds, roughly). */
 	messageBytes: number;
+	/** A soft R2 budget; nothing is refused at this size, but the app warns. */
+	messageLimitBytes: number;
 	/** The mailbox database (index, metadata, bodies). */
 	databaseBytes: number;
 	/** New mail is refused once the database reaches this. */
@@ -1170,7 +1198,7 @@ export const IMPORT_LIMITS = {
 	partSize: 8 * 1024 * 1024,
 	maxParts: 10_000,
 	/** A ZIP is read whole, so it must fit comfortably in a Worker's memory. */
-	zipBytes: 100 * 1024 * 1024,
+	zipBytes: 64 * 1024 * 1024,
 	/** Messages bigger than this are skipped, like inbound mail. */
 	messageBytes: 25 * 1024 * 1024,
 } as const;
