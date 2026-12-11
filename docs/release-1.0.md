@@ -71,10 +71,11 @@ each one.
 
 - **Queue setup.** Confirm `cfw-mailbox-email-events` and
   `cfw-mailbox-email-events-dlq` exist. `pnpm run deploy` and the Deploy button
-  create them; `pnpm run setup:queues` does it by hand. Subscribe a sending
-  domain, send a message and confirm the ledger shows **Delivered**. Confirm a
-  bounce or a complaint arrives when you can produce one. Confirm no message
-  sits in the dead-letter queue.
+  create them; `pnpm run setup:queues` does it by hand. Set `EVENTS_SETUP_TOKEN`
+  and `CLOUDFLARE_ACCOUNT_ID` and use **Manage mailboxes → Delivery events →
+  Subscribe sending domains**, or subscribe in the dashboard. Send a message and
+  confirm the ledger shows **Delivered**. Confirm a bounce or a complaint arrives
+  when you can produce one. Confirm no message sits in the dead-letter queue.
 - **One-click deploy.** Run the button on a fresh account and follow the
   checklist below. The button forks, creates R2 and the Durable Objects, and
   prompts for the secrets.

@@ -93,8 +93,23 @@ and the Worker writes one ledger row. A repeated event is ignored by its dedupe
 key, so redelivery does not double-count. The map keeps a row for 30 days, and
 delivery events are pruned after 180 days.
 
-Delivery events need no extra outbound host. The queue is in your own account,
-and the Worker only consumes from it.
+The queue is in your own account, and the Worker consumes from it. Event
+subscriptions are normally configured in the dashboard. The app can also create
+them for you:
+
+1. Create a Cloudflare API token with **Queues Write** and **Zone Read**.
+2. Set `EVENTS_SETUP_TOKEN` to that token and `CLOUDFLARE_ACCOUNT_ID` to the
+   account ID.
+3. Open **Manage mailboxes → Delivery events** and click **Subscribe sending
+   domains**.
+
+The action creates one subscription per domain in the directory, using the
+domain's Cloudflare zone (the parent zone for a sending subdomain). Running it
+again enables a disabled subscription or adds a missing event. It sends only
+domain names, zone IDs, the queue ID and the subscription body to
+`api.cloudflare.com`; it never sends mail or the token to the browser. Without
+the two secrets the button stays disabled, and the dashboard remains the way to
+subscribe.
 
 If you do not subscribe, the ledger still has the app's own `queued` and `sent`
 rows, inbound delivery reports, opens, clicks and attachment downloads. Provider

@@ -123,6 +123,7 @@ export const AUDIT_ACTIONS = [
 	"admin.failed",
 	"admin.granted",
 	"admin.revoked",
+	"events.subscribed",
 ] as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
@@ -402,6 +403,27 @@ export interface AdminJobs {
 		/** True when more mailboxes exist than the bounded scan checked. */
 		truncated: boolean;
 	};
+}
+
+/** Automated Email Sending event subscription setup, from Advanced → Delivery events. */
+export type EmailEventSubscriptionStatus = "created" | "updated" | "unchanged" | "error";
+
+export interface EmailEventSubscriptionResult {
+	domain: string;
+	status: EmailEventSubscriptionStatus;
+	/** A short, non-secret reason when the status is `error`. */
+	detail: string;
+}
+
+export interface EmailEventSetupStatus {
+	/** The token and account ID are both configured. */
+	configured: boolean;
+	tokenConfigured: boolean;
+	accountConfigured: boolean;
+	queueName: string;
+	queueFound: boolean;
+	subscriptions: { id: string; domain: string; enabled: boolean }[];
+	error: string | null;
 }
 
 export interface Member {

@@ -52,3 +52,10 @@ TRACK_BY_DEFAULT_DOMAINS=
 # Authentication-Results header it adds. Only that header is trusted for the Spam
 # decision. Leave unset for `mx.cloudflare.net`.
 AUTH_RESULTS_AUTHSERV_ID=
+
+# Optional: lets Advanced → Delivery events create one Email Service event
+# subscription per sending domain. Create a Cloudflare API token with
+# Queues Write and Zone Read, and set the account ID from the dashboard.
+# Leave both unset to keep the button disabled and use the dashboard instead.
+EVENTS_SETUP_TOKEN=
+CLOUDFLARE_ACCOUNT_ID=

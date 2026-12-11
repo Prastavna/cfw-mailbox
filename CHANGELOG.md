@@ -30,8 +30,13 @@ and closes the integrity gaps found during the release review.
   The operator creates the queue, the dead-letter queue and the domain
   subscription ([Deploying](docs/deploying.md#delivery-events)). `pnpm run deploy`
   creates both queues before it deploys; the Deploy button provisions them too.
-  `pnpm run setup:queues` does it by hand and is safe to re-run. The per-domain
-  Email Service event subscription is still a dashboard step.
+  `pnpm run setup:queues` does it by hand and is safe to re-run.
+- **Automatic event subscriptions.** When `EVENTS_SETUP_TOKEN` (Queues Write and
+  Zone Read) and `CLOUDFLARE_ACCOUNT_ID` are set, **Manage mailboxes → Delivery
+  events** creates one Email Service subscription per sending domain. It finds
+  the parent zone for a sending subdomain, enables a disabled subscription and
+  adds missing events. Without the secrets the button stays disabled and the
+  dashboard remains the fallback.
 - **Raw sent copy.** A sent message now keeps a rebuilt raw MIME copy for
   **Show original** and raw download. Email Service does not return the message
   it built, so the Worker rebuilds it from what it sent. Sent mail from an

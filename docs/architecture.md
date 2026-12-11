@@ -187,10 +187,14 @@ event. The provider event ID is the `dedupe_key`, so a redelivered event is a
 no-op. An event for an unmapped message is retried a few times and then
 acknowledged and dropped, so one bad event cannot block the queue.
 
-The queue is deployment state, not repository state: the operator creates it
-and owns the subscription. There is no new outbound host. A deployment without
-the subscription still records its own sends, inbound reports, opens, clicks and
-attachment downloads; it just does not see the provider's terminal events.
+The queue is deployment state, not repository state: `pnpm run deploy` creates it
+and its dead-letter queue, and the operator owns the subscription. The optional
+**Delivery events** admin action creates one subscription per sending domain. It
+uses `EVENTS_SETUP_TOKEN` to call `api.cloudflare.com` only when an administrator
+clicks the button; it sends domain names, zone IDs, the queue ID and the
+subscription body, never mail or a secret. A deployment without the subscription
+still records its own sends, inbound reports, opens, clicks and attachment
+downloads; it just does not see the provider's terminal events.
 
 When a tracked draft is sent, `buildEmail` adds the pixel and then wraps every absolute `http(s)` link in the HTML part as `/c/<mailbox>/<message>.<signature>?u=<encoded target>`. The token is an HMAC-SHA256 over `mailboxId|messageId|url`, so it cannot be reused for another link; `mailto:`, `#`, non-http(s) links and our own `/c/` and `/t/` routes are left alone. The public route verifies the token, rate-limits by IP, records a `clicked` event with the URL, and answers a `302` with `Referrer-Policy: no-referrer` and `Cache-Control: no-store`; an invalid token redirects to `/`, so the route is never an open redirect. A signed-in member following their own link is detected with the Access token and not counted. The wrapper is applied only to the outgoing HTML: stored drafts, the Sent copy and mbox exports keep the original links.
 

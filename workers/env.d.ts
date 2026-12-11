@@ -29,6 +29,13 @@ interface CfwMailboxSecrets {
 	 * Defaults to Cloudflare Email Routing's `mx.cloudflare.net`.
 	 */
 	AUTH_RESULTS_AUTHSERV_ID: string;
+	/**
+	 * Optional Cloudflare API token for the admin Email Service event setup.
+	 * Needs Queues Write and Zone Read. Leave unset to keep the button disabled.
+	 */
+	EVENTS_SETUP_TOKEN?: string;
+	/** The Cloudflare account that owns the delivery-events queue. */
+	CLOUDFLARE_ACCOUNT_ID?: string;
 }
 interface Env extends CfwMailboxSecrets {}
 declare namespace Cloudflare {

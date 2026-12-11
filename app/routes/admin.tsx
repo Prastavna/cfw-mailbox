@@ -16,6 +16,7 @@ import {
 	Upload,
 	UserPlus,
 	Users,
+	Webhook,
 } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
@@ -30,6 +31,8 @@ import type {
 	DirectoryUsers,
 	Domain,
 	DomainHealth,
+	EmailEventSetupStatus,
+	EmailEventSubscriptionResult,
 	ImportJob,
 	Mailbox,
 	MailboxBackup,
@@ -63,6 +66,7 @@ const adminKeys = {
 	health: ["admin", "health"] as const,
 	systemHealth: ["admin", "system-health"] as const,
 	jobs: ["admin", "jobs"] as const,
+	events: ["admin", "events"] as const,
 };
 
 /** Admin screen: domains this install serves, mailboxes on them, and who can open each. */
@@ -100,6 +104,7 @@ export default function AdminPage() {
 					<MailboxesSection />
 					<UsersSection />
 					<OperationsSection />
+					<DeliveryEventsSection />
 					<BackupSection />
 					<AuditSection />
 				</main>
@@ -882,6 +887,89 @@ interface FailureRow {
 	href?: string;
 }
 
+/** Optional Email Service event subscriptions, created with an operator API token. */
+function DeliveryEventsSection() {
+	const queryClient = useQueryClient();
+	const status = useQuery({ queryKey: adminKeys.events, queryFn: () => apiFetch<EmailEventSetupStatus>("/admin/events") });
+	const [results, setResults] = useState<EmailEventSubscriptionResult[] | null>(null);
+	const subscribe = useMutation({
+		mutationFn: () => apiFetch<{ results: EmailEventSubscriptionResult[] }>("/admin/events/subscribe", { method: "POST" }),
+		onSuccess: (data) => {
+			setResults(data.results);
+			const errors = data.results.filter((result) => result.status === "error").length;
+			if (errors) toast.error(`${errors} domain${errors === 1 ? "" : "s"} could not be subscribed.`);
+			else toast.success("Sending domains are subscribed to delivery events.");
+			void queryClient.invalidateQueries({ queryKey: adminKeys.events });
+		},
+		onError: (err) => toast.error(err.message),
+	});
+	const data = status.data;
+	return (
+		<Section title="Delivery events" icon={Webhook}>
+			<p className="text-muted-foreground mb-4 text-sm">
+				Email Service can publish <code>delivered</code>, <code>bounced</code>, <code>failed</code>, <code>rejected</code> and{" "}
+				<code>complained</code> events to the queue. Each sending domain needs its own subscription.
+			</p>
+			{status.isPending ? (
+				<p className="text-sm text-muted-foreground">Checking…</p>
+			) : status.isError ? (
+				<p className="text-sm text-destructive">Couldn't check delivery events: {status.error.message}</p>
+			) : !data ? null : !data.configured ? (
+				<div className="rounded-lg border p-3 text-sm">
+					<p className="font-medium">Automatic setup is off</p>
+					<p className="mt-1 text-muted-foreground">
+						Set <code>EVENTS_SETUP_TOKEN</code> (Cloudflare API token with Queues Write and Zone Read) and{" "}
+						<code>CLOUDFLARE_ACCOUNT_ID</code>. You can also subscribe each domain in the Cloudflare dashboard.
+					</p>
+					<p className="mt-2 text-xs text-muted-foreground">
+						Token {data.tokenConfigured ? "set" : "missing"} · Account {data.accountConfigured ? "set" : "missing"}
+					</p>
+				</div>
+			) : (
+				<div className="grid gap-3">
+					<p className="text-sm">
+						Queue <code>{data.queueName}</code> {data.queueFound ? "found" : "not found"}.
+						{data.error && <span className="text-destructive"> {data.error}</span>}
+					</p>
+					{data.subscriptions.length > 0 && (
+						<ul className="divide-y rounded-lg border text-sm">
+							{data.subscriptions.map((subscription) => (
+								<li key={subscription.id} className="flex items-center gap-2 p-2.5">
+									<span className="font-medium">{subscription.domain}</span>
+									<span className="text-muted-foreground">{subscription.enabled ? "enabled" : "disabled"}</span>
+								</li>
+							))}
+						</ul>
+					)}
+					<div>
+						<Button onClick={() => subscribe.mutate()} disabled={subscribe.isPending || !data.queueFound}>
+							{subscribe.isPending ? "Subscribing…" : "Subscribe sending domains"}
+						</Button>
+					</div>
+					{results && (
+						<ul className="divide-y rounded-lg border text-sm">
+							{results.map((result) => (
+								<li key={result.domain} className="flex flex-wrap items-center gap-2 p-2.5">
+									<span className="font-medium">{result.domain}</span>
+									<span
+										className={cn(
+											"rounded-full px-2 py-0.5 text-xs",
+											result.status === "error" ? "bg-destructive/10 text-destructive" : "bg-muted",
+										)}
+									>
+										{result.status}
+									</span>
+									<span className="text-muted-foreground">{result.detail}</span>
+								</li>
+							))}
+						</ul>
+					)}
+				</div>
+			)}
+		</Section>
+	);
+}
+
 function OperationsSection() {
 	const queryClient = useQueryClient();
 	const health = useQuery({ queryKey: adminKeys.systemHealth, queryFn: () => apiFetch<AdminHealth>("/admin/health") });
@@ -1205,6 +1293,7 @@ const AUDIT_LABELS: Record<AuditEntry["action"], string> = {
 	"admin.failed": "An admin request failed",
 	"admin.granted": "Added an administrator",
 	"admin.revoked": "Removed an administrator",
+	"events.subscribed": "Subscribed sending domains to delivery events",
 };
 
 interface AuditFilters {

@@ -80,6 +80,7 @@ import { HttpError } from "../lib/http";
 import { logRequestError } from "../lib/log";
 import { type AppEnv, audit, parseBody, parseOptionalBody, rateLimit } from "./common";
 import { eventRoutes } from "./events";
+import { emailEventSetupStatus, subscribeEmailEvents } from "./events-setup";
 import { adminJobs } from "./jobs";
 import { webhookRoutes } from "./webhooks";
 import { parseVCards, toVCards } from "../../shared/vcard";
@@ -765,6 +766,22 @@ admin.get("/health", async (c) => {
 
 /** Bounded background-work counts and the newest failures. */
 admin.get("/jobs", async (c) => c.json<AdminJobs>(await adminJobs(c.env)));
+
+/**
+ * Email Service event subscriptions. The operator sets EVENTS_SETUP_TOKEN and
+ * CLOUDFLARE_ACCOUNT_ID; the button creates one subscription per sending domain.
+ */
+admin.get("/events", async (c) => c.json(await emailEventSetupStatus(c.env)));
+admin.post("/events/subscribe", async (c) => {
+	const results = await subscribeEmailEvents(c.env);
+	await audit(c, "events.subscribed", "deployment", {
+		domains: results.length,
+		created: results.filter((result) => result.status === "created").length,
+		updated: results.filter((result) => result.status === "updated").length,
+		errors: results.filter((result) => result.status === "error").length,
+	});
+	return c.json({ results });
+});
 
 // The people the directory knows about, and the registry-backed admins.
 admin.get("/users", async (c) => c.json<DirectoryUsers>({ users: await getRegistry(c.env).directoryUsers() }));

@@ -35,6 +35,7 @@ needs.
 | Cloudflare R2 | Stores raw messages, large bodies, attachments and backups | Message content and files |
 | Cloudflare Email Routing | Receives inbound mail | Inbound messages and envelope data |
 | Cloudflare Email Service | Sends outbound mail and reports delivery events | Outbound messages, recipients, provider message IDs |
+| Cloudflare API | Optional admin setup of Email Service event subscriptions | Domain names, zone IDs, queue ID and subscription settings; no mail bodies |
 | Cloudflare Access | Verifies sign-in | Access token, identity claims |
 | Cloudflare Workers AI | Optional AI Assistant provider | The prompt and the mail content the user chooses to send |
 | The user's own AI provider | Optional AI Assistant provider | The prompt and the mail content the user chooses to send |

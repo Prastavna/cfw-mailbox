@@ -35,12 +35,16 @@ Administrators are global. `ADMIN_EMAILS` and registry admins manage every
 domain, mailbox and member on the deployment. A mailbox role limits one mailbox
 only.
 
-One outbound host is deliberate: `workers/lib/releases.ts` asks
+Two outbound hosts are deliberate. `workers/lib/releases.ts` asks
 `github.com/Prastavna/cfw-mailbox/releases.atom` for the latest release so
 administrators can see that an update exists. It sends nothing but the version
 in its User-Agent, is cached for six hours in the registry Durable Object, and
-is disabled with `UPDATE_CHECK=off`. That is the whole allowance: don't add
-another host the Worker talks to on its own without asking first.
+is disabled with `UPDATE_CHECK=off`. `workers/api/events-setup.ts` asks
+`api.cloudflare.com` only when an administrator clicks **Subscribe sending
+domains**, and only when `EVENTS_SETUP_TOKEN` is set. It sends the domain names,
+zone IDs, queue ID and subscription body; it never sends mail bodies or a
+secret. That is the whole allowance: don't add another host the Worker talks to
+on its own without asking first.
 
 `pnpm run check:isolation` enforces these rules (CI runs it on every push and
 pull request). It fails on extra git remotes, refs fetched from another
