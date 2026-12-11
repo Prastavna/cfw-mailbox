@@ -1,5 +1,5 @@
 import type { UIMessage } from "ai";
-import type { ApprovalStatus, DomainHealth, ImportJob, MailboxBackup, MailboxBackupSettings, Me, UpdateInfo } from "../../shared/api";
+import type { AdminJobs, ApprovalStatus, DirectoryUsers, DomainHealth, ImportJob, MailboxBackup, MailboxBackupSettings, Me, UpdateInfo } from "../../shared/api";
 import { ADDRESS_BOOK_LIMITS, DEFAULT_MAILBOX_BACKUP_SETTINGS } from "../../shared/api";
 import { normalizeAddress } from "../../shared/address";
 import {
@@ -39,6 +39,8 @@ export function createDemoServer(world: DemoWorld) {
 	const demoBackups = new Map<string, MailboxBackup[]>();
 	const demoRestores = new Map<string, ImportJob>();
 	let demoBackupSettings: MailboxBackupSettings = { ...DEFAULT_MAILBOX_BACKUP_SETTINGS };
+	/** Extra registry admins granted in the demo, beside the signed-in admin. */
+	const demoAdmins = new Set<string>();
 	const demoBackupList = (id: string): MailboxBackup[] => {
 		let list = demoBackups.get(id);
 		if (!list) {
@@ -234,6 +236,53 @@ export function createDemoServer(world: DemoWorld) {
 
 	// Admin
 	on("GET", "/admin/domains", () => world.domains);
+	on("GET", "/admin/health", () => ({
+		ok: true,
+		version: APP_VERSION,
+		checks: [
+			{ name: "directory", ok: true, detail: "Demo directory." },
+			{ name: "r2", ok: true, detail: "Demo has no R2." },
+			{ name: "email-service", ok: true, detail: "Demo sending is simulated." },
+		],
+	}));
+	on("GET", "/admin/jobs", (): AdminJobs => ({
+		backups: { counts: { queued: 0, running: 0, failed: 0 }, failed: [] },
+		imports: { running: 0, failed: 0, mailboxes: [], truncated: false },
+		webhooks: { counts: { pending: 0, failed: 0 }, failed: [] },
+		outbox: { queued: 0, failed: 0, mailboxes: [], truncated: false },
+	}));
+	on("GET", "/admin/users", (): DirectoryUsers => {
+		const users = new Map<string, DirectoryUsers["users"][number]>();
+		const add = (email: string, role?: "owner" | "member" | "viewer", mailbox?: { id: string; address: string; displayName: string }) => {
+			let row = users.get(email);
+			if (!row) {
+				row = {
+					email,
+					isAdmin: email === world.user.email.toLowerCase() || demoAdmins.has(email),
+					bootstrapAdmin: email === world.user.email.toLowerCase(),
+					mailboxes: [],
+					tokenCount: email === world.user.email.toLowerCase() ? world.listTokens().filter((token) => !token.revokedAt).length : 0,
+					lastTokenUsedAt: null,
+				};
+				users.set(email, row);
+			}
+			if (role && mailbox && !row.mailboxes.some((m) => m.id === mailbox.id)) {
+				row.mailboxes.push({ ...mailbox, role });
+			}
+		};
+		for (const mailbox of world.accessible()) {
+			add(world.user.email, "owner", mailbox);
+			for (const member of world.listMembers(mailbox.id)) add(member.userEmail, member.role, mailbox);
+		}
+		for (const email of demoAdmins) add(email);
+		return { users: [...users.values()].sort((a, b) => a.email.localeCompare(b.email)) };
+	});
+	on("POST", "/admin/users/:email/admin", ({ params }) => {
+		const email = decodeURIComponent(params[0]!).toLowerCase();
+		demoAdmins.add(email);
+		return { email, createdAt: Date.now(), createdBy: world.user.email };
+	}, 201);
+	on("DELETE", "/admin/users/:email/admin", ({ params }) => void demoAdmins.delete(decodeURIComponent(params[0]!).toLowerCase()));
 	// Setup checks from the same directory facts the Worker uses, without an
 	// outside service. Mailbox activity comes from the demo's stored messages.
 	on("GET", "/admin/domains/health", (): DomainHealth[] => {
@@ -324,6 +373,7 @@ export function createDemoServer(world: DemoWorld) {
 	on("DELETE", "/admin/aliases/:address", ({ params }) => void world.deleteAlias(decodeURIComponent(params[0]!)));
 	on("GET", "/admin/mailboxes", () => world.accessible().map(({ role: _, ...m }) => m));
 	on("POST", "/admin/mailboxes", async ({ body }) => world.createMailbox(await body()), 201);
+	on("PATCH", "/admin/mailboxes/:id", async ({ params, body }) => world.setMailboxDisplayName(params[0]!, (await body()).displayName));
 	on("DELETE", "/admin/mailboxes/:id", ({ params }) => void world.deleteMailbox(params[0]!));
 	on("GET", "/admin/mailboxes/:id/members", ({ params }) => world.listMembers(params[0]!));
 	on("PUT", "/admin/mailboxes/:id/members", async ({ params, body }) => {
@@ -475,10 +525,64 @@ export function createDemoServer(world: DemoWorld) {
 		if (update.events) calendar.events = update.events.map((e: { createdAt?: number }) => ({ ...e, createdAt: e.createdAt ?? Date.now() }));
 		return calendar;
 	});
+	on("GET", "/extensions/calendar/export.ics", () => {
+		const stamp = (date: string) => date.replaceAll("-", "");
+		const lines = [
+			"BEGIN:VCALENDAR",
+			"VERSION:2.0",
+			"PRODID:-//cfw-mailbox demo//EN",
+			...calendar.events.flatMap((event) => [
+				"BEGIN:VEVENT",
+				`UID:${event.uid ?? `demo-${event.id}@cfw-mailbox`}`,
+				`DTSTART;VALUE=DATE:${stamp(event.date)}`,
+				`SUMMARY:${event.title.replace(/[\r\n]/g, " ")}`,
+				...(event.note ? [`DESCRIPTION:${event.note.replace(/[\r\n]/g, "\\n")}`] : []),
+				"END:VEVENT",
+			]),
+			"END:VCALENDAR",
+		];
+		return new Response(lines.join("\r\n"), {
+			headers: {
+				"content-type": "text/calendar; charset=utf-8",
+				"content-disposition": 'attachment; filename="demo-calendar.ics"',
+			},
+		});
+	});
+	on("POST", "/extensions/calendar/import.ics", async ({ body }) => {
+		const { ics } = await body();
+		const blocks = String(ics ?? "").match(/BEGIN:VEVENT[\s\S]*?END:VEVENT/gi) ?? [];
+		for (const block of blocks) {
+			const start = /DTSTART[^:]*:(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2}))?/i.exec(block);
+			if (!start) continue;
+			const uid = /\r?\nUID:([^\r\n]+)/i.exec(block)?.[1]?.trim() ?? `demo-${crypto.randomUUID()}`;
+			const title = /\r?\nSUMMARY:([^\r\n]*)/i.exec(block)?.[1]?.trim() || "Imported event";
+			const note = /\r?\nDESCRIPTION:([^\r\n]*)/i.exec(block)?.[1]?.replace(/\\n/g, "\n").trim() ?? "";
+			const event = {
+				id: `demo-${uid.slice(0, 32)}`,
+				date: `${start[1]}-${start[2]}-${start[3]}`,
+				time: start[4] && start[5] ? `${start[4]}:${start[5]}` : null,
+				title,
+				note,
+				uid,
+				createdAt: Date.now(),
+			};
+			const existing = calendar.events.findIndex((item) => item.uid === uid || item.id === event.id);
+			if (existing >= 0) calendar.events[existing] = event;
+			else if (calendar.events.length < 500) calendar.events.push(event);
+		}
+		return calendar;
+	});
 
 	// Mailbox: reading and organising
 	on("GET", "/mailboxes/:id/labels", ({ params }) => mb(params[0]).listLabels());
 	on("GET", "/mailboxes/:id/members", ({ params }) => world.listMembers(params[0]!));
+	on("PUT", "/mailboxes/:id/members/:email", async ({ params, body }) => {
+		const { role } = await body();
+		return world.setMember(params[0]!, decodeURIComponent(params[1]!), role);
+	});
+	on("DELETE", "/mailboxes/:id/members/:email", ({ params }) => {
+		world.removeMember(params[0]!, decodeURIComponent(params[1]!));
+	});
 	on("POST", "/mailboxes/:id/labels", async ({ params, body }) => {
 		const { name, color } = await body();
 		return mb(params[0]).createLabel(String(name).trim(), color ?? null);

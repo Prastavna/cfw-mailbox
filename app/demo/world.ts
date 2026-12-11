@@ -142,6 +142,15 @@ export class DemoWorld {
 		return info;
 	}
 
+	setMailboxDisplayName(id: string, rawName: string): Mailbox {
+		const name = rawName.trim().slice(0, 100);
+		if (!name) throw new HttpError(400, "Give the mailbox a display name");
+		const entry = this.mailboxes.get(id);
+		if (!entry) throw new HttpError(404, "Mailbox not found");
+		entry.info = { ...entry.info, displayName: name };
+		return entry.info;
+	}
+
 	deleteMailbox(id: string) {
 		if (!this.mailboxes.delete(id)) throw new HttpError(404, "Mailbox not found");
 		this.aliases = this.aliases.filter((a) => a.mailboxId !== id);
