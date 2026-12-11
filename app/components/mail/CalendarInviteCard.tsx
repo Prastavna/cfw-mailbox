@@ -7,6 +7,7 @@ import type { AttachmentInfo, MessageDetail } from "../../../shared/api";
 import { dateKey } from "../../../shared/calendar";
 import {
 	calendarEventFromInvite,
+	MAX_INVITE_BYTES,
 	type CalendarInvite,
 	type CalendarOccurrence,
 	type InviteResponse,
@@ -83,9 +84,13 @@ export function CalendarInviteCard({
 	const invites = useQuery({
 		queryKey: ["calendar-invite", mailboxId, message.id, attachment.id],
 		queryFn: async () => {
+			if (attachment.size > MAX_INVITE_BYTES) throw new Error("This invitation is too large to open here.");
 			const res = await fetch(url);
 			if (!res.ok) throw new Error(`Couldn't read the invitation (${res.status}).`);
-			return parseCalendarInvites(await res.text());
+			const text = await res.text();
+			// The size header can be wrong; check what arrived before parsing it synchronously.
+			if (text.length > MAX_INVITE_BYTES) throw new Error("This invitation is too large to open here.");
+			return parseCalendarInvites(text);
 		},
 		staleTime: Number.POSITIVE_INFINITY,
 	});

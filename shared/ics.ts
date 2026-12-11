@@ -36,6 +36,8 @@ export interface CalendarOccurrence {
 
 /** The most repetitions shown or expanded from one rule. */
 export const MAX_OCCURRENCES = 20;
+/** A calendar file larger than this is not parsed in the page's main thread. */
+export const MAX_INVITE_BYTES = 512 * 1024;
 
 /** What a message's text/calendar attachment says, once it has been read. */
 export interface CalendarInvite {
@@ -117,18 +119,36 @@ function decodeText(value: string): string {
 	return value.replace(/\\([\\;,nN])/g, (_match, char: string) => (char === "n" || char === "N" ? "\n" : char));
 }
 
+/** The longest TZID worth resolving; real zone names and Tzfile paths are far shorter. */
+const MAX_TZID_LENGTH = 200;
+/** Only the last few path segments can be a zone name, so do not walk a long path. */
+const MAX_ZONE_PARTS = 6;
+/** Bounds the memo, so untrusted files cannot grow it without limit. */
+const MAX_ZONE_CACHE = 200;
+const zoneCache = new Map<string, string | null>();
+const ZONE_NAME = /^[A-Za-z][A-Za-z0-9_+\-]*(?:\/[A-Za-z0-9_+\-]+)*$/;
+
 /** A timezone name from the file, accepting Tzfile paths some clients emit. */
 function ianaZone(raw: string): string | null {
-	const parts = raw.trim().replace(/^"|"$/g, "").split("/").filter(Boolean);
-	for (let i = 0; i < parts.length; i++) {
+	const value = raw.trim().replace(/^"|"$/g, "");
+	if (!value || value.length > MAX_TZID_LENGTH) return null;
+	const cached = zoneCache.get(value);
+	if (cached !== undefined) return cached;
+	if (zoneCache.size >= MAX_ZONE_CACHE) zoneCache.clear();
+	const parts = value.split("/").filter(Boolean);
+	// Build each suffix once, from the back, so the work stays linear in the input.
+	for (let i = Math.max(0, parts.length - MAX_ZONE_PARTS); i < parts.length; i++) {
 		const candidate = parts.slice(i).join("/");
+		if (!ZONE_NAME.test(candidate)) continue;
 		try {
 			new Intl.DateTimeFormat("en-US", { timeZone: candidate }).format();
+			zoneCache.set(value, candidate);
 			return candidate;
 		} catch {
 			// Not this suffix; try a shorter one.
 		}
 	}
+	zoneCache.set(value, null);
 	return null;
 }
 

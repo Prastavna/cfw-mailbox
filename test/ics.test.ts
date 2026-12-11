@@ -102,6 +102,35 @@ describe("calendar invitations", () => {
 		expect(invite.start.toISOString()).toBe("2026-07-01T14:00:00.000Z");
 	});
 
+	it("bounds a hostile TZID and resolves only a short suffix", () => {
+		const hostile = `${"deep/".repeat(2000)}America/New_York`;
+		const invite = parseCalendarInvite(
+			crlf([
+				"BEGIN:VCALENDAR",
+				"BEGIN:VEVENT",
+				"SUMMARY:Deep path",
+				`DTSTART;TZID=${hostile}:20260701T100000`,
+				"END:VEVENT",
+				"END:VCALENDAR",
+			]),
+		)!;
+		// Too long to resolve: it stays a floating time rather than parsing thousands of suffixes.
+		expect(invite.startZone).toBeNull();
+
+		const path = parseCalendarInvite(
+			crlf([
+				"BEGIN:VCALENDAR",
+				"BEGIN:VEVENT",
+				"SUMMARY:Tzfile path",
+				"DTSTART;TZID=/usr/share/zoneinfo/America/New_York:20260701T100000",
+				"END:VEVENT",
+				"END:VCALENDAR",
+			]),
+		)!;
+		expect(path.startZone).toBe("America/New_York");
+		expect(path.start.toISOString()).toBe("2026-07-01T14:00:00.000Z");
+	});
+
 	it("keeps a quoted semicolon inside an organizer's name", () => {
 		const invite = parseCalendarInvite(
 			crlf([
