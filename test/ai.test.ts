@@ -266,6 +266,20 @@ describe("AI Assistant features", () => {
 		expect(prompts[0]).toContain("search_mail");
 	});
 
+	it("bounds the whole chat history, whichever role wrote it", async () => {
+		await enableAi();
+		const mb = await makeMailbox();
+		const messages: { id: string; role: string; parts: { type: string; text: string }[] }[] = Array.from({ length: 20 }, (_, i) => ({
+			id: `a${i}`,
+			role: "assistant",
+			parts: [{ type: "text", text: "x".repeat(4000) }],
+		}));
+		messages.push({ id: "u1", role: "user", parts: [{ type: "text", text: "hi" }] });
+
+		const res = await post(`/api/mailboxes/${mb.id}/ai/chat`, { messages, tz: 0 });
+		expect(res.status).toBe(413);
+	});
+
 	it("keeps the chat inside mailboxes the user can open", async () => {
 		await enableAi();
 		const mb = await makeMailbox();

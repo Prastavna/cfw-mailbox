@@ -327,5 +327,10 @@ export const AI_LIMITS = {
 	instructionsChars: 2000,
 	rewriteChars: 20_000,
 	chatMessages: 40,
+	/** Longest single chat message, whichever role wrote it. */
 	chatChars: 4000,
+	/** Longest whole history forwarded to a provider in one request. */
+	chatTotalChars: 24_000,
+	/** Most tokens one assistant answer may produce per model call. */
+	chatOutputTokens: 1024,
 } as const;

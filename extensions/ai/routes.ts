@@ -67,6 +67,15 @@ const ChatBody = z.object({
 
 const aiBudget = (c: AppContext) => rateLimit(c.env.AI_LIMITER, c.get("identity").email);
 
+/**
+ * A chat charges one token per chatChars of forwarded history (up to eight), so
+ * a caller-written assistant history costs the same budget as its size.
+ */
+async function chatBudget(c: AppContext, chars: number): Promise<void> {
+	const units = Math.min(8, Math.max(1, Math.ceil(chars / AI_LIMITS.chatChars)));
+	for (let i = 0; i < units; i++) await aiBudget(c);
+}
+
 /** Turns a provider failure into something a person can act on. */
 export function describeAiError(err: unknown, config: AiConfig): HttpError {
 	const name = providerName(config.provider);
@@ -230,11 +239,15 @@ mailboxAiRoutes.post("/write", async (c) => {
  */
 mailboxAiRoutes.post("/chat", async (c) => {
 	const { messages, tz } = await parseBody(c.req.raw, ChatBody);
+	let historyChars = 0;
 	for (const m of messages) {
+		// Every role counts: assistant history is caller-supplied too.
 		const text = m.parts.map((p) => (p.type === "text" ? p.text : "")).join("");
-		if (m.role === "user" && text.length > AI_LIMITS.chatChars) throw new HttpError(413, "That message is too long");
+		if (text.length > AI_LIMITS.chatChars) throw new HttpError(413, "That message is too long");
+		historyChars += text.length;
 	}
-	await aiBudget(c);
+	if (historyChars > AI_LIMITS.chatTotalChars) throw new HttpError(413, "This chat is too long. Start a new one.");
+	await chatBudget(c, historyChars);
 	const config = await requireAiConfig(c.env, c.get("identity").email);
 	const mailbox = stub(c);
 	const me = await sender(c);
@@ -281,7 +294,9 @@ mailboxAiRoutes.post("/chat", async (c) => {
 		instructions: chatInstructions({ me, now: new Date(), tzOffsetMinutes: tz }),
 		messages: modelMessages,
 		tools,
-		stopWhen: isStepCount(8),
+		// Four tool rounds are enough for search and read; each round is a paid call.
+		stopWhen: isStepCount(4),
+		maxOutputTokens: AI_LIMITS.chatOutputTokens,
 		...common(c),
 	});
 	return createUIMessageStreamResponse({
