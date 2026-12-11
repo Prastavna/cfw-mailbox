@@ -5,7 +5,7 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | Method | Path | Who |
 |---|---|---|
 | GET | `/api/health` | anyone; `{ok, version}` |
-| GET | `/api/me` | signed in (for a token: its email, mailboxes, each mailbox's `aliases`, and `isAdmin` from its scopes) |
+| GET | `/api/me` | signed in (for a token: its email, mailboxes, each mailbox's `aliases`, and `isAdmin` from `ADMIN_EMAILS`, the registry or a token's `admin` scope) |
 | GET | `/api/unified/threads?label=INBOX&cursor=&limit=` or `?q=…` | signed in: the inbox or a search merged across every mailbox the caller can open; rows carry `mailboxId`, `mailboxAddress` and `mailboxDisplayName` |
 | GET/POST | `/api/tokens` `{name, email, scopes, mailboxIds?, expiresInDays?}` | admin (or a token with the `admin` scope); the secret is in the `POST` response only |
 | DELETE | `/api/tokens/:id` | admin (or `admin` scope); revokes the token |
@@ -17,12 +17,17 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | POST | `/api/webhooks/deliveries/:deliveryId/retry` | admin or `webhooks:manage`; queues and tries it once now |
 | GET (SSE) | `/api/events?mailbox=&since=` | signed in with `mail:read` (repeatable `mailbox`, or every accessible one, at most 20) |
 | GET/POST/DELETE | `/api/admin/domains[/:domain]` | admin |
+| GET | `/api/admin/health` | admin: readiness for the directory Durable Object, R2 and the Email Service binding; answers `{ok, version, checks}` |
+| GET | `/api/admin/users` | admin: everyone the directory knows (mailboxes and roles, `isAdmin`, `bootstrapAdmin`, token count and last use) |
+| POST | `/api/admin/users/:email/admin` | admin: grants administrator access through the registry; an `ADMIN_EMAILS` entry is already an admin |
+| DELETE | `/api/admin/users/:email/admin` | admin: revokes a registry administrator; an `ADMIN_EMAILS` entry cannot be revoked here |
 | GET | `/api/admin/domains/health` | admin: per-domain setup checks (mailbox count, aliases, catch-all, whether mail has actually arrived or been sent) |
 | PUT | `/api/admin/domains/:domain/catch-all` `{mailboxId \| null}` | admin (the mailbox must be on that domain) |
 | GET/POST | `/api/admin/aliases[?mailboxId=]` `{address, mailboxId, displayName?}` | admin (aliases on a served domain; the address must not be a mailbox or another alias) |
 | PATCH | `/api/admin/aliases/:address` `{displayName}` | admin (the name messages from that alias carry; empty uses the mailbox's name) |
 | DELETE | `/api/admin/aliases/:address` | admin |
 | GET/POST/DELETE | `/api/admin/mailboxes[/:id]` | admin |
+| PATCH | `/api/admin/mailboxes/:id` `{displayName}` | admin: renames a mailbox; 1–100 characters, used on mail sent from it and in the mailbox list |
 | GET/PUT/DELETE | `/api/admin/mailboxes/:id/members[/:email]` | admin |
 | GET | `/api/admin/update[?fresh=1]` | admin: the running version, the latest GitHub release, and the newest release this person has opened Advanced for; the GitHub answer is cached for six hours unless `fresh=1` |
 | POST | `/api/admin/update/seen` `{version}` | admin: clears the Advanced dot for that release |
@@ -33,7 +38,7 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | GET | `/api/admin/mailboxes/:id/backups` | admin: point-in-time snapshots for one mailbox, newest first |
 | POST | `/api/admin/mailboxes/:id/backups` | admin: queues a manual snapshot; answers `202 {backup}` (an active snapshot is returned instead of starting a second) |
 | GET | `/api/admin/mailboxes/:id/backups/:backupId/download` | admin: the snapshot as a ZIP of `manifest.json` and `messages.mbox` |
-| POST | `/api/admin/mailboxes/:id/backups/:backupId/restore` `{metadata?}` | admin: starts a merge restore as an import job; `metadata` defaults to true and also restores settings, labels, filters, blocked senders and contacts |
+| POST | `/api/admin/mailboxes/:id/backups/:backupId/restore` `{metadata?}` | admin: starts a merge restore as an import job; `metadata` defaults to true and also restores settings, labels, filters, blocked senders, contacts and per-user identities |
 | DELETE | `/api/admin/mailboxes/:id/backups/:backupId` | admin: deletes one snapshot and its R2 objects |
 | GET | `/api/admin/backup` | admin: the directory as a JSON file (domains, mailboxes, aliases, members, webhook endpoints), attachment named `cfw-mailbox-backup-YYYY-MM-DD.json` |
 | POST | `/api/admin/backup/restore` `{dryRun?, backup}` | admin: merges a backup without overwriting anything; `dryRun` answers what would be added; a restore is audited |
@@ -42,12 +47,13 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | GET | `/api/mailboxes/:id/threads?q=from:alice budget&tz=-60` | mailbox member (search; `tz` is the browser's timezone offset) |
 | GET | `/api/mailboxes/:id/threads/:threadId[?before=]` | mailbox member (newest 50 messages; pass `earlierCursor` as `before` for the next page; internal notes are omitted for a viewer) |
 | GET | `/api/mailboxes/:id/members` | mailbox member (everyone who can open the mailbox, for assignment) |
+| PUT/DELETE | `/api/mailboxes/:id/members/:email` | a mailbox owner or an admin: `PUT {role}` adds or changes a member, `DELETE` removes one; the last owner cannot be removed or demoted (`409`) |
 | POST | `/api/mailboxes/:id/threads/:threadId/assign` `{to}` | mailbox member (`to` is a member's address, or `null` to unassign; viewers refused) |
 | POST | `/api/mailboxes/:id/threads/:threadId/notes` `{body, mentions?}` | mailbox member (plain text, at most 4000 characters; `mentions` names up to 20 owners, members or administrators who can read the note) |
 | DELETE | `/api/mailboxes/:id/threads/:threadId/notes/:noteId` | the note's author or a mailbox owner |
 | GET | `/api/mailboxes/:id/messages/:messageId/attachments/:attachmentId[?inline=1\|preview=1]` | mailbox member (`preview` serves safe types inline) |
 | GET | `/api/mailboxes/:id/messages/:messageId/attachments.zip` | mailbox member (every attachment as a ZIP) |
-| GET | `/api/mailboxes/:id/messages/:messageId/raw` | mailbox member ("Show original"; received mail is the stored copy, sent mail has no raw copy, so use `/eml` for sent mail) |
+| GET | `/api/mailboxes/:id/messages/:messageId/raw` | mailbox member ("Show original"; received mail is the stored copy, and sent mail has the rebuilt copy stored after send; sent mail from an older version may have none, so use `/eml`) |
 | GET | `/api/mailboxes/:id/messages/:messageId/eml` | mailbox member (that message as a `.eml` download; sent mail is rebuilt) |
 | GET | `/api/mailboxes/:id/messages/:messageId/delivery` | mailbox member (the message's delivery status and event timeline) |
 | GET (WebSocket) | `/api/mailboxes/:id/events` | mailbox member: pushes `threads.changed`, `thread.assigned`, `thread.mentioned` and `send.failed` |
@@ -58,7 +64,7 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | GET/POST | `/api/mailboxes/:id/filters` | mailbox member (rules; each has `enabled` and a `position`) |
 | PATCH/DELETE | `/api/mailboxes/:id/filters/:filterId` | mailbox member (`{query?, actions?, enabled?}`; edits and pauses without deleting) |
 | POST | `/api/mailboxes/:id/filters/reorder` `{ids}` | mailbox member (every current rule once, in the new run order) |
-| GET/PATCH | `/api/mailboxes/:id/settings` `{signature, undoSendSeconds, spamFilter, screener, vacation, agentSend, allowedRecipients, retention, aliasIdentities, defaultFrom}` | mailbox member (`retention` is `{enabled, archiveAfterDays, trashAfterDays, keepStarred}`; ages are 30–3650 days or `null`; `aliasIdentities` maps an existing alias to `{signature?, replyTo}`; `defaultFrom` is an address this mailbox owns or `null`) |
+| GET/PATCH | `/api/mailboxes/:id/settings` `{signature, undoSendSeconds, spamFilter, screener, vacation, agentSend, allowedRecipients, retention, aliasIdentities, defaultFrom}` | mailbox member (`retention` is `{enabled, archiveAfterDays, trashAfterDays, keepStarred}`; ages are 30–3650 days or `null`; `aliasIdentities` maps an existing alias to `{signature?, replyTo}`; `defaultFrom` is an address this mailbox owns or `null`; `signature`, `defaultFrom` and `aliasIdentities` are per user, and the rest are shared; `GET` returns the caller's merged view) |
 | GET | `/api/mailboxes/:id/usage` | mailbox member (message count and sizes, plus `snapshotCount` and `snapshotBytes` from the kept snapshots) |
 | POST | `/api/mailboxes/:id/retention/preview` `{archiveAfterDays, trashAfterDays, keepStarred}` | mailbox member: counts and sample subjects, changes nothing |
 | POST | `/api/mailboxes/:id/retention/run` | mailbox member: runs one cleanup pass now and returns `{archived, trashed, more}`; audited as `mailbox.retention` |
@@ -211,7 +217,9 @@ The MCP tools `send_draft` and `send_email` take the same value as an `idempoten
 
 ## Delivery status
 
-Every outbound message has a ledger of `DeliveryEvent`s — `queued`, `sent`, `delivered`, `soft_bounced`, `bounced`, `rejected`, `failed`, `complained`, `opened`, `clicked` and `attachment_downloaded` — with a source (`send`, `pixel`, `redirect`, `dsn` or `provider`). `GET /api/mailboxes/:id/messages/:messageId/delivery` answers `{status, opened, clicked, events}`, oldest event first; a message that isn't in the mailbox answers `404`.
+Every outbound message has a ledger of `DeliveryEvent`s — `queued`, `sent`, `delivered`, `soft_bounced`, `bounced`, `rejected`, `failed`, `complained`, `opened`, `clicked` and `attachment_downloaded` — with a source (`send`, `pixel`, `redirect`, `download`, `dsn` or `provider`). `GET /api/mailboxes/:id/messages/:messageId/delivery` answers `{status, opened, clicked, events}`, oldest event first; a message that isn't in the mailbox answers `404`.
+
+Provider events are recorded from the Queue consumer. They need the optional queue and domain subscription in [Deploying](deploying.md#delivery-events); without them the ledger still has the app's own `send`, `pixel`, `redirect`, `download` and `dsn` rows.
 
 `ThreadSummary` carries `deliveryStatus`, `opened` and `clicked` for the conversation's newest sent message. They are only meaningful in Sent; other folders receive the same fields harmlessly. A sent message's `MessageDetail.delivery` is `{status, opened, clicked}`; received mail has `delivery: null`.
 
@@ -237,7 +245,7 @@ Analytics is computed from this mailbox's own SQLite data only. Cloudflare's del
 
 `POST /api/mailboxes/:id/imports` takes `{kind, filename, size}` where `kind` is `mbox`, `eml` or `zip`, and starts an R2 multipart upload. It answers `201 {importId, uploadId, partSize}` (`partSize` is 8 MiB). Upload each part with `PUT /api/mailboxes/:id/imports/:importId/parts/:partNumber` (raw bytes, at most 10 MiB, part numbers 1–10000); each answers `{etag}`. Finish with `POST …/complete` and `{parts: [{partNumber, etag}]}`. Completing queues the job and arms the mailbox alarm.
 
-Limits: 2 GB per file, 100 MB per ZIP, 10,000 parts. A ZIP is read whole, so the smaller cap keeps it inside a Worker's memory. A message over 25 MB is skipped and counted; a `ZIP` entry that isn't a `.eml` file, has an unsafe path or is encrypted is skipped too.
+Limits: 2 GB per file, 64 MB per ZIP, 10,000 parts. A ZIP is read whole, so the smaller cap keeps it inside a Worker's memory. A message over 25 MB is skipped and counted; a `ZIP` entry that isn't a `.eml` file, has an unsafe path or is encrypted is skipped too.
 
 `GET /api/mailboxes/:id/imports` lists jobs newest first and `GET …/imports/:importId` returns one, both as `{id, kind, filename, size, status, cursor, imported, skipped, failed, error, restoreId, createdAt, updatedAt}`. `restoreId` is set when the job restores a snapshot rather than importing a user's file. Status is `uploading`, `queued`, `running`, `paused`, `done`, `failed` or `cancelled`. `POST …/pause` stops after the current message, `resume` queues it again and `cancel` stops it, aborts a still-uploading multipart upload and deletes the uploaded file. Jobs belong to their mailbox: an ID from another mailbox answers `404`.
 
@@ -245,7 +253,7 @@ Imported mail keeps its original `Date` and Message-ID, threads by `In-Reply-To`
 
 ## Mailbox snapshots and restore
 
-A snapshot is self-contained: `manifest.json` (settings, user labels, filters, blocked senders, saved contacts and counts) plus `messages.mbox` (every message except drafts and the outbox, with `X-Mailbox-Labels` and `X-Mailbox-Received-At` headers). It is stored in R2 under `backups/<mailbox>/<backup>/`. `GET/PUT /api/admin/backups/settings` sets the deployment-wide schedule: automatic snapshots on or off, the UTC hour they run, and how many successful snapshots to keep (14 by default). The Worker wakes hourly and only the selected hour takes snapshots; **Back up now** on the admin page queues one manually. A mailbox never has two queued or running snapshots.
+A snapshot is self-contained: `manifest.json` (settings, user labels, filters, blocked senders, saved contacts, per-user writing identities and counts) plus `messages.mbox` (every message at or below the rowid cutoff when the snapshot starts, except drafts and the outbox, with `X-Mailbox-Labels` and `X-Mailbox-Received-At` headers). It is stored in R2 under `backups/<mailbox>/<backup>/`. `GET/PUT /api/admin/backups/settings` sets the deployment-wide schedule: automatic snapshots on or off, the UTC hour they run, and how many successful snapshots to keep (14 by default). The Worker wakes hourly and only the selected hour takes snapshots; **Back up now** on the admin page queues one manually. A mailbox never has two queued or running snapshots.
 
 `POST /api/admin/mailboxes/:id/backups/:backupId/restore` merges rather than replaces: messages are imported through the ordinary job path and de-duplicated by Message-ID, so mail that arrived after the snapshot stays, and a second restore adds nothing. With `metadata: true` (the default) it also puts back the manifest's mailbox settings, user labels and colours, filters (old label IDs are mapped to the restored ones), blocked senders and saved contacts. The restore is an import job, so its progress is at `GET /api/mailboxes/:id/imports/:importId` and it can be paused or cancelled; cancelling never deletes the snapshot. The mbox is not deleted when the job finishes.
 

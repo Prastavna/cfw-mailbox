@@ -9,13 +9,13 @@
 
 1. `npx wrangler r2 bucket create cfw-mailbox`, then `pnpm run deploy`.
 2. **Protect it with Access.** Enable [one-click Access](https://developers.cloudflare.com/changelog/post/2025-10-03-one-click-access-for-workers/) on the Worker, then set the secrets `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` (`npx wrangler secret put ACCESS_AUD`, or in the dashboard) from the values it shows. Until both are set, the API refuses every request.
-3. Set the secret `ADMIN_EMAILS` to the people who manage domains and mailboxes (comma-separated), and `ENCRYPTION_KEY` to a long random string (`openssl rand -base64 32`). It encrypts the AI provider keys people save and seals the webhook signing secrets; without it the AI Assistant only offers Workers AI and webhooks can't be created. Changing it later makes saved keys and webhook secrets unreadable, and people are asked to enter them again (rotate each webhook's secret).
+3. Set the secret `ADMIN_EMAILS` to the people who bootstrap administration (comma-separated), and `ENCRYPTION_KEY` to a long random string (`openssl rand -base64 32`). It encrypts the AI provider keys people save and seals the webhook signing secrets; without it the AI Assistant only offers Workers AI and webhooks can't be created. Changing it later makes saved keys and webhook secrets unreadable, and people are asked to enter them again (rotate each webhook's secret). Administrators are global: they manage every domain, mailbox and member. `ADMIN_EMAILS` is the bootstrap and the app cannot revoke it; an existing administrator can grant or revoke additional administrators in `/admin` → **People**. A mailbox owner can manage that mailbox's members in Settings, and an administrator can rename a mailbox in *Manage mailboxes*.
 4. Optional: to use the [MCP endpoint](mcp.md) from a command-line AI client, create an API token in **Advanced → API tokens** and give clients the bearer token. The legacy `MCP_TOKEN` (with `MCP_USER_EMAIL`) still works for older clients, but API tokens are preferred because they carry scopes and mailboxes. Leave both unset to disable token access.
 5. Optional: to offer Open Tracking, set `TRACKING_SECRET` (any long random string) and follow [Open tracking and Access](#open-tracking-and-access) below.
 6. Only if you're migrating from agentic-inbox: set `IMPORT_TOKEN` to at least 32 random characters (`openssl rand -hex 32`). It enables `/internal/import`, which can create mailboxes and write mail into any of them. Leave it unset otherwise, and delete it once the migration is done.
 7. For each domain, enable **Email Routing** and add a catch-all rule that sends to this Worker. Mail to addresses that have no mailbox is rejected. If you give a domain a **catch-all mailbox** in *Manage mailboxes*, unknown addresses on it are delivered there instead; add the aliases you need on the same page.
 8. Enable **Email Service** sending for each domain (`npx wrangler email sending enable example.com`). Until a domain is onboarded, sending from it fails with a message saying so, and the draft stays in Drafts. *Manage mailboxes* shows a health strip for each domain: **Receiving** and **Sending** turn green only after a real message has arrived or gone out, so they confirm the whole path rather than just the settings.
-9. Optional but recommended: create the delivery-events queue and subscribe your sending domains to it. See [Delivery events](#delivery-events). Without it, the app still records its own sends, delivery reports, opens and clicks, but it does not hear the provider's `delivered`, `bounced`, `failed`, `rejected` or `complained` events.
+9. Optional but recommended: create the delivery-events queue and its dead-letter queue, then subscribe your sending domains. See [Delivery events](#delivery-events). Without it, the app still records its own sends, delivery reports, opens, clicks and attachment downloads, but it does not hear the provider's `delivered`, `bounced`, `failed`, `rejected` or `complained` events.
 
 `.dev.vars.example` lists the secrets. Workers Builds and the Deploy button keep redeploying from your repository's default branch.
 
@@ -48,35 +48,55 @@ A failed check is quiet: the page says the running version and offers to try aga
 
 The Worker can record what the sending provider reports about each outbound
 message. The events go into the mailbox's delivery ledger, so Sent shows
-**Delivered**, **Bounced**, **Failed**, **Rejected** and **Complained** with a
-time and the recipient the report names.
+**Delivered**, **Bounced**, **Failed**, **Rejected** and **Marked as spam** with
+a time and the recipient the report names.
 
-The deployment needs one queue and one event subscription:
+The Worker consumes the queue declared in `wrangler.jsonc`:
 
-1. Create the queue named `cfw-mailbox-email-events` in the same account. The
-   Worker binds it as `EMAIL_EVENTS`.
+```jsonc
+"queues": {
+  "consumers": [
+    { "queue": "cfw-mailbox-email-events", "max_batch_size": 20,
+      "max_retries": 5, "dead_letter_queue": "cfw-mailbox-email-events-dlq" }
+  ]
+}
+```
+
+That entry names the queue the Worker's `queue()` handler reads. There is no
+`EMAIL_EVENTS` Env binding and no producer binding: the sending domains publish
+to the queue through their Email Service subscription, not through the Worker.
+
+The deployment needs one queue, one dead-letter queue and one event
+subscription:
+
+1. Create both queues in the same account:
+   `npx wrangler queues create cfw-mailbox-email-events` and
+   `npx wrangler queues create cfw-mailbox-email-events-dlq`.
 2. In **Email Service**, open each sending domain and add an event
-   subscription. Subscribe the queue to these events:
+   subscription that publishes to `cfw-mailbox-email-events`. Subscribe these
+   events:
    - `message.delivered`
    - `message.bounced`
    - `message.failed`
    - `message.rejected`
    - `message.complained`
-3. Deploy the Worker with the `EMAIL_EVENTS` consumer binding. The
-   `wrangler.jsonc` in this repository declares it; a fork that predates the
-   binding must sync before it deploys.
+   - `message.deferred` (optional; the app records it as a temporary bounce)
+3. Deploy the Worker. The `queues.consumers` entry must match the queue name.
+   A fork that predates the entry must sync before it deploys.
 
-The operator owns the queue and the subscription. The app does not create them,
+The operator owns the queues and the subscription. The app does not create them,
 because they are deployment state. Each event carries a provider message ID; the
-Worker matches it to the sent copy and writes one ledger row. A repeated event
-is ignored by its dedupe key, so redelivery does not double-count.
+registry's `provider_messages` map turns it into the mailbox and the sent copy,
+and the Worker writes one ledger row. A repeated event is ignored by its dedupe
+key, so redelivery does not double-count. The map keeps a row for 30 days, and
+delivery events are pruned after 180 days.
 
 Delivery events need no extra outbound host. The queue is in your own account,
 and the Worker only consumes from it.
 
 If you do not subscribe, the ledger still has the app's own `queued` and `sent`
-rows, inbound delivery reports, opens and clicks. Provider confirmations are
-then missing, and the delivery status stays at **Sent**.
+rows, inbound delivery reports, opens, clicks and attachment downloads. Provider
+confirmations are then missing, and the delivery status stays at **Sent**.
 
 ## Plans and cost
 
@@ -109,7 +129,7 @@ checks do not drive them.
 | What | Limit |
 |---|---|
 | Incoming message | 25 MiB (Email Routing's cap); larger mail is rejected |
-| Import file | 2 GB; a ZIP is capped at 100 MB and a message inside it at 25 MB |
+| Import file | 2 GB; a ZIP is capped at 64 MB and a message inside it at 25 MB |
 | Import part | 10 MB per PUT, 10,000 parts; the browser sends 8 MB parts |
 | Outgoing message | 50 recipients, 32 attachments, 25 MB (Email Service) |
 | API requests | 600 a minute per user |
@@ -123,7 +143,7 @@ New-mail notifications need no setup: the Worker makes its own VAPID keys and ca
 
 Request budgets use the [Workers rate limiting binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/): they're counted per Cloudflare location and approximate, a guard against runaway scripts rather than a quota. Change them under `ratelimits` in `wrangler.jsonc`. Attachments and raw messages live in R2 and don't count towards the database size; Settings → General shows both.
 
-Import uploads use R2's multipart API: the browser sends 8 MB parts to the Worker (at most 10 MB each), and the Worker hands them to R2 without buffering the whole file. A file can be 2 GB and 10,000 parts. A ZIP is different: it is read whole into the Worker to inflate one `.eml` at a time, so it is capped at 100 MB to stay inside the Worker's 128 MB memory. The uploaded file is deleted when the import finishes, fails or is cancelled. A job reads about 20 messages or 4 MiB per alarm run and continues on the next, so a large mbox doesn't hold a request open; pause, resume and cancel take effect between messages. Imported messages still count towards the mailbox database and R2 storage, and a full mailbox stops the job with an error rather than dropping mail silently.
+Import uploads use R2's multipart API: the browser sends 8 MB parts to the Worker (at most 10 MB each), and the Worker hands them to R2 without buffering the whole file. A file can be 2 GB and 10,000 parts. A ZIP is different: it is read whole into the Worker to inflate one `.eml` at a time, so it is capped at 64 MB to stay inside the Worker's 128 MB memory. The uploaded file is deleted when the import finishes, fails or is cancelled. A job reads about 20 messages or 4 MiB per alarm run and continues on the next, so a large mbox doesn't hold a request open; pause, resume and cancel take effect between messages. Imported messages still count towards the mailbox database and R2 storage, and a full mailbox stops the job with an error rather than dropping mail silently.
 
 ## Open tracking and Access
 
@@ -139,9 +159,9 @@ Opens are approximate: Apple Mail Privacy Protection and Gmail's image proxy may
 
 ## Backups and export
 
-- **Download all mail** (Settings → General) streams the whole mailbox as an [mboxrd](https://en.wikipedia.org/wiki/Mbox) file that Thunderbird, Apple Mail and most migration tools import. Received mail is exported byte for byte; mail sent from here is rebuilt from what's stored (Email Service doesn't hand back the raw message). Each message carries an `X-Mailbox-Labels` header. Unsent drafts are left out. The list's **More actions** menu exports only the selected conversations, as an mbox or as a ZIP of `.eml` files, and a message's own menu downloads just that `.eml`.
+- **Download all mail** (Settings → General) streams the whole mailbox as an [mboxrd](https://en.wikipedia.org/wiki/Mbox) file that Thunderbird, Apple Mail and most migration tools import. Received mail is exported byte for byte. Mail sent from here uses the rebuilt copy stored after send; Email Service still does not return the original message, so an older sent message is rebuilt at export. Each message carries an `X-Mailbox-Labels` header. Unsent drafts are left out. The list's **More actions** menu exports only the selected conversations, as an mbox or as a ZIP of `.eml` files, and a message's own menu downloads just that `.eml`.
 - **R2** keeps the original `.eml` of every received message under `mailboxes/<id>/messages/`. Turn on [bucket locks](https://developers.cloudflare.com/r2/buckets/bucket-locks/) if you want deletions to be impossible for a retention period.
 - **The directory** (domains, mailboxes, aliases, members and webhook endpoints) downloads as one JSON file from *Manage mailboxes* → **Backup and restore**. Restoring merges and never overwrites; a dry run first reports what it would add. It is configuration only: keep mbox exports for the mail, and note that webhook secrets need the same `ENCRYPTION_KEY` to work after a restore.
-- **Mailbox snapshots** are automatic. The Worker wakes once an hour and takes the day's snapshots in the UTC hour selected in **Advanced → Backups**, which also sets how many successful snapshots to keep (14 by default). The registry alarm writes them one at a time and stores a manifest plus an mbox under `backups/<mailbox>/<backup>/`. *Manage mailboxes* → open a mailbox → **Back up now** queues one manually, **Download** gives a ZIP for off-site storage, and **Restore** merges missing mail back without deleting newer mail and reapplies settings, labels, filters, blocked senders and contacts. Snapshots exclude unsent drafts, and a restore is a merge, not a replacement. The schedule and retention no longer need a code change; only the cron expression itself (`triggers.crons` in `wrangler.jsonc`) is deployment configuration.
+- **Mailbox snapshots** are automatic. The Worker wakes once an hour and takes the day's snapshots in the UTC hour selected in **Advanced → Backups**, which also sets how many successful snapshots to keep (14 by default). The registry alarm writes them one at a time and stores a manifest plus an mbox under `backups/<mailbox>/<backup>/`. The mbox covers messages at or below the newest rowid when the snapshot starts, so mail that arrives during the write is not half-captured. The manifest includes each person's writing identity (signature, default From and alias identities). *Manage mailboxes* → open a mailbox → **Back up now** queues one manually, **Download** gives a ZIP for off-site storage, and **Restore** merges missing mail back without deleting newer mail and reapplies settings, labels, filters, blocked senders, contacts and identities. A restore is additive: it does not rewind the read, star or label state of messages that already exist, and it never deletes newer mail. Snapshots exclude unsent drafts. The schedule and retention no longer need a code change; only the cron expression itself (`triggers.crons` in `wrangler.jsonc`) is deployment configuration.
 - **Durable Objects** (the mailbox databases) also have Cloudflare's [point-in-time recovery](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#pitr-point-in-time-recovery-api) for the last 30 days. There is no dashboard or Wrangler restore command for this: it is a storage API (`getBookmarkForTime()`, `onNextSessionRestoreBookmark()`, then restart the object) that has to be called from inside the Durable Object, and it restores the SQLite rows only — not the R2 objects that hold raw messages, large bodies and attachments. Treat it as a last resort for database corruption, and use mailbox snapshots for mail-level recovery. If you expose PITR yourself, keep an operator-only code path and record who used it.
 - **Deleting a mailbox is permanent.** Removing it on *Manage mailboxes* clears the directory entry immediately and leaves a tombstone in the registry. The registry's alarm then erases the mailbox's database and every R2 object under `mailboxes/<id>/`, `imports/<id>/` and `backups/<id>/`; a failed attempt is retried with backoff until it succeeds. Export first if you may want the mail back.

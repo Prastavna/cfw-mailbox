@@ -4,7 +4,7 @@ Self-hosted, Gmail-style webmail that runs entirely on your own Cloudflare accou
 
 - **Receive** with [Email Routing](https://developers.cloudflare.com/email-routing/), **send** with [Email Service](https://developers.cloudflare.com/email-service/).
 - **Each mailbox** lives in its own SQLite-backed [Durable Object](https://developers.cloudflare.com/durable-objects/). Raw messages and attachments are stored in [R2](https://developers.cloudflare.com/r2/).
-- **Many users, many domains.** Admins add domains and mailboxes and grant people access. Each user switches between the mailboxes they're allowed to open, as an owner, a member, or a read-only viewer. A mailbox can also answer at **aliases** with their own display name, signature, Reply-To and default From, and a domain can send unknown addresses to a **catch-all** mailbox.
+- **Many users, many domains.** Admins add domains and mailboxes and grant people access. Each user switches between the mailboxes they're allowed to open, as an owner, a member, or a read-only viewer. A mailbox can also answer at **aliases** with their own display name, and each person can keep their own signature, alias Reply-To and default From, with the mailbox settings as the fallback. A domain can send unknown addresses to a **catch-all** mailbox.
 - **Sign-in** uses [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/policies/access/). The Worker verifies every request's Access token itself and enforces per-mailbox permissions.
 - **One hostname, many mail domains.** A deployment serves one hostname and admins add as many mail domains as they need. Admins are global to the deployment; a mailbox role limits that one mailbox.
 
@@ -20,20 +20,22 @@ Self-hosted, Gmail-style webmail that runs entirely on your own Cloudflare accou
 
 - Threaded mail with archive, delete, spam, read/unread, stars and nested labels, all undoable
 - Read with the conversation list beside or below the open conversation (vertical or horizontal split view, with a draggable divider), and keep the sidebar short with secondary folders under **More**
-- Gmail-style compose: rich text, attachments, auto-saved drafts, signature, undo send, schedule send, send and archive, and a nudge when a mentioned attachment is missing
+- Gmail-style compose: rich text, attachments, auto-saved drafts, signature, undo send, schedule send, send and archive, and a nudge when a mentioned attachment is missing. Your signature, default From and alias identities are yours alone, with the mailbox settings as the fallback
 - **Mail merge**: send a personalized template to a group or a pasted list, paced, with a running total under Scheduled and one click to stop the rest
 - **Calendar invitations**: read the event, time and place in the message, add it to the built-in Calendar, and reply Accept / Maybe / Decline with a proper iCalendar response
+- **Provider delivery events**: Cloudflare Email Service events reach the Sent list through an optional queue, so **Delivered**, **Bounced**, **Rejected** and **Marked as spam** carry the provider's own report
 - Search with Gmail's operators, snooze, vacation responder, keyboard shortcuts, and filters that label, forward, or route incoming mail to a teammate — and can be edited, paused and reordered
-- Spam handling that works on its own: mail that fails authentication (and mail from senders you block) goes to Spam, with a warning banner; no blacklists or body scanning needed
+- Spam handling that works on its own: mail that fails authentication (and mail from senders you block) goes to Spam, with a warning banner; no blacklists or body scanning needed. Only the receiving server's `Authentication-Results` header counts
 - Optional **Screener** for first contact: mail from people you have never written to waits for one click of Allow or Block, keeping the Inbox for senders you know
 - Address book with **mailing lists (groups)**, vCard import and export (including `CATEGORIES`), and recipient suggestions from your contacts, groups and mail history
 - Trash and Spam empty themselves after 30 days; **retention rules** archive or trash older conversations on a schedule, with a preview before anything moves; download any mailbox as mbox
-- **Import** old mail from an mbox (Google Takeout), a single `.eml` or a zip of `.eml` files, with upload progress, pause/resume and duplicate-safe re-runs
+- **Import** old mail from an mbox (Google Takeout), a single `.eml` or a zip of `.eml` files, with upload progress, pause/resume and duplicate-safe re-runs. A ZIP is capped at 64 MB
 - **Team triage** for shared mailboxes: assign a conversation to a member, keep internal notes beside it with `@mentions` that reach the person, and find your work under **Assigned to me**
-- **Scheduled point-in-time snapshots** of every mailbox, configurable from Advanced → Backups, with an in-app merge restore and a downloadable ZIP; an **activity log** covers settings, filters, imports, exports, downloads and failed admin actions, with filters and CSV/JSON export
+- **Scheduled point-in-time snapshots** of every mailbox, configurable from Advanced → Backups, with an in-app merge restore and a downloadable ZIP; each snapshot keeps per-person writing identities, and a restore never rewinds the read, star or label state of existing messages. An **activity log** covers settings, filters, imports, exports, downloads and failed admin actions, with filters and CSV/JSON export
 - Installable app with new-mail, snooze and approval notifications, offline reading and swipe actions on phones
 - Light, dark or follow-the-OS theme, picked from the top bar and remembered per browser
-- Admin page at `/admin` for domains, mailboxes and members
+- Admin page at `/admin` for domains, mailboxes and members, with a **People** directory that grants and revokes registry administrators. `ADMIN_EMAILS` remains the bootstrap, and a mailbox owner can manage that mailbox's members
+- **Storage use** in Settings shows message bytes against a 50 GB soft R2 budget and warns when the share is high; nothing is refused at that size
 - **Update check** on the Advanced page: which release you run, and a dot when a newer one exists (one cached GitHub request; `UPDATE_CHECK=off` disables it)
 - Six optional extensions, each turned on per user from the 9-dot menu (see below)
 - Optional **MCP endpoint** at `/mcp`: let Claude Code, Cursor and other MCP clients read, search, draft and send mail

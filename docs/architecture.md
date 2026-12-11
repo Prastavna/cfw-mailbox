@@ -4,7 +4,7 @@
 
 1. Email Routing calls the Worker's `email()` handler. Unknown recipients and messages over 25 MiB are rejected.
 2. The Worker parses the message with `postal-mime` and puts the raw `.eml`, the attachments and any HTML body over 256 KB into R2 under `mailboxes/<id>/messages/<messageId>/`.
-3. The mailbox Durable Object stores the message in one transaction. It skips duplicates (same Message-ID, since Email Routing may redeliver), finds the thread (by `In-Reply-To`/`References`, then by a reply arriving before its parent, then by a `Re:` subject within 30 days), labels it `INBOX` + `UNREAD`, runs your filters, and notifies connected browsers. The vacation responder answers afterwards, if it's on. Before filtering, it also checks the sender: blocked addresses and domains, and messages whose `Authentication-Results` fail (DMARC failed, or SPF failed with no DKIM), are filed as `SPAM` and recorded in `spam_signals` for the warning banner. When the Screener is on, a first-contact message is filed as `SCREENER` instead of `INBOX` at the same point, before filters.
+3. The mailbox Durable Object stores the message in one transaction. A redelivery is skipped when both the Message-ID and the content hash match, so a distinct message that reuses a Message-ID is still stored. It finds the thread (by `In-Reply-To`/`References`, then by a reply arriving before its parent, then by a `Re:` subject within 30 days), labels it `INBOX` + `UNREAD`, runs your filters, and notifies connected browsers. The vacation responder answers afterwards, if it's on. Before filtering, it also checks the sender: blocked addresses and domains, and messages whose `Authentication-Results` fail (DMARC failed, or SPF failed with no DKIM), are filed as `SPAM` and recorded in `spam_signals` for the warning banner. Only the `Authentication-Results` header whose authserv-id matches Cloudflare's (`mx.cloudflare.net`) counts, because a sender can write its own header. When the Screener is on, a first-contact message is filed as `SCREENER` instead of `INBOX` at the same point, before filters.
 4. If storing fails, the R2 uploads are removed and the error is rethrown, so the delivery fails instead of the message being silently dropped.
 
 To try it locally while `pnpm dev` runs, post a raw message to the local email endpoint:
@@ -22,7 +22,7 @@ Mail to `user+tag@domain` is filed under `user@domain`. If `REPLY_WEBHOOK_URL` i
 
 The directory (`RegistryDO`) decides where an address goes before the mailbox sees the message: an exact mailbox, then an alias (`aliases`), then the domain's optional catch-all mailbox (`domains.catch_all_mailbox_id`). A plus tag is stripped first, so `user+tag@` and `user@` route the same way. Only a domain this deployment serves can carry an alias or a catch-all; a catch-all must be a mailbox on that domain. Deleting a mailbox deletes its aliases and clears any catch-all pointing at it. The envelope address (without the tag) is stored as `messages.delivered_to`, which the composer uses to start a reply from the alias the mail was delivered to; the send path re-checks that a draft's From is the mailbox's own address or one of its aliases. An alias can carry its own display name (`aliases.display_name`, edited in *Manage mailboxes*); mail sent from it uses that name, and an empty name falls back to the mailbox's name. The reply default and the send path both pick the name up from the directory, so renaming an alias changes later sends without touching saved drafts.
 
-Writing identity beyond the display name lives with the mailbox, not the directory: `MailboxSettings.aliasIdentities` maps an alias address to an optional signature and Reply-To, and `defaultFrom` picks the address new messages and forwards start from. A reply still follows `delivered_to`, so it answers from the address that was written to. The composer applies signatures client-side (the mailbox signature is the fallback); `createDraft` applies `defaultFrom` when no From is given; and `deliver` re-reads the alias's Reply-To at send time, adds it to the outgoing message and stores it on the Sent copy. Removing an alias calls `forgetAlias` so a stale signature can't attach itself to a later alias with the same address.
+Writing identity beyond the display name is per person: mailbox migration v31 adds `user_identity`, keyed by normalized email. A row holds a signature, a default From and `aliasIdentities` (an alias address mapped to an optional signature and Reply-To). `MailboxSettings` keeps the mailbox-wide values as the fallback, so a person with no row, or a damaged row, gets the mailbox identity and existing mailboxes keep their behaviour. A reply still follows `delivered_to`, so it answers from the address that was written to. The composer applies signatures client-side (the person's signature is the fallback); `createDraft` applies the person's `defaultFrom` when no From is given; and `deliver` re-reads the alias's Reply-To at send time, adds it to the outgoing message and stores it on the Sent copy. Removing an alias calls `forgetAlias` in every identity row, so a stale signature can't attach itself to a later alias with the same address.
 
 ## Contact groups
 
@@ -84,9 +84,9 @@ An import is a row in `imports` (mailbox migration v18) plus a file in R2 under 
 
 `MailboxDO.alarm()` calls `processImportBatch()` before re-arming. One run handles at most about 20 messages or 4 MiB of source, then `cursor` records where to continue: a byte offset for an mbox or .eml, an entry index for a ZIP. The row's counters are written after every message, so progress survives an interrupted run and pause takes effect at the next message. A job with status `queued` or `running` makes `scheduleAlarm()` set the alarm for now; `paused`, `done`, `failed` and `cancelled` don't.
 
-For an mbox, `nextMboxMessage()` reads a window from the cursor, finds the next line that starts `From `, and returns the bytes before it together with the offset of the message after it. A window is extended for long messages; a message that grows past the 25 MB cap is skipped by scanning forward for the next boundary instead of being buffered. `prepareMboxMessage()` removes the separator line and undoes mboxrd quoting (one `>` before `From `). A `.eml` is one message. A `.zip` is read whole (100 MB cap, to stay inside a Worker's memory); its central directory is parsed directly and only the current entry is inflated with `fflate`, so entries are handled one at a time. Directory entries, non-`.eml` names, parent-traversal paths and encrypted entries are counted as skipped; an entry that fails to inflate counts as failed and the rest continue.
+For an mbox, `nextMboxMessage()` reads a window from the cursor, finds the next line that starts `From `, and returns the bytes before it together with the offset of the message after it. A window is extended for long messages; a message that grows past the 25 MB cap is skipped by scanning forward for the next boundary instead of being buffered. `prepareMboxMessage()` removes the separator line and undoes mboxrd quoting (one `>` before `From `). A `.eml` is one message. A `.zip` is read whole (64 MB cap, to stay inside a Worker's memory); its central directory is parsed directly and only the current entry is inflated with `fflate`, so entries are handled one at a time. Directory entries, non-`.eml` names, parent-traversal paths and encrypted entries are counted as skipped; an entry that fails to inflate counts as failed and the rest continue.
 
-Each message is parsed with `postal-mime` and stored through `importMessage`, which skips filters, the Screener, vacation replies, push and webhooks. The stored ID is `imp_` plus a truncated SHA-256 of the Message-ID (or of the bytes when there is no Message-ID), and an existing Message-ID is checked first, so a re-run is a no-op. `Date` is clamped like inbound mail and also used as `received_at`, which keeps old conversations in their original order. Labels come from `X-Gmail-Labels`/`X-Mailbox-Labels` and the mbox status flags; unknown names become user labels, and reserved system names are ignored. Threading deliberately turns off `findThreads`' `Re:` subject fallback because old mail's subjects collide too often.
+Each message is parsed with `postal-mime` and stored through `importMessage`, which skips filters, the Screener, vacation replies, push and webhooks. The stored ID is `imp_` plus a truncated SHA-256 of the Message-ID (or of the bytes when there is no Message-ID), and an existing Message-ID is checked first, so a re-run is a no-op. Imports keep Message-ID deduplication and do not use the inbound content-hash rule, because a repeated import must add nothing. `Date` is clamped like inbound mail and also used as `received_at`, which keeps old conversations in their original order. Labels come from `X-Gmail-Labels`/`X-Mailbox-Labels` and the mbox status flags; unknown names become user labels, and reserved system names are ignored. Threading deliberately turns off `findThreads`' `Re:` subject fallback because old mail's subjects collide too often.
 
 ## Reading a conversation
 
@@ -108,18 +108,26 @@ Notes are plain text in `thread_notes`, ordered oldest first and returned with `
 
 Assigning a conversation is recorded in the audit log as `thread.assigned`, with the conversation ID as the target and `{mailboxId, to}` as the detail; notes are not audited.
 
+## Administrators and mailbox members
+
+Registry migration v14 adds the `admins` table. `isAdminEmail` treats an address as an administrator when it is in `ADMIN_EMAILS` or in that table, so the environment list remains the bootstrap and the app has no route to revoke it. `POST` and `DELETE /api/admin/users/:email/admin` add and remove registry rows; the People list marks a bootstrap entry and hides its revoke button. Administrators are global: `roleFor` returns an owner-like role for them on every mailbox, so they manage every domain, mailbox and member.
+
+`GET /api/admin/users` builds the directory view from mailbox memberships, the admin tables, active API tokens, personal extension settings and push subscriptions, so an operator can see who exists without listing each mailbox. It never includes mail or secrets.
+
+A mailbox owner reaches the same membership rules from the mailbox side: `PUT` and `DELETE /api/mailboxes/:id/members/:email` accept the caller when `role` is `owner` or the caller is an administrator. `assertKeepsAnOwner` refuses a change that would leave the mailbox with no owner (`409`). Demoting someone to viewer clears that person's assignments and filter routing, and removing a member also cancels their queued sends and disconnects their sockets. A mailbox display name is set with `PATCH /api/admin/mailboxes/:id`; the send path and the mailbox list read it from the registry.
+
 ## How sending works
 
 1. A draft is a message with the `DRAFT` label, saved as you type. Every save bumps its `version`, and a save carrying an older version is refused, so two open tabs can't overwrite each other. A reply or forward joins the original's thread and records `In-Reply-To`/`References`; a forward also copies the original's attachments. The quoted text is kept out of the editor and appended as one block marked `gmail_quote`, so it folds away in Gmail and here.
 2. **Send** moves the draft to `OUTBOX` and sets a Durable Object alarm for the end of the undo window (5–30 seconds, or off, in Settings). **Undo** moves it back to Drafts if it hasn't gone yet.
-3. When the alarm fires, the mailbox hands the message to Cloudflare Email Service (`env.EMAIL.send`), from the mailbox's address and display name. On success it becomes `SENT` in the same thread, with the Message-ID Email Service returned, so replies to it thread correctly.
+3. When the alarm fires, the mailbox hands the message to Cloudflare Email Service (`env.EMAIL.send`), from the mailbox's address and display name. On success it becomes `SENT` in the same thread, with the Message-ID Email Service returned, so replies to it thread correctly. Email Service does not return the message it built, so the Worker rebuilds the raw MIME copy from what it sent and stores it in R2 for **Show original** and raw download. A send from an older version may have no raw copy; `/eml` rebuilds it.
 4. If Email Service refuses the message (unverified sender, suppressed recipient, too large…), it goes back to Drafts with the reason, and open tabs show it. Temporary failures (rate limits, delivery errors) are retried after 1, 5 and 15 minutes.
 
 Limits follow Email Service: 50 recipients, 32 attachments and 25 MB per message.
 
 A caller that supplies an `Idempotency-Key` (HTTP) or `idempotencyKey` (MCP) gets one send per key. The mailbox reserves the key in its SQLite database before sending, stores the response, and returns that response to a retry. An in-flight reservation answers `409`; a refused send releases the key so a corrected retry can go out. Reservations expire after 15 minutes and finished answers after 24 hours.
 
-A send by an API token goes through the same path, with one guard in front of it (`workers/mailbox/agent-send.ts`): if the mailbox's `agentSend` is `draft_only` it is refused; if it is `approve` and any recipient is outside `allowedRecipients`, the draft stays a draft and an `approvals` row is written instead of an `OUTBOX` label. A person approves it later, which calls the same send path. Approvals live in the mailbox's SQLite database and mirror the draft (editing one edits the draft), so there is no second copy to drift.
+A send by an API token goes through the same path, with one guard in front of it (`workers/mailbox/agent-send.ts`): if the mailbox's `agentSend` is `draft_only` it is refused; if it is `approve` and any recipient is outside `allowedRecipients`, the draft stays a draft and an `approvals` row is written instead of an `OUTBOX` label. A person approves it later, which calls the same send path. Approving re-checks the draft version and the attachment IDs inside the transaction that moves the draft to the Outbox, so a save that interleaves after the preview gets `409` and nothing is sent. Approvals live in the mailbox's SQLite database and mirror the draft (editing one edits the draft), so there is no second copy to drift.
 
 ## Open tracking
 
@@ -129,44 +137,58 @@ The numbers are approximate. Apple Mail Privacy Protection and Gmail's image pro
 
 ## Delivery ledger and click tracking
 
-Each mailbox keeps one append-only table, `delivery_events`, describing what happened to every outbound message. A row has an `email_id` (`messages.id`, not the RFC 5322 Message-ID), a `type` (`queued`, `sent`, `delivered`, `soft_bounced`, `bounced`, `rejected`, `failed`, `complained`, `opened`, `clicked`, `attachment_downloaded`), a `source` (`send`, `pixel`, `redirect`, `dsn`, `provider`), the recipient or URL when relevant, an error cause and detail, JSON metadata, `occurred_at` and an optional `dedupe_key`. The unique partial index on `dedupe_key` makes a redelivered provider event a no-op. `messages.delivery_status` caches the collapsed lifecycle so the Sent list needs no aggregate query; deleting a message deletes its events.
+Each mailbox keeps one append-only table, `delivery_events`, describing what happened to every outbound message. A row has an `email_id` (`messages.id`, not the RFC 5322 Message-ID), a `type` (`queued`, `sent`, `delivered`, `soft_bounced`, `bounced`, `rejected`, `failed`, `complained`, `opened`, `clicked`, `attachment_downloaded`), a `source` (`send`, `pixel`, `redirect`, `download`, `dsn`, `provider`), the recipient or URL when relevant, an error cause and detail, JSON metadata, `occurred_at` and an optional `dedupe_key`. The unique partial index on `dedupe_key` makes a redelivered provider event a no-op. `messages.delivery_status` caches the collapsed lifecycle so the Sent list needs no aggregate query; deleting a message deletes its events. Events are kept for 180 days.
 
-The vocabulary and `latestStatus()` live in `shared/delivery.ts`, shared by the Worker and the UI. The newest **terminal** outcome wins, so a late complaint overrides an earlier delivery while a `sent` or a soft bounce cannot downgrade a delivery. A new send attempt starts at its newest `queued` event, so retrying a failed message does not leave it looking failed. Engagement (`opened`, `clicked`) is recorded but never changes the status.
+The vocabulary and `latestStatus()` live in `shared/delivery.ts`, shared by the Worker and the UI. The newest **terminal** outcome wins, so a late complaint overrides an earlier delivery while a `sent` or a soft bounce cannot downgrade a delivery. A new send attempt starts at its newest `queued` event, so retrying a failed message does not leave it looking failed. Engagement (`opened`, `clicked`, `attachment_downloaded`) is recorded but never changes the status. A member who downloads an attachment from a sent message records one `attachment_downloaded` row with the `download` source; one row per message is enough, so repeat downloads do not grow the table.
 
-`MailboxDO.deliver` writes `queued` when a message enters OUTBOX, then `sent` with the provider Message-ID, or `failed` after the last attempt. A retryable failure writes `soft_bounced` and the alarm retries: that is a note about an attempt, not an outcome. Inbound delivery reports (`multipart/report; report-type=delivery-status`) are parsed in `workers/email/dsn.ts`; `5.x.x` becomes `bounced`, `4.x.x` becomes `soft_bounced`, and the report itself is still stored as ordinary mail. Matching is by the original Message-ID, best-effort.
+`MailboxDO.deliver` writes `queued` when a message enters OUTBOX, then `sent` with the provider Message-ID, or `failed` after the last attempt. A retryable failure writes `soft_bounced` and the alarm retries: that is a note about an attempt, not an outcome. Inbound delivery reports (`multipart/report; report-type=delivery-status`) are parsed in `workers/email/dsn.ts`; `5.x.x` becomes `bounced`, `4.x.x` becomes `soft_bounced`, and the report itself is still stored as ordinary mail. A report is untrusted input, so it can change the outcome only for a recipient this mailbox actually addressed. A report that names no recipient applies only when the original message had one. Matching is by the original Message-ID, best-effort.
 
 ## Provider delivery events
 
 Cloudflare Email Service publishes delivery events for the domains it sends
-from. The Worker consumes them from a queue that the operator creates and
-subscribes to the sending domains:
+from. The Worker consumes them from the queue named in `wrangler.jsonc`:
 
-- binding: `EMAIL_EVENTS`
-- queue: `cfw-mailbox-email-events`
-- events: `message.delivered`, `message.bounced`, `message.failed`,
-  `message.rejected`, `message.complained`
+```jsonc
+"queues": {
+  "consumers": [
+    { "queue": "cfw-mailbox-email-events", "max_batch_size": 20,
+      "max_retries": 5, "dead_letter_queue": "cfw-mailbox-email-events-dlq" }
+  ]
+}
+```
 
-A queue consumer maps the events to the ledger:
+That `queues.consumers` entry is the whole binding. The Worker's `queue()`
+handler reads the queue; there is no `EMAIL_EVENTS` Env binding and no producer
+binding in the Worker. The operator creates the queue and the dead-letter queue,
+and subscribes each sending domain to publish `message.delivered`,
+`message.bounced`, `message.failed`, `message.rejected`, `message.complained`
+and, optionally, `message.deferred`.
+
+The consumer (`workers/email/events.ts`) maps the events to the ledger:
 
 | Provider event | Ledger type |
 |---|---|
 | `message.delivered` | `delivered` |
-| `message.bounced` | `bounced` |
+| `message.bounced` | `bounced`, or `soft_bounced` when the bounce type says soft |
+| `message.deferred` | `soft_bounced` |
 | `message.failed` | `failed` |
 | `message.rejected` | `rejected` |
 | `message.complained` | `complained` |
 
-Each row uses the `provider` source. The consumer resolves the mailbox from the
-provider message ID that the send path stored on the sent copy, writes one
-`delivery_events` row and updates `messages.delivery_status` through the same
-`latestStatus()` rule as every other event. The provider event ID is the
-`dedupe_key`, so a redelivered event is a no-op. An event for an unknown
-message, or one that names no mailbox, is acknowledged and dropped.
+Each row uses the `provider` source. An event names only the provider's
+Message-ID, so the send path writes a mapping to the registry's
+`provider_messages` table before the ledger write; the consumer looks it up and
+gets the mailbox and internal message. That table keeps a row for 30 days. The
+consumer writes one `delivery_events` row and updates
+`messages.delivery_status` through the same `latestStatus()` rule as every other
+event. The provider event ID is the `dedupe_key`, so a redelivered event is a
+no-op. An event for an unmapped message is retried a few times and then
+acknowledged and dropped, so one bad event cannot block the queue.
 
 The queue is deployment state, not repository state: the operator creates it
 and owns the subscription. There is no new outbound host. A deployment without
-the subscription still records its own sends, inbound reports, opens and
-clicks; it just does not see the provider's terminal events.
+the subscription still records its own sends, inbound reports, opens, clicks and
+attachment downloads; it just does not see the provider's terminal events.
 
 When a tracked draft is sent, `buildEmail` adds the pixel and then wraps every absolute `http(s)` link in the HTML part as `/c/<mailbox>/<message>.<signature>?u=<encoded target>`. The token is an HMAC-SHA256 over `mailboxId|messageId|url`, so it cannot be reused for another link; `mailto:`, `#`, non-http(s) links and our own `/c/` and `/t/` routes are left alone. The public route verifies the token, rate-limits by IP, records a `clicked` event with the URL, and answers a `302` with `Referrer-Policy: no-referrer` and `Cache-Control: no-store`; an invalid token redirects to `/`, so the route is never an open redirect. A signed-in member following their own link is detected with the Access token and not counted. The wrapper is applied only to the outgoing HTML: stored drafts, the Sent copy and mbox exports keep the original links.
 
@@ -190,17 +212,17 @@ The admin page shows a readiness strip per domain, from `GET /api/admin/domains/
 
 ## Mailbox snapshots and restore
 
-A mailbox snapshot is self-contained and lives in R2 under `backups/<mailbox>/<backup>/`: `manifest.json` holds the mailbox's settings, user labels with colours, filters, blocked senders and saved contacts, and `messages.mbox` holds every message except drafts and the outbox. The mbox is the ordinary export format, so a snapshot restores even after the mailbox's Durable Object rows and message blobs are gone. `X-Mailbox-Labels` keeps each message's labels and `X-Mailbox-Received-At` keeps its original arrival time, which ordinary imports otherwise approximate from the `Date` header.
+A mailbox snapshot is self-contained and lives in R2 under `backups/<mailbox>/<backup>/`: `manifest.json` holds the mailbox's settings, user labels with colours, filters, blocked senders, saved contacts and each person's writing identity (`userIdentities`, from 1.0), and `messages.mbox` holds every message except drafts and the outbox. The mbox covers messages at or below the maximum `rowid` read when the snapshot starts, so a message that arrives during the multipart write is left for the next snapshot instead of landing half-captured. The mbox is the ordinary export format, so a snapshot restores even after the mailbox's Durable Object rows and message blobs are gone. `X-Mailbox-Labels` keeps each message's labels and `X-Mailbox-Received-At` keeps its original arrival time, which ordinary imports otherwise approximate from the `Date` header.
 
 `mailbox_backups` in the registry (migration v12) is the queue and the record. The `scheduled` Worker handler wakes every hour (`0 * * * *`); `enqueueScheduledBackups()` reads the deployment-wide settings from Advanced → Backups (enabled, UTC hour and retention) and queues one snapshot per mailbox only in the chosen hour, when its newest successful one is a day old. The registry alarm writes one snapshot per run, so a large mailbox cannot hold up the cron invocation or the rest of the queue. A manual **Back up now** enters the same queue; a mailbox has at most one queued or running snapshot, and a run interrupted for over an hour is marked failed so it can't block the mailbox forever. After each run, successful snapshots beyond the configured retention (14 by default) are removed, along with a few recent failures; their rows and both R2 objects are deleted.
 
 The mailbox writes the mbox through an R2 multipart upload in 8 MiB parts because R2's single `put` stream needs a known length; memory stays flat regardless of mailbox size. The registry alarm marks the row `done` with the message count and byte size, or `failed` with a short reason.
 
-A restore is an ordinary mbox import whose source is the snapshot (`imports.restore_id` and `imports.restore_manifest_key`, migration v22), so it reuses the batch/pause/resume/cursor machinery. Once the last message lands, `applyRestoreMetadata` puts the manifest back: user labels (creating missing ones and recolouring existing ones), filters with their old label IDs mapped to the restored ones, blocked senders, saved contacts and mailbox settings. A filter that already exists by query and actions is left alone; contacts merge by email address. Restore is a merge, never a replacement: messages are de-duplicated by Message-ID, mail newer than the snapshot stays, and restoring the same snapshot twice is harmless. The snapshot's mbox is never deleted by the import path (only a user's own uploaded file is), so a failed or cancelled restore doesn't destroy the backup.
+A restore is an ordinary mbox import whose source is the snapshot (`imports.restore_id` and `imports.restore_manifest_key`, migration v22), so it reuses the batch/pause/resume/cursor machinery. Once the last message lands, `applyRestoreMetadata` puts the manifest back: user labels (creating missing ones and recolouring existing ones), filters with their old label IDs mapped to the restored ones, blocked senders, saved contacts, mailbox settings and per-user identities (only the columns the manifest carries; older snapshots have none). A filter that already exists by query and actions is left alone; contacts merge by email address. Restore is a merge, never a replacement: messages are de-duplicated by Message-ID, mail newer than the snapshot stays, and restoring the same snapshot twice is harmless. It is additive for existing messages too: a restore does not rewind their read, star or label state, so a person who read or labelled old mail after the snapshot keeps that change. The snapshot's mbox is never deleted by the import path (only a user's own uploaded file is), so a failed or cancelled restore doesn't destroy the backup.
 
 ## Audit log
 
-`audit_log` (registry migration v10) is append-only and outlives the thing it names. A row records the actor's email, whether a person or an API token made the change (and which token), the target (a domain, mailbox ID, alias address, token ID, filter ID, snapshot ID…), small non-secret details, and the time. It covers every directory change (domains, mailboxes, aliases, members, tokens, webhooks), mailbox settings and retention runs, labels, filters, imports and exports, downloaded messages and attachments, webhook tests and delivery retries, snapshot creation/download/deletion and mailbox restores, and conversation assignments. Refused and failed admin requests are recorded by the API's error handler as `admin.denied` (403) or `admin.failed` (any other error on a mutating admin route), with the method, status and reason. Mail bodies, note bodies and secrets never go in it.
+`audit_log` (registry migration v10) is append-only and outlives the thing it names. A row records the actor's email, whether a person or an API token made the change (and which token), the target (a domain, mailbox ID, alias address, token ID, filter ID, snapshot ID…), small non-secret details, and the time. It covers every directory change (domains, mailboxes, aliases, members, tokens, webhooks), administrator grants and revocations, mailbox renames, mailbox settings and retention runs, labels, filters, imports and exports, downloaded messages and attachments, webhook tests and delivery retries, snapshot creation/download/deletion and mailbox restores, and conversation assignments. Refused and failed admin requests are recorded by the API's error handler as `admin.denied` (403) or `admin.failed` (any other error on a mutating admin route), with the method, status and reason. Mail bodies, note bodies and secrets never go in it.
 
 The log keeps the newest 5000 rows and prunes older ones on write. `GET /api/admin/audit` filters by action, actor, target, a free-text `q`, and a date range; the same filters feed `/api/admin/audit/export` as CSV or JSON. A failed audit write is logged and does not fail the action.
 
@@ -212,7 +234,7 @@ The payload is a small JSON envelope (`id`, `type`, `created_at`, `mailbox`, `da
 
 A cursor in Durable Object storage (`webhook:cursor`) records the last outbox ID handed to the directory. `flushWebhookEvents()` reads the rows after it, calls the registry's `enqueueWebhookEvents`, and only then advances the cursor; a failed call leaves the rows to be retried. It runs after an ingest and after a ledger write (through `ctx.waitUntil`, so mail handling never waits for a webhook), and from the mailbox's alarm. The same table feeds `GET /api/events`, which polls each chosen mailbox's `eventsSince()` and merges the results.
 
-The registry holds `webhook_endpoints` and `webhook_deliveries` (migration v6). An endpoint's signing secret is sealed with `ENCRYPTION_KEY` under `webhook:<id>`, so it is never stored in the clear and a ciphertext copied to another endpoint won't open. Fan-out matches enabled endpoints by event type and mailbox scope and inserts one pending delivery per endpoint; the unique `(endpoint_id, event_id)` index makes a retried fan-out harmless. The newest 100 deliveries per endpoint are kept.
+The registry holds `webhook_endpoints` and `webhook_deliveries` (migration v6). An endpoint's signing secret is sealed with `ENCRYPTION_KEY` under `webhook:<id>`, so it is never stored in the clear and a ciphertext copied to another endpoint won't open. Fan-out matches enabled endpoints by event type and mailbox scope and inserts one pending delivery per endpoint; the unique `(endpoint_id, event_id)` index makes a retried fan-out harmless. The newest 100 settled deliveries per endpoint are kept. Pruning removes only `success` and `failed` rows, so a burst of events can never delete work that has not been sent. A pending backlog above 1,000 rows is bounded by marking its oldest rows `failed` with the reason "Delivery backlog overflow"; a pending row is never dropped.
 
 `RegistryDO.alarm()` claims due deliveries (a short lease stops an alarm and a manual retry both sending), opens the secret, and POSTs the exact stored body with a 10-second timeout and `redirect: "manual"`. Headers are `X-Mailbox-Event`, `X-Mailbox-Delivery`, `X-Mailbox-Timestamp`, `X-Mailbox-Attempt` and `X-Mailbox-Signature`. A `2xx` succeeds; anything else is retried after 1 minute, 5 minutes, 30 minutes, 2 hours and 6 hours, then fails. The endpoint's consecutive-failure streak resets on success and turns the endpoint off after 20 failures spanning at least 12 hours. The transport is injectable (`workers/webhooks/transport.ts`), so tests never touch the network.
 

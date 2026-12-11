@@ -4,19 +4,23 @@ This page is the runbook for the 1.0 release and for upgrades inside the 1.x
 line. Use invented data for every drill. Never test a restore against a
 production mailbox.
 
+The 1.0 code, notes and documents are complete. The remaining work is on a real
+deployment: queue setup, a one-click deploy, a restore drill, an access review
+and a cost review.
+
 ## Release checklist
 
 1. Confirm `main` is green: isolation, version, lint, typecheck, unit tests,
    production build, build guard, demo build and end-to-end tests.
-2. Move the release notes under `## [1.0.0] - 2026-12-11` in
-   [CHANGELOG.md](../CHANGELOG.md). Keep the advisory anchor
-   `<a name="cfw-mailbox:security"></a>` only for a security fix or a mail-loss
-   fix.
-3. Set `1.0.0` in `package.json` and `shared/version.ts`.
+2. Confirm the newest CHANGELOG heading is `## [1.0.0] - 2026-12-11`, and that it
+   carries the advisory anchor `<a name="cfw-mailbox:security"></a>`. Keep the
+   anchor only for a security fix or a mail-loss fix.
+3. Confirm `1.0.0` in `package.json` and `shared/version.ts`, and run
+   `pnpm run check:version`.
 4. Confirm the docs match the build: [Deploying](deploying.md#delivery-events),
    [Development](development.md#releases), [MCP](mcp.md) and the API route table.
 5. Run the full check set locally.
-6. Commit the version and notes. Do not add an AI co-author.
+6. Commit any remaining change. Do not add an AI co-author.
 7. Tag the commit on `main` as `v1.0.0` and push the tag.
 8. Watch the `Release` workflow. It checks that the tag is on `main`, runs the
    full suite and publishes the matching CHANGELOG section.
@@ -25,6 +29,63 @@ production mailbox.
 
 The tag, `package.json`, `shared/version.ts` and the newest CHANGELOG heading
 must agree. `pnpm run check:version` fails the release if they do not.
+
+## What 1.0 completes
+
+These items are in the code and documented. They do not need a new decision,
+only the checks below.
+
+- **Version and notes.** `1.0.0` in `package.json` and `shared/version.ts`, the
+  `## [1.0.0]` section in [CHANGELOG.md](../CHANGELOG.md), and the version
+  guard in CI and the release workflow.
+- **Provider delivery events.** The Queue consumer, the registry
+  `provider_messages` map, the `deferred` mapping, dedupe by provider event ID
+  and the 30-day mapping retention. Setup is in
+  [Delivery events](deploying.md#delivery-events).
+- **Raw sent copy.** A sent message stores a rebuilt raw MIME copy for
+  **Show original** and raw download. `/eml` remains the fallback for older
+  sent mail.
+- **Administrators and people.** Registry admins (migration v14) with
+  `ADMIN_EMAILS` as the bootstrap, the admin **People** list, owner member
+  management, the last-owner guard and mailbox display-name editing.
+- **Per-person writing identity.** Mailbox migration v31 adds `user_identity`.
+  Signature, default From and alias identities are per user, with mailbox
+  settings as the fallback.
+- **Integrity fixes.** `Authentication-Results` authserv-id trust, content-hash
+  dedupe, webhook pruning that keeps pending rows, approval binding inside the
+  send transaction, DSN recipient checks, the internal import body limit, the
+  snapshot rowid cutoff and the 64 MB ZIP cap.
+- **Interface fixes.** Unified inbox context and refresh, draft conflict
+  recovery, the settings unsaved guard, compose focus handling, dialog prompts,
+  read/unread and bulk undo, mobile search options, reduced motion and the 404
+  link.
+- **Operations.** The release workflow, Dependabot, CodeQL, `pnpm audit --prod`
+  in CI and the build-secret guard.
+- **Documents.** [Privacy](../PRIVACY.md), [Contributing](../CONTRIBUTING.md),
+  [Support](../SUPPORT.md) and the 1.0 compatibility and out-of-scope lists.
+
+## Still needs a real deployment check
+
+Do these on a staging deployment before you announce 1.0. Record the result of
+each one.
+
+- **Queue setup.** Create `cfw-mailbox-email-events` and
+  `cfw-mailbox-email-events-dlq`, subscribe a sending domain, send a message and
+  confirm the ledger shows **Delivered**. Confirm a bounce or a complaint
+  arrives when you can produce one. Confirm no message sits in the dead-letter
+  queue.
+- **One-click deploy.** Run the button on a fresh account and follow the
+  checklist below. The button forks, creates R2 and the Durable Objects, and
+  prompts for the secrets.
+- **Restore drill.** Follow [Backup and restore drill](#backup-and-restore-drill)
+  on staging. Confirm the snapshot returns missing mail, keeps newer mail and
+  does not reset the read, star or label state of messages that already exist.
+- **Access review.** Confirm one hostname, Access on every route, a Bypass
+  policy for `/t/*` and `/c/*` only, and the intended `ADMIN_EMAILS` and
+  registry admins. Remove people and tokens that no longer need access.
+- **Cost review.** Check [Plans and cost](deploying.md#plans-and-cost) against
+  the account's real usage: Workers Paid for sends to arbitrary recipients, R2
+  storage and operations, Durable Objects, Access seats and queue operations.
 
 ## Upgrade runbook
 
@@ -90,9 +151,10 @@ deployment with invented mail.
 2. Send and receive five messages with labels, stars, a contact and a filter.
 3. Export the directory JSON.
 4. Take a snapshot and download its ZIP.
-5. Delete one message and change one label.
-6. Restore the snapshot. Confirm the deleted message returns and the label is
-   back.
+5. Delete one message, add a label to another, and mark a third unread.
+6. Restore the snapshot. Confirm the deleted message returns with its labels.
+   Confirm the message you labelled keeps the newer label and the one you marked
+   unread stays unread: a restore is additive and must not rewind their state.
 7. Restore the directory into a fresh staging deployment with a dry run first.
    Confirm the counts and that no existing row is overwritten.
 8. Open the ZIP. Confirm `manifest.json` and `messages.mbox` are present and
@@ -134,8 +196,9 @@ Use a fresh account or a staging account. Replace addresses with your own.
    arrives in the Inbox with a body and no broken images.
 8. Send a reply from the app to an address you control; confirm it arrives and
    Sent shows **Sent**, then **Delivered** when provider events are subscribed.
-9. Create the `cfw-mailbox-email-events` queue and subscribe the sending domain.
-   Send again and confirm the delivery event reaches the ledger.
+9. Create the `cfw-mailbox-email-events` queue and the
+   `cfw-mailbox-email-events-dlq` dead-letter queue, and subscribe the sending
+   domain. Send again and confirm the delivery event reaches the ledger.
 10. Create an API token with `mail:read`. Call `/api/me` and `/mcp` with it.
 11. Create a webhook endpoint and use **Send test**; confirm a `2xx`.
 12. Take a snapshot, download it and restore it into a test mailbox.

@@ -17,7 +17,7 @@ const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url),
 const source = readFileSync(new URL("../shared/version.ts", import.meta.url), "utf8");
 const changelog = readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8");
 const constant = /export const APP_VERSION = "([^"]+)"/.exec(source)?.[1] ?? null;
-const heading = /^## \[(\d+\.\d+\.\d+)\]/.exec(changelog)?.[1] ?? null;
+const heading = /^## \[(\d+\.\d+\.\d+)\]/m.exec(changelog)?.[1] ?? null;
 
 if (!/^\d+\.\d+\.\d+/.test(pkg.version ?? "")) fail(`package.json has no release version (got ${JSON.stringify(pkg.version)})`);
 if (constant === null) fail("shared/version.ts does not export APP_VERSION");

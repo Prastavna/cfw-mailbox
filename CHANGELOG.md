@@ -11,6 +11,130 @@ what survives into the release feed; the panel looks for `cfw-mailbox:security`
 in it. The dot beside Advanced turns red and the panel calls it a security
 update. Use it sparingly: an advisory is the reason someone updates on a Sunday.
 
+## [1.0.0] - 2026-12-11
+
+<a name="cfw-mailbox:security"></a>
+
+1.0 is the first supported release. It adds provider delivery events, a writing
+identity for each person, registry-backed administrators and a People directory,
+and closes the integrity gaps found during the release review.
+
+### Delivery and sending
+
+- **Provider delivery events.** The Worker consumes Cloudflare Email Service
+  events from a Queue. `delivered`, `bounced`, `failed`, `rejected` and
+  `complained` update the delivery ledger, and `deferred` is recorded as a
+  temporary bounce. Each event names only the provider Message-ID, so the
+  registry's `provider_messages` map resolves it to the mailbox and message. The
+  map keeps a row for 30 days, and delivery events are pruned after 180 days.
+  The operator creates the queue, the dead-letter queue and the domain
+  subscription ([Deploying](docs/deploying.md#delivery-events)).
+- **Raw sent copy.** A sent message now keeps a rebuilt raw MIME copy for
+  **Show original** and raw download. Email Service does not return the message
+  it built, so the Worker rebuilds it from what it sent. Sent mail from an
+  older version may still have no raw copy; use `/eml` instead.
+- **Attachment downloads count as engagement.** When a member downloads an
+  attachment from a sent message, the ledger records one
+  `attachment_downloaded` event with the `download` source. Repeat downloads do
+  not add rows.
+
+### People and permissions
+
+- **Per-person writing identity.** The signature, default From and alias
+  identities now belong to each person, not to the shared mailbox. Settings
+  shows your own values. A person without a row falls back to the mailbox
+  settings, so existing mailboxes keep their current behaviour. All other
+  settings stay shared.
+- **Registry-backed administrators.** A new `admins` table holds extra
+  administrators. `ADMIN_EMAILS` remains the bootstrap and the app cannot revoke
+  it. Administrators are global: they manage every domain, mailbox and member.
+- **People directory.** `/admin` gains a **People** section. It lists everyone
+  with a mailbox role, an administrator entry, an API token or personal
+  settings. An administrator can grant or revoke administrator access there. An
+  `ADMIN_EMAILS` entry carries a label and no revoke button.
+- **Owner member management.** A mailbox owner adds, changes and removes members
+  in Settings → **People with access**. The last owner cannot be removed or
+  demoted; the API answers `409`.
+- **Mailbox display names.** *Manage mailboxes* can rename a mailbox. The new
+  name is used on mail sent from it and in the mailbox list.
+
+### Security and integrity
+
+- **`Authentication-Results` is trusted only from the receiving server.** The
+  spam check reads the verdict from the header whose authserv-id matches
+  Cloudflare's. A sender's own `Authentication-Results` header no longer
+  affects the decision.
+- **Content-hash dedupe.** A repeated Message-ID now needs the same content hash
+  to count as a redelivery. A distinct message that reuses a Message-ID is
+  stored. Imports stay Message-ID-deduplicated.
+- **The webhook backlog cannot drop work.** Pruning keeps only settled rows. A
+  pending backlog above 1,000 rows is marked `failed` with a visible reason,
+  never deleted.
+- **An approval is bound inside the send transaction.** The approver's draft
+  version and attachment IDs are checked again in the transaction that moves
+  the draft to the Outbox. A save that interleaves cannot substitute content.
+- **A delivery report must name a recipient of the message.** Only an address
+  this mailbox sent to can change the outcome. A report with no recipient
+  applies only when the message had one recipient.
+- **The internal import endpoint reads a real body.** `/internal/import`
+  enforces a 30 MB cap by reading the body once, so a chunked request with no
+  length cannot exceed it.
+- **A snapshot has a rowid cutoff.** A snapshot covers messages at or below the
+  newest rowid when it starts. Mail that arrives during the write does not land
+  half-in.
+- **The import ZIP cap is 64 MB.** It was 100 MB, which left too little memory
+  for inflation inside a Worker.
+- **Each mailbox has a soft R2 budget.** Settings shows message bytes against
+  50 GB and warns when the share is high. Nothing is refused at that size. The
+  hard stop remains the Durable Object database limit.
+
+### Interface
+
+- **The unified inbox keeps context and updates.** A conversation opened from
+  **All mailboxes** returns there with its folder and search intact. The page
+  refreshes while it is visible.
+- **A draft conflict can be recovered.** The composer says **Draft changed
+  elsewhere** and offers **Resolve**: keep this copy, or load the newer one.
+- **Settings warns about unsaved changes.** Leaving a tab with edits asks first.
+- **Compose is a real modal.** Focus stays inside, the window sets `aria-modal`,
+  and focus returns where it was. A minimized window does not hold focus.
+- **Prompts are dialogs.** Insert link, send without a subject or text, and the
+  other prompts no longer use `window.prompt` or `window.confirm`.
+- **Read/unread and bulk changes have undo.** Marking conversations read or
+  unread shows a toast with **Undo**. Bulk label changes return the server's
+  change records, so undo restores the previous labels.
+- **Search options work on a phone.** The options panel opens on small screens
+  instead of hiding.
+- **Reduced motion is respected.** Transitions and animations stop when the
+  system asks for reduced motion.
+- **A 404 page links back.** A missing page offers a link to the mailbox.
+
+### Operations and docs
+
+- **Release workflow.** A `v*` tag on `main` runs the full check set and
+  publishes the matching CHANGELOG section as the GitHub release.
+- **Dependabot** keeps npm packages and GitHub Actions current each week, and
+  **CodeQL** analyzes JavaScript and TypeScript on every push, pull request and
+  a weekly schedule.
+- **CI audits production dependencies** with `pnpm audit --prod`.
+- **A build-secret guard** removes known secret files from the build and fails
+  if one remains, so a deploy cannot upload `.dev.vars` or a key.
+- **New documents:** [Privacy](PRIVACY.md), [Contributing](CONTRIBUTING.md) and
+  [Support](SUPPORT.md), plus issue and pull-request templates.
+- **1.0 compatibility.** Within 1.x the HTTP API, MCP tools and stored data keep
+  their shape. README and [Release 1.0](docs/release-1.0.md) list the out-of-scope
+  gaps: IMAP, SMTP, JMAP, PGP, S/MIME, CardDAV, CalDAV and localization.
+
+### Note
+
+- Mailbox migrations run through **v31**, and the registry through **v14**.
+  Upgrading applies them on first use; there is no manual step.
+- Queue setup is optional. Without it the app still records its own sends,
+  inbound reports, opens, clicks and attachment downloads, but it does not hear
+  the provider's terminal events.
+- `ADMIN_EMAILS` remains the bootstrap administrator list. The app cannot
+  revoke it.
+
 ## [0.4.0] - 2026-12-06
 
 <a name="cfw-mailbox:security"></a>
