@@ -25,6 +25,10 @@ const ACCESS_RECHECK_MS = 30_000;
 const LIFETIME_MS = 4 * 60_000;
 /** Events per stream before closing and letting the client reconnect. */
 const MAX_EVENTS = 2_000;
+/** Open streams one identity may hold; each costs Durable Object polls. */
+const MAX_STREAMS_PER_IDENTITY = 3;
+/** A lease a little longer than the stream, in case it ends without releasing. */
+const STREAM_LEASE_MS = LIFETIME_MS + 60_000;
 /** Rows requested from one mailbox per poll. */
 const BATCH = 200;
 /** Stop writing if the client has stopped reading and this much is buffered. */
@@ -95,11 +99,24 @@ eventRoutes.get("/", async (c) => {
 	const watched = await watchedMailboxes(c);
 	const identity = c.get("identity");
 	const isAdmin = await isAdminForMailboxes(c.env, identity);
+	const registry = getRegistry(c.env);
+	const leaseId = crypto.randomUUID();
+	// One long request polls every watched mailbox for minutes; bound how many
+	// such requests one identity can hold at once.
+	if (!(await registry.acquireEventStream(identity.email, leaseId, STREAM_LEASE_MS, MAX_STREAMS_PER_IDENTITY))) {
+		throw new HttpError(429, "Too many live event streams. Close another tab and try again.");
+	}
 	const cursors = parseCursors(lastEventId);
 	// Every watched mailbox starts at its own cursor, or at `since`.
 	for (const id of watched) if (!cursors.has(id)) cursors.set(id, Math.trunc(since));
 
 	let closed = false;
+	let released = false;
+	const release = async () => {
+		if (released) return;
+		released = true;
+		await registry.releaseEventStream(leaseId).catch(() => {});
+	};
 	const stream = new ReadableStream<Uint8Array>({
 		async start(controller) {
 			const write = (text: string): boolean => {
@@ -185,10 +202,12 @@ eventRoutes.get("/", async (c) => {
 						// Already closed by the client.
 					}
 				}
+				await release();
 			}
 		},
 		cancel() {
 			closed = true;
+			return release();
 		},
 	});
 

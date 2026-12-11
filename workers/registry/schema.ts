@@ -238,6 +238,18 @@ export const deletedMailboxes = sqliteTable(
  * append-only: an entry outlives the domain, mailbox or member it names, so the
  * log still explains a removal after the thing is gone.
  */
+/** One open SSE stream. A short lease bounds concurrent streams per person. */
+export const eventStreams = sqliteTable(
+	"event_streams",
+	{
+		id: text("id").primaryKey(),
+		userEmail: text("user_email").notNull(),
+		createdAt: integer("created_at").notNull(),
+		expiresAt: integer("expires_at").notNull(),
+	},
+	(t) => [index("idx_event_streams_user").on(t.userEmail)],
+);
+
 export const auditLog = sqliteTable(
 	"audit_log",
 	{
@@ -575,6 +587,21 @@ export const REGISTRY_MIGRATIONS: readonly Migration[] = [
 			-- one budget: pruning drops refusals first and directory changes last.
 			ALTER TABLE audit_log ADD COLUMN category TEXT NOT NULL DEFAULT 'directory';
 			CREATE INDEX idx_audit_category_created ON audit_log(category, created_at);
+		`,
+	},
+	{
+		version: 17,
+		name: "event stream leases",
+		sql: `
+			-- One row per open event stream. A caller holds at most a few, and a
+			-- stream that never releases its row expires on its own.
+			CREATE TABLE event_streams (
+				id TEXT PRIMARY KEY,
+				user_email TEXT NOT NULL,
+				created_at INTEGER NOT NULL,
+				expires_at INTEGER NOT NULL
+			);
+			CREATE INDEX idx_event_streams_user ON event_streams(user_email);
 		`,
 	},
 ];

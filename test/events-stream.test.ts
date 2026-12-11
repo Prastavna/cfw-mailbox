@@ -134,6 +134,19 @@ describe("the event stream", () => {
 		expect(response.status).toBe(403);
 	});
 
+	it("caps how many live streams one identity holds", async () => {
+		const mailbox = await makeMailbox();
+		const controllers = Array.from({ length: 3 }, () => new AbortController());
+		const open = await Promise.all(
+			controllers.map((controller) => call(`/api/events?mailbox=${mailbox.id}`, { signal: controller.signal })),
+		);
+		expect(open.map((response) => response.status)).toEqual([200, 200, 200]);
+
+		const fourth = await call(`/api/events?mailbox=${mailbox.id}`);
+		expect(fourth.status).toBe(429);
+		for (const controller of controllers) controller.abort();
+	});
+
 	it("rejects an invalid cursor", async () => {
 		const mailbox = await makeMailbox();
 		expect((await call(`/api/events?mailbox=${mailbox.id}&since=nope`)).status).toBe(400);

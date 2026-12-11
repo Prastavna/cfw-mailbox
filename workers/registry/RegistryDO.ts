@@ -64,6 +64,7 @@ import {
 	auditLog,
 	deletedMailboxes,
 	domains,
+	eventStreams,
 	mailboxBackups,
 	mailboxes,
 	mailboxMembers,
@@ -284,6 +285,26 @@ export class RegistryDO extends DurableObject<Env> {
 			createdAt: row.createdAt,
 		}));
 		return entries;
+	}
+
+	// ---- Event stream leases ---------------------------------------------
+
+	/**
+	 * Takes one of a person's few concurrent-stream slots. Expired leases are
+	 * swept first, so a stream that ended without releasing cannot block forever.
+	 */
+	async acquireEventStream(rawEmail: string, id: string, ttlMs: number, limit: number): Promise<boolean> {
+		const email = normalizeAddress(rawEmail);
+		const now = Date.now();
+		this.db.delete(eventStreams).where(lt(eventStreams.expiresAt, now)).run();
+		const open = this.db.select({ n: sql<number>`count(*)` }).from(eventStreams).where(eq(eventStreams.userEmail, email)).get()?.n ?? 0;
+		if (open >= limit) return false;
+		this.db.insert(eventStreams).values({ id, userEmail: email, createdAt: now, expiresAt: now + ttlMs }).run();
+		return true;
+	}
+
+	async releaseEventStream(id: string): Promise<void> {
+		this.db.delete(eventStreams).where(eq(eventStreams.id, id)).run();
 	}
 
 	// ---- Mailbox snapshots -----------------------------------------------
