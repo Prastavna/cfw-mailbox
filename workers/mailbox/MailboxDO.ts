@@ -69,7 +69,7 @@ import type {
 } from "../../shared/api";
 import type { MimeSource } from "../email/mime";
 import { buildEmail, buildRawMime, describeSendError, normalizeMessageId, type OutgoingMessage, referencesHeader, transport } from "../email/outbound";
-import { htmlToText, isNoReplyAddress, isReplySubject, makeSnippet, normalizeSubject, parseMessage, type ParsedMessage } from "../email/parse";
+import { htmlToText, isReplySubject, makeSnippet, normalizeSubject, parseMessage, type ParsedMessage } from "../email/parse";
 import {
 	emailEntryName,
 	inflateZipEntry,
@@ -157,6 +157,8 @@ export interface IngestInput {
 	 * reply; the Screener no longer trusts these sender-written headers.
 	 */
 	automated?: boolean;
+	/** A multipart/report delivery status notification, which is not first-contact mail. */
+	deliveryReport?: boolean;
 	/**
 	 * Mail copied from another server (an import). It is stored like any other
 	 * message but never emits a `message.received` webhook. `importMessage`
@@ -816,6 +818,7 @@ export class MailboxDO extends DurableObject<Env> {
 			let screened = false;
 			if (!filedAsSpam && input.labelIds.includes(SystemLabel.INBOX) && this.shouldScreen(input, own, senderIsLocal, screening)) {
 				this.sql.exec("DELETE FROM message_labels WHERE message_id = ? AND label_id = 'INBOX'", input.id);
+				this.sql.exec("UPDATE messages SET screened_at = ? WHERE id = ?", input.receivedAt, input.id);
 				this.sql.exec(
 					"INSERT OR IGNORE INTO message_labels (message_id, label_id, added_at) VALUES (?, 'SCREENER', ?)",
 					input.id,
@@ -1667,17 +1670,19 @@ export class MailboxDO extends DurableObject<Env> {
 			 WHERE m.thread_id = ?`,
 			threadId,
 		);
-		// A screened reply may join a conversation that already has visible mail
-		// (for example a new sender replying inside an existing thread). The
-		// quarantine label must not hide that whole conversation from Inbox, All
-		// Mail or search; the screened message itself stays in the Screener backlog.
+		// A screened message can join a conversation that already has visible mail
+		// (for example a stranger replying inside an existing thread). Its quarantine
+		// labels must not hide the whole conversation from All Mail, search or its
+		// folder, so keep only labels a non-screened message also carries.
 		this.sql.exec(
 			`DELETE FROM thread_labels
-			 WHERE thread_id = ?1 AND label_id = 'SCREENER'
-			   AND EXISTS (
-				SELECT 1 FROM message_labels ml
-				JOIN messages m ON m.id = ml.message_id
-				WHERE m.thread_id = ?1 AND ml.label_id IN ('INBOX', 'SENT')
+			 WHERE thread_id = ?1
+			   AND label_id IN ('SCREENER', 'SPAM')
+			   AND EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = ?1 AND m.screened_at IS NULL)
+			   AND NOT EXISTS (
+					SELECT 1 FROM message_labels ml
+					JOIN messages m ON m.id = ml.message_id
+					WHERE m.thread_id = ?1 AND m.screened_at IS NULL AND ml.label_id = thread_labels.label_id
 			   )`,
 			threadId,
 		);
@@ -5567,12 +5572,16 @@ export class MailboxDO extends DurableObject<Env> {
 		// exemption. `automated` still decides the RFC 3834 vacation reply.
 		if (input.imported || !enabled) return false;
 		const sender = normalizeAddress(input.from.address);
-		if (!sender || isNoReplyAddress(sender)) return false;
-		if (own && (sender === normalizeAddress(own.address) || own.aliases.some((alias) => normalizeAddress(alias) === sender))) {
+		if (!sender) return true;
+		// A delivery report from a stranger still needs no decision from the owner.
+		if (input.deliveryReport) return false;
+		// The sender writes the From header. The mailbox's own addresses, aliases
+		// and local mailboxes are an exemption only when the edge authenticated it.
+		const authenticated = input.authResults?.dmarc === "pass";
+		if (authenticated && own && (sender === normalizeAddress(own.address) || own.aliases.some((alias) => normalizeAddress(alias) === sender))) {
 			return false;
 		}
-		// Local mail on this deployment is never screened.
-		if (senderIsLocal) return false;
+		if (authenticated && senderIsLocal) return false;
 		// A saved contact, or anyone this mailbox has written to.
 		if (this.sql.exec("SELECT 1 FROM address_book_emails WHERE address = ? LIMIT 1", sender).toArray().length > 0) return false;
 		const contact = this.sql.exec<{ sent_count: number }>("SELECT sent_count FROM contacts WHERE address = ?", sender).toArray()[0];

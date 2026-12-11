@@ -727,4 +727,14 @@ export const MAILBOX_MIGRATIONS: readonly Migration[] = [
 			   AND json_extract(actions, '$.forwardTo') IS NOT NULL;
 		`,
 	},
+	{
+		version: 33,
+		name: "screened message origin",
+		sql: `
+			-- Remembers that a message was held by the Screener even after it is
+			-- allowed or blocked, so a thread with visible mail stays visible.
+			ALTER TABLE messages ADD COLUMN screened_at INTEGER;
+			CREATE INDEX idx_messages_thread_screened ON messages(thread_id, screened_at);
+		`,
+	},
 ];

@@ -141,6 +141,30 @@ describe("first-contact screening", () => {
 		expect(await search("Project")).toContain("Project");
 	});
 
+	it("keeps an archived conversation visible when a screened reply is blocked", async () => {
+		const { api, deliver, subjects, search, decide } = await setup();
+		await deliver({ subject: "Archive", messageId: "arch1@outside.test", from: "Known <known@outside.test>" });
+		const thread = (await get<ThreadPage>(`${api}/threads?label=ALL`)).threads[0]!;
+		expect((await send(`${api}/threads/modify`, { threadIds: [thread.id], removeLabelIds: ["INBOX"] })).status).toBe(200);
+		expect(await subjects("INBOX")).toEqual([]);
+
+		expect((await patchSettings(api, { screener: true })).status).toBe(200);
+		await deliver({
+			subject: "Re: Archive",
+			messageId: "arch2@outside.test",
+			inReplyTo: "arch1@outside.test",
+			from: "Stranger <stranger@outside.test>",
+		});
+		expect(await subjects("ALL")).toContain("Archive");
+		expect(await search("Archive")).toContain("Archive");
+
+		// Block moves only the quarantined message; the owner's conversation stays put.
+		expect((await decide("stranger@outside.test", "block")).status).toBe(200);
+		expect(await subjects("ALL")).toContain("Archive");
+		expect(await subjects("SPAM")).not.toContain("Archive");
+		expect(await search("Archive")).toContain("Archive");
+	});
+
 	it("treats a saved contact, someone you have written to, and an existing thread as known", async () => {
 		const { api, deliver, subjects } = await setup(true);
 
@@ -181,13 +205,27 @@ describe("first-contact screening", () => {
 		expect(await subjects("TRASH")).toContain("Filtered away");
 	});
 
-	it("does not screen a local mailbox on this deployment", async () => {
+	it("does not screen an authenticated local mailbox on this deployment", async () => {
 		const { deliver, subjects } = await setup(true);
 		const local = await makeMailbox();
-		await deliver({ subject: "Local mail", messageId: "local1@outside.test", from: `Local <${local.address}>` });
+		await deliver({
+			subject: "Local mail",
+			messageId: "local1@outside.test",
+			from: `Local <${local.address}>`,
+			extraHeaders: ["Authentication-Results: mx.cloudflare.net; dmarc=pass"],
+		});
 
 		expect(await subjects("INBOX")).toEqual(["Local mail"]);
 		expect(await subjects("SCREENER")).toEqual([]);
+	});
+
+	it("screens a spoofed local address that the edge did not authenticate", async () => {
+		const { deliver, subjects } = await setup(true);
+		const local = await makeMailbox();
+		await deliver({ subject: "Spoofed local", messageId: "local2@outside.test", from: `Local <${local.address}>` });
+
+		expect(await subjects("INBOX")).toEqual([]);
+		expect(await subjects("SCREENER")).toEqual(["Spoofed local"]);
 	});
 });
 

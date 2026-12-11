@@ -129,6 +129,7 @@ export async function handleInbound(message: InboundMessage, env: Env, ctx?: Pic
 			labelIds: [SystemLabel.INBOX, SystemLabel.UNREAD],
 			deliveredTo: resolved.deliveredTo,
 			automated: parsed.automated,
+			deliveryReport: parsed.deliveryReport,
 		};
 
 		const result = await mailbox.ingest(input);
