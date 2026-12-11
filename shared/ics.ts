@@ -126,7 +126,7 @@ const MAX_ZONE_PARTS = 6;
 /** Bounds the memo, so untrusted files cannot grow it without limit. */
 const MAX_ZONE_CACHE = 200;
 const zoneCache = new Map<string, string | null>();
-const ZONE_NAME = /^[A-Za-z][A-Za-z0-9_+\-]*(?:\/[A-Za-z0-9_+\-]+)*$/;
+const ZONE_NAME = /^[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)*$/;
 
 /** A timezone name from the file, accepting Tzfile paths some clients emit. */
 function ianaZone(raw: string): string | null {
