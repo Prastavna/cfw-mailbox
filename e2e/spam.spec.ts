@@ -1,7 +1,7 @@
 import { deliver, expect, openMailbox, openMoreFolders, row, sidebar, test, toast } from "./fixtures";
 
-const FAILED = ["Authentication-Results: mx.test; spf=fail; dkim=none; dmarc=fail"];
-const PASSED = ["Authentication-Results: mx.test; spf=pass; dkim=pass; dmarc=pass"];
+const FAILED = ["Authentication-Results: mx.cloudflare.net; spf=fail; dkim=none; dmarc=fail"];
+const PASSED = ["Authentication-Results: mx.cloudflare.net; spf=pass; dkim=pass; dmarc=pass"];
 
 test("unverified mail goes to Spam with a warning, and the sender can be blocked", async ({ page, request, mailbox }) => {
 	await deliver(request, mailbox, { subject: "Phish", messageId: "spam-1@sender.test", extraHeaders: FAILED });

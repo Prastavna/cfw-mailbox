@@ -18,7 +18,7 @@ test("write, undo send, send, and find it in Sent", async ({ page, request, mail
 	await page.keyboard.type("up");
 	await expect(window.getByText("Draft saved")).toBeVisible({ timeout: 10_000 });
 
-	await window.locator("input[type=file]").setInputFiles({ name: "q3.csv", mimeType: "text/csv", buffer: Buffer.from("q,v\n3,42\n") });
+	await window.locator("input[type=file][multiple]").setInputFiles({ name: "q3.csv", mimeType: "text/csv", buffer: Buffer.from("q,v\n3,42\n") });
 	await expect(window.getByText("q3.csv")).toBeVisible();
 	await expect(window.getByText("Uploading…")).toBeHidden();
 

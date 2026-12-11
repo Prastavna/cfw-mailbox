@@ -15,6 +15,7 @@ describe("GET /api/admin/jobs", () => {
 	it("reports bounded queue counts and the newest failed rows", async () => {
 		const mb = await makeMailbox();
 		const registry = getRegistry(env);
+		await registry.pauseWebhookDeliveries(true);
 		const now = Date.now();
 
 		const backup = await registry.enqueueMailboxBackup({ mailboxId: mb.id, trigger: "manual", createdBy: TEST_ADMIN });
@@ -119,6 +120,7 @@ describe("GET /api/admin/jobs", () => {
 
 		expect(jobs.webhooks.counts).toEqual({ pending: 1, failed: 1 });
 		expect(jobs.webhooks.failed[0]).toMatchObject({ endpointId: endpoint.id, endpointName: "Ops hook", error: "Timed out" });
+		await registry.pauseWebhookDeliveries(false);
 	});
 
 	it("bounds the mailbox scan instead of walking every mailbox", async () => {
