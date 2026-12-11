@@ -1140,12 +1140,15 @@ export class RegistryDO extends DurableObject<Env> {
 	}
 
 	async removeMember(mailboxId: string, rawEmail: string): Promise<Result<null>> {
+		const email = normalizeAddress(rawEmail);
 		const deleted = this.db
 			.delete(mailboxMembers)
-			.where(and(eq(mailboxMembers.mailboxId, mailboxId), eq(mailboxMembers.userEmail, normalizeAddress(rawEmail))))
+			.where(and(eq(mailboxMembers.mailboxId, mailboxId), eq(mailboxMembers.userEmail, email)))
 			.returning()
 			.get();
-		return deleted ? ok(null) : { ok: false, code: "not_found", message: "Member not found" };
+		if (!deleted) return { ok: false, code: "not_found", message: "Member not found" };
+		this.reconcileWebhooksFor(email);
+		return ok(null);
 	}
 
 	/** Mailboxes a user may open. Admins see every mailbox, as owner. */
@@ -1341,6 +1344,8 @@ export class RegistryDO extends DurableObject<Env> {
 			.where(and(eq(apiTokens.id, id), sql`${apiTokens.revokedAt} IS NULL`))
 			.returning()
 			.get();
+		// An endpoint created through this token is re-scoped with the person it acts for.
+		if (row) this.reconcileWebhooksFor(row.userEmail);
 		return !!row;
 	}
 
@@ -1589,6 +1594,49 @@ export class RegistryDO extends DurableObject<Env> {
 
 	// ---- Webhook fan-out and delivery --------------------------------------
 
+	/** A person's current role in one mailbox, including the admin override. */
+	private mailboxRoleOf(mailboxId: string, rawEmail: string): MailboxRole | null {
+		const email = normalizeAddress(rawEmail);
+		if (adminEmails(this.env).has(email)) return "owner";
+		if (this.db.select({ email: admins.email }).from(admins).where(eq(admins.email, email)).get()) return "owner";
+		const row = this.db
+			.select({ role: mailboxMembers.role })
+			.from(mailboxMembers)
+			.where(and(eq(mailboxMembers.mailboxId, mailboxId), eq(mailboxMembers.userEmail, email)))
+			.get();
+		return row?.role ?? null;
+	}
+
+	/**
+	 * Drops mailbox IDs the endpoint's creator can no longer reach, and disables
+	 * the endpoint when none are left. Called after a member removal or token
+	 * revocation. Delivery also re-checks the role on every event.
+	 */
+	private reconcileWebhooksFor(rawEmail: string): void {
+		const email = normalizeAddress(rawEmail);
+		const endpoints = this.db
+			.select()
+			.from(webhookEndpoints)
+			.where(and(eq(webhookEndpoints.enabled, true), eq(webhookEndpoints.createdBy, email)))
+			.all();
+		for (const endpoint of endpoints) {
+			const scope = JSON.parse(endpoint.mailboxIds) as string[];
+			// An empty list means every mailbox; delivery still checks the role.
+			if (!scope.length) continue;
+			const kept = scope.filter((id) => this.mailboxRoleOf(id, email));
+			if (kept.length === scope.length) continue;
+			if (kept.length === 0) {
+				this.db.update(webhookEndpoints).set({ enabled: false }).where(eq(webhookEndpoints.id, endpoint.id)).run();
+				continue;
+			}
+			this.db
+				.update(webhookEndpoints)
+				.set({ mailboxIds: JSON.stringify(kept) })
+				.where(eq(webhookEndpoints.id, endpoint.id))
+				.run();
+		}
+	}
+
 	/**
 	 * Turns events from one mailbox into pending deliveries for every enabled
 	 * endpoint that wants that type and covers the mailbox. The unique
@@ -1605,6 +1653,9 @@ export class RegistryDO extends DurableObject<Env> {
 				const wanted = new Set(JSON.parse(endpoint.events) as WebhookEventType[]);
 				const scope = JSON.parse(endpoint.mailboxIds) as string[];
 				if (scope.length && !scope.includes(mailboxId)) continue;
+				// The endpoint acts for the person who created it. If that person
+				// has lost their role, their hook stops receiving this mailbox.
+				if (!this.mailboxRoleOf(mailboxId, endpoint.createdBy)) continue;
 				for (const event of events) {
 					if (!wanted.has(event.type)) continue;
 					const inserted = this.db

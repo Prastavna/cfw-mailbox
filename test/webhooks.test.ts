@@ -377,6 +377,37 @@ describe("fan-out and delivery", () => {
 		expect(await registry.listWebhookDeliveries(disabled.endpoint.id)).toHaveLength(0);
 	});
 
+	it("re-checks the token person's role when subscribing and when delivering", async () => {
+		const mine = await makeMailbox();
+		const other = await makeMailbox();
+		const person = `member-${crypto.randomUUID().slice(0, 8)}@example.test`;
+		await getRegistry(env).setMember(mine.id, person, "member");
+		const tokenRes = await send("/api/tokens", { name: "Ops token", email: person, scopes: ["webhooks:manage"] });
+		expect(tokenRes.status).toBe(201);
+		const token = (await tokenRes.json<CreateApiTokenResponse>()).token;
+		const auth = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+		const body = (ids: string[]) =>
+			JSON.stringify({
+				name: "Ops hook",
+				url: "https://hooks.example.test/ops",
+				events: ["message.received"],
+				mailboxIds: ids,
+			});
+
+		// A mailbox the person has no role in is not confirmed, even to a token.
+		expect((await call("/api/webhooks", { method: "POST", headers: auth, body: body([other.id]) })).status).toBe(404);
+		const created = await call("/api/webhooks", { method: "POST", headers: auth, body: body([mine.id]) });
+		expect(created.status).toBe(201);
+		const id = (await created.json<CreateWebhookResponse>()).endpoint.id;
+
+		// Losing the mailbox disables the endpoint, and delivery checks the role again.
+		await getRegistry(env).removeMember(mine.id, person);
+		expect((await getRegistry(env).getWebhookEndpoint(id))?.enabled).toBe(false);
+		await deliverMail(mine);
+		await getMailbox(env, mine.id).flushWebhookEvents();
+		expect(await getRegistry(env).listWebhookDeliveries(id)).toHaveLength(0);
+	});
+
 	it("sends an endpoint's test event and logs it", async () => {
 		const created = await createEndpoint();
 		webhookTransport.send = async () => new Response(null, { status: 204 });

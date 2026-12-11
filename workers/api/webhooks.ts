@@ -7,7 +7,7 @@ import {
 	WEBHOOK_EVENT_TYPES,
 } from "../../shared/webhooks";
 import { type OutboundUrlCheck, checkOutboundUrl } from "../../shared/outbound-url";
-import { canUseMailbox, hasScope } from "../auth/principal";
+import { canUseMailbox, hasScope, isAdminForMailboxes } from "../auth/principal";
 import { canStoreSecrets } from "../lib/crypto";
 import { HttpError } from "../lib/http";
 import { type AppEnv, audit, parseBody } from "./common";
@@ -97,6 +97,19 @@ function withinPrincipal(c: Context<AppEnv>, mailboxIds: string[]): boolean {
 	return mailboxIds.every((id) => canUseMailbox(identity, id));
 }
 
+/**
+ * Whether the caller still has a role in every mailbox the endpoint names.
+ * An empty list means every mailbox, and delivery checks the role per event.
+ */
+async function withinRoles(c: Context<AppEnv>, registry: Registry, ids: string[]): Promise<boolean> {
+	const identity = c.get("identity");
+	const admin = await isAdminForMailboxes(c.env, identity);
+	for (const id of ids) {
+		if (!(await registry.roleFor(id, identity.email, admin))) return false;
+	}
+	return true;
+}
+
 async function requireMailboxes(c: Context<AppEnv>, registry: Registry, ids: string[]): Promise<string[]> {
 	const unique = [...new Set(ids)];
 	for (const id of unique) {
@@ -105,13 +118,17 @@ async function requireMailboxes(c: Context<AppEnv>, registry: Registry, ids: str
 	if (!withinPrincipal(c, unique)) {
 		throw new HttpError(403, "This token can't manage a webhook for those mailboxes");
 	}
+	// 404 like the mailbox routes, so a mailbox the caller cannot open is not confirmed.
+	if (!(await withinRoles(c, registry, unique))) throw new HttpError(404, "Mailbox not found");
 	return unique;
 }
 
-/** Fetches an endpoint only when the caller may see its whole mailbox scope. */
+/** Fetches an endpoint only when the caller may see and still reach its whole scope. */
 async function scopedEndpoint(c: Context<AppEnv>, id: string): Promise<WebhookEndpoint> {
-	const endpoint = await getRegistry(c.env).getWebhookEndpoint(id);
+	const registry = getRegistry(c.env);
+	const endpoint = await registry.getWebhookEndpoint(id);
 	if (!endpoint || !withinPrincipal(c, endpoint.mailboxIds)) throw new HttpError(404, "Webhook not found");
+	if (!(await withinRoles(c, registry, endpoint.mailboxIds))) throw new HttpError(404, "Webhook not found");
 	return endpoint;
 }
 
@@ -126,11 +143,16 @@ webhookRoutes.use("*", async (c, next) => {
 	await next();
 });
 
-webhookRoutes.get("/", async (c) =>
-	c.json<WebhookEndpoint[]>(
-		(await getRegistry(c.env).listWebhookEndpoints()).filter((endpoint) => withinPrincipal(c, endpoint.mailboxIds)),
-	),
-);
+webhookRoutes.get("/", async (c) => {
+	const registry = getRegistry(c.env);
+	const visible: WebhookEndpoint[] = [];
+	for (const endpoint of await registry.listWebhookEndpoints()) {
+		if (withinPrincipal(c, endpoint.mailboxIds) && (await withinRoles(c, registry, endpoint.mailboxIds))) {
+			visible.push(endpoint);
+		}
+	}
+	return c.json<WebhookEndpoint[]>(visible);
+});
 
 webhookRoutes.post("/", async (c) => {
 	if (!canStoreSecrets(c.env)) {
