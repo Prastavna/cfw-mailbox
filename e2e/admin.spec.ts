@@ -8,6 +8,8 @@ test("admin creates a domain and mailbox, then edits aliases, members, health, b
 
 	try {
 		await page.goto("/admin");
+		await expect(page.getByRole("heading", { name: "Setup", exact: true })).toBeVisible();
+		await expect(page.getByText(/required checks done/)).toBeVisible();
 		const domainsSection = page.locator("section").filter({ has: page.getByRole("heading", { name: "Domains", exact: true }) });
 		const mailboxesSection = page.locator("section").filter({ has: page.getByRole("heading", { name: "Mailboxes", exact: true }) });
 

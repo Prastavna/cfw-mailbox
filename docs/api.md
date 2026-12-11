@@ -20,6 +20,7 @@ Every response, including errors, carries `X-Request-Id`. Give an operator that 
 | GET (SSE) | `/api/events?mailbox=&since=` | signed in with `mail:read` (repeatable `mailbox`, or every accessible one, at most 20) |
 | GET/POST/DELETE | `/api/admin/domains[/:domain]` | admin |
 | GET | `/api/admin/health` | admin: readiness for the directory Durable Object, R2 and the Email Service binding; answers `{ok, version, checks}` |
+| GET | `/api/admin/setup` | admin: the first-run checklist (Access, administrator, encryption, R2, queue, domain, mailbox, receiving, sending and optional features) |
 | GET | `/api/admin/jobs` | admin: bounded counts and newest failures for backups, imports, webhooks and the outbox |
 | GET | `/api/admin/events` | admin: whether the optional Email Service event setup is configured, the queue, and its subscriptions |
 | POST | `/api/admin/events/subscribe` | admin: create or update one Email Service event subscription per sending domain (needs `EVENTS_SETUP_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`) |

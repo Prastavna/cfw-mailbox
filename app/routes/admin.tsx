@@ -3,12 +3,16 @@ import {
 	Activity,
 	ArrowLeft,
 	AtSign,
+	CheckCircle2,
 	ChevronDown,
 	ChevronRight,
+	CircleDashed,
 	Download,
 	Globe,
 	History,
 	Inbox,
+	Info,
+	ListChecks,
 	Pencil,
 	Plus,
 	RefreshCw,
@@ -17,6 +21,7 @@ import {
 	UserPlus,
 	Users,
 	Webhook,
+	TriangleAlert,
 } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
@@ -39,6 +44,7 @@ import type {
 	MailboxRole,
 	Member,
 	RestoreResult,
+	SetupStatus,
 } from "../../shared/api";
 import { AUDIT_ACTIONS } from "../../shared/api";
 import { ConfirmDialog } from "~/components/mail/LabelDialog";
@@ -67,6 +73,7 @@ const adminKeys = {
 	systemHealth: ["admin", "system-health"] as const,
 	jobs: ["admin", "jobs"] as const,
 	events: ["admin", "events"] as const,
+	setup: ["admin", "setup"] as const,
 };
 
 /** Admin screen: domains this install serves, mailboxes on them, and who can open each. */
@@ -100,6 +107,7 @@ export default function AdminPage() {
 					<span className="text-muted-foreground ml-auto text-sm">{me.email}</span>
 				</header>
 				<main className="mx-auto flex max-w-4xl flex-col gap-6 px-4 pb-16">
+					<SetupSection />
 					<DomainsSection />
 					<MailboxesSection />
 					<UsersSection />
@@ -133,6 +141,86 @@ function useInvalidateAll() {
 }
 
 // ---- Domains -----------------------------------------------------------------
+
+const SETUP_STATE = {
+	done: { icon: CheckCircle2, className: "text-emerald-600 dark:text-emerald-400", label: "Done" },
+	todo: { icon: CircleDashed, className: "text-muted-foreground", label: "To do" },
+	warn: { icon: TriangleAlert, className: "text-amber-600 dark:text-amber-400", label: "Needs attention" },
+	info: { icon: Info, className: "text-muted-foreground", label: "Optional" },
+} as const;
+
+/** First-run checklist. It reports what is configured and what has actually worked. */
+function SetupSection() {
+	const { data, isPending, isError, error, refetch, isFetching } = useQuery({
+		queryKey: adminKeys.setup,
+		queryFn: () => apiFetch<SetupStatus>("/admin/setup"),
+	});
+	const percent = data && data.total > 0 ? Math.round((data.done / data.total) * 100) : 0;
+	return (
+		<Section title="Setup" icon={ListChecks}>
+			<p className="text-muted-foreground mb-4 text-sm">
+				The Deploy button creates the Worker, R2, Durable Objects and queues. These checks show what still needs your
+				domain, Access policy or first message.
+			</p>
+			{isPending ? (
+				<p className="text-sm text-muted-foreground">Checking…</p>
+			) : isError ? (
+				<div className="flex flex-wrap items-center gap-3 text-sm">
+					<span className="text-destructive">Couldn't load the checklist: {error.message}</span>
+					<Button variant="outline" size="sm" onClick={() => void refetch()}>
+						Try again
+					</Button>
+				</div>
+			) : data ? (
+				<div className="grid gap-3">
+					<div className="flex flex-wrap items-center gap-3">
+						<p className="text-sm font-medium">
+							{data.done} of {data.total} required checks done
+						</p>
+						<Button variant="outline" size="sm" onClick={() => void refetch()} disabled={isFetching}>
+							<RefreshCw className={cn("size-4", isFetching && "animate-spin")} aria-hidden /> Refresh
+						</Button>
+					</div>
+					<div
+						className="h-1.5 overflow-hidden rounded-full bg-muted"
+						role="progressbar"
+						aria-label="Setup progress"
+						aria-valuenow={percent}
+						aria-valuemin={0}
+						aria-valuemax={100}
+					>
+						<div className={percent === 100 ? "h-full bg-emerald-600" : "h-full bg-primary"} style={{ width: `${Math.max(percent, 2)}%` }} />
+					</div>
+					<ul className="divide-y rounded-lg border">
+						{data.checks.map((check) => {
+							const mark = SETUP_STATE[check.state];
+							const Icon = mark.icon;
+							return (
+								<li key={check.id} className="flex flex-wrap items-start gap-3 p-3 text-sm">
+									<Icon className={cn("mt-0.5 size-4 shrink-0", mark.className)} aria-label={mark.label} />
+									<div className="min-w-0 flex-1">
+										<p className="font-medium">{check.title}</p>
+										<p className="text-muted-foreground">{check.detail}</p>
+									</div>
+									{check.href && (
+										<Link to={check.href} className="text-primary text-sm underline">
+											Open
+										</Link>
+									)}
+								</li>
+							);
+						})}
+					</ul>
+					{percent === 100 && (
+						<p className="text-sm text-emerald-700 dark:text-emerald-400">
+							Every required check is done. Optional delivery events and tracking are listed above.
+						</p>
+					)}
+				</div>
+			) : null}
+		</Section>
+	);
+}
 
 function DomainsSection() {
 	const { data: domains } = useQuery({ queryKey: adminKeys.domains, queryFn: () => apiFetch<Domain[]>("/admin/domains") });

@@ -12,6 +12,35 @@ Self-hosted, Gmail-style webmail that runs entirely on your own Cloudflare accou
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Prastavna/cfw-mailbox)
 
+## What the Deploy button sets up
+
+The button forks the repository, creates a Workers Builds project and deploys the
+Worker. It provisions the R2 bucket, the Durable Objects and the delivery-events
+queues, applies the database migrations, and asks for the main secrets.
+
+It cannot finish a mail service on its own. The domain, Access policy and mail
+routing are operator decisions.
+
+| Step | Automatic? |
+|---|---|
+| Worker build and deploy | Yes |
+| R2 bucket | Yes |
+| Durable Objects and migrations | Yes |
+| `cfw-mailbox-email-events` and its dead-letter queue | Yes |
+| Hourly backup cron | Yes |
+| Cloudflare Access application and policy | No. Enable one-click Access or create an application, then set `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD`. |
+| Administrator list | Set `ADMIN_EMAILS` when prompted, or as a secret. |
+| Encryption and tracking secrets | `ENCRYPTION_KEY` is requested; `TRACKING_SECRET` is optional. |
+| Email Routing and MX/catch-all | No. Enable it for the domain and point the catch-all at the Worker. |
+| Email Service onboarding | No. Enable it for each sending domain. |
+| First domain and mailbox | No. Add them under `/admin`. |
+| Provider delivery events | Optional. Set `EVENTS_SETUP_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, then use **Delivery events** under `/admin`. |
+| Open Tracking Access bypass | Optional. Add a bypass for `/t/*` and `/c/*`. |
+
+After the deploy, open `/admin`. The **Setup** checklist shows each remaining step
+and whether real mail has arrived or gone out. [Deploying](docs/deploying.md) has
+the full runbook.
+
 <p align="center">
   <img src="docs/images/mailbox-showcase.png" alt="cfw-mailbox on desktop and mobile" width="900">
 </p>

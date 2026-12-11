@@ -176,6 +176,28 @@ export interface AdminHealth {
 	checks: AdminHealthCheck[];
 }
 
+/** One row of the first-run checklist on the admin page. */
+export type SetupState = "done" | "todo" | "info" | "warn";
+
+export interface SetupCheck {
+	/** Stable key for the UI. */
+	id: string;
+	title: string;
+	/** A short sentence that explains the state. */
+	detail: string;
+	state: SetupState;
+	/** A relative app link, when there is a place to fix it. */
+	href: string | null;
+}
+
+/** GET /api/admin/setup: what is ready and what still needs the operator. */
+export interface SetupStatus {
+	checks: SetupCheck[];
+	/** Checks in `done` or `info`; `warn` and `todo` still need attention. */
+	done: number;
+	total: number;
+}
+
 /**
  * A directory backup: the configuration that makes mailboxes exist, not the
  * mail itself (export a mailbox as mbox), personal tokens or personal settings.

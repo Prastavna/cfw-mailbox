@@ -81,6 +81,7 @@ import { logRequestError } from "../lib/log";
 import { type AppEnv, audit, parseBody, parseOptionalBody, rateLimit } from "./common";
 import { eventRoutes } from "./events";
 import { emailEventSetupStatus, subscribeEmailEvents } from "./events-setup";
+import { getSetupStatus } from "./setup";
 import { adminJobs } from "./jobs";
 import { webhookRoutes } from "./webhooks";
 import { parseVCards, toVCards } from "../../shared/vcard";
@@ -763,6 +764,9 @@ admin.get("/health", async (c) => {
 	});
 	return c.json<AdminHealth>({ ok: checks.every((check) => check.ok), version: APP_VERSION, checks });
 });
+
+/** First-run checklist: configuration and real mail activity, without secrets. */
+admin.get("/setup", async (c) => c.json(await getSetupStatus(c.env)));
 
 /** Bounded background-work counts and the newest failures. */
 admin.get("/jobs", async (c) => c.json<AdminJobs>(await adminJobs(c.env)));

@@ -140,6 +140,10 @@ and closes the integrity gaps found during the release review.
 - **Operations view.** `/admin` shows the readiness checks and a bounded view of
   failed or running backups, imports, webhook deliveries and queued or failed
   sends. It never scans an unbounded number of mailboxes.
+- **First-run setup checklist.** `/admin` opens with a checklist for Access, the
+  administrator list, the encryption key, R2, the queue, the first domain and
+  mailbox, and real receiving and sending. It reports only configuration and
+  activity, never a secret.
 - **Request IDs and structured errors.** Every API response carries
   `X-Request-Id`. An error writes one JSON line with the method, path, status and
   request ID, never the mail body or a secret.

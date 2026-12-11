@@ -2,8 +2,9 @@
 
 ## With the button
 
-1. Click **Deploy to Cloudflare** in the [README](../README.md). It forks the repository into your GitHub or GitLab account, creates the R2 bucket and Durable Objects, and deploys the Worker. It asks for `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, `ADMIN_EMAILS` and `ENCRYPTION_KEY`; you can leave the Access values empty for now and set them in step 2.
+1. Click **Deploy to Cloudflare** in the [README](../README.md). It forks the repository into your GitHub or GitLab account, creates the R2 bucket, Durable Objects and delivery-events queues, and deploys the Worker. It asks for `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, `ADMIN_EMAILS` and `ENCRYPTION_KEY`; you can leave the Access values empty for now and set them in step 2.
 2. Continue from step 2 of *By hand* below.
+3. Open `/admin` and use the **Setup** checklist. It shows which remaining step is missing and whether real mail has arrived or gone out.
 
 ## By hand
 
