@@ -152,7 +152,7 @@ export async function handleInbound(message: InboundMessage, env: Env, ctx?: Pic
 				messageId: id,
 				mailbox: { name: mailboxEntry.displayName, address: mailboxEntry.address },
 				from: input.from,
-				envelopeFrom: normalizeAddress(message.from),
+				authResults: parsed.authResults,
 				subject: parsed.subject,
 				inReplyTo: parsed.inReplyTo,
 				references: parsed.references.slice(-MAX_REFERENCES),

@@ -33,7 +33,12 @@ async function setup() {
 	const api = `/api/mailboxes/${mb.id}`;
 	const stub = getMailbox(env, mb.id);
 	const deliver = async (opts: Omit<Parameters<typeof eml>[0], "to">) => {
-		const { message } = inbound(eml({ to: mb.address, ...opts }), mb.address);
+		// The edge marks normal test mail as authenticated unless a case says otherwise.
+		const hasAuth = opts.extraHeaders?.some((header) => /^authentication-results:/i.test(header));
+		const extraHeaders = hasAuth
+			? opts.extraHeaders
+			: ["Authentication-Results: mx.cloudflare.net; dmarc=pass", ...(opts.extraHeaders ?? [])];
+		const { message } = inbound(eml({ to: mb.address, ...opts, extraHeaders }), mb.address);
 		await handleInbound(message, env);
 	};
 	const list = async (label: string) => (await get<ThreadPage>(`${api}/threads?label=${label}`)).threads;
@@ -332,11 +337,36 @@ describe("vacation responder", () => {
 		expect(spoofed.rejected).toEqual([]);
 		expect(outbox).toHaveLength(0);
 
-		// When both agree, the reply goes to the envelope address.
-		const genuine = inbound(eml({ to: mb.address, from: "Alice <alice@x.test>", subject: "Hello", messageId: "r2@x.test" }), mb.address);
+		// When the edge authenticates the header From, the reply goes to that address.
+		const genuine = inbound(
+			eml({
+				to: mb.address,
+				from: "Alice <alice@x.test>",
+				subject: "Hello",
+				messageId: "r2@x.test",
+				extraHeaders: ["Authentication-Results: mx.cloudflare.net; dmarc=pass"],
+			}),
+			mb.address,
+		);
 		await handleInbound(genuine.message, env);
 		expect(outbox).toHaveLength(1);
 		expect(outbox[0]!.to).toBe("alice@x.test");
+
+		// An attacker-chosen envelope cannot redirect an authenticated reply.
+		const redirected = inbound(
+			eml({
+				to: mb.address,
+				from: "Bob <bob@x.test>",
+				subject: "Report",
+				messageId: "r3@x.test",
+				extraHeaders: ["Authentication-Results: mx.cloudflare.net; dmarc=pass"],
+			}),
+			mb.address,
+			"attacker@sender.test",
+		);
+		await handleInbound(redirected.message, env);
+		expect(outbox).toHaveLength(2);
+		expect(outbox[1]!.to).toBe("bob@x.test");
 	});
 
 	it("respects the date window, contacts-only, and being off", async () => {

@@ -30,7 +30,16 @@ async function setup() {
 	const mb = await makeMailbox();
 	const api = `/api/mailboxes/${mb.id}`;
 	const deliver = async (from: string, subject = "Hi") => {
-		const { message } = inbound(eml({ to: mb.address, from, subject, messageId: `${crypto.randomUUID()}@x.test` }), mb.address);
+		const { message } = inbound(
+			eml({
+				to: mb.address,
+				from,
+				subject,
+				messageId: `${crypto.randomUUID()}@x.test`,
+				extraHeaders: ["Authentication-Results: mx.cloudflare.net; dmarc=pass"],
+			}),
+			mb.address,
+		);
 		await handleInbound(message, env);
 	};
 	const create = async (body: object) => send(`${api}/address-book`, body);

@@ -6146,8 +6146,8 @@ export class MailboxDO extends DurableObject<Env> {
 		messageId: string;
 		mailbox: EmailAddress;
 		from: EmailAddress;
-		/** The SMTP envelope sender (Return-Path) the receiving server saw; replies go here. */
-		envelopeFrom: string;
+		/** The verdicts the receiving edge recorded for the header From domain. */
+		authResults: AuthResults | null;
 		subject: string;
 		inReplyTo: string | null;
 		references: string[];
@@ -6156,13 +6156,11 @@ export class MailboxDO extends DurableObject<Env> {
 		try {
 			const { vacation } = await this.getSettings();
 			const now = Date.now();
-			const sender = normalizeAddress(input.envelopeFrom);
+			// Anyone can write the header From, so answer only an address the edge
+			// authenticated with DMARC, and answer that address rather than the envelope.
+			const sender = normalizeAddress(input.from.address);
 			if (!vacation.enabled || !vacation.message.trim() || input.automated || !sender) return "skipped";
-			// Anyone can write the header From, so answer only when the envelope sender agrees
-			// with it, and answer the envelope address rather than the header. Otherwise one
-			// message could make this mailbox reflect its away text to arbitrary third parties.
-			const header = input.from.address;
-			if (!header || domainOf(sender) !== domainOf(header)) return "skipped";
+			if (input.authResults?.dmarc !== "pass") return "skipped";
 			if ((vacation.startAt !== null && now < vacation.startAt) || (vacation.endAt !== null && now > vacation.endAt)) return "skipped";
 			if (sender === normalizeAddress(input.mailbox.address)) return "skipped";
 			const labels = this.sql
