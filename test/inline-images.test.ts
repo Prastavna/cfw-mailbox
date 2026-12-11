@@ -1,4 +1,4 @@
-import { env, exports } from "cloudflare:workers";
+import { exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AttachmentInfo, DraftDetail } from "../shared/api";
 import { transport } from "../workers/email/outbound";
