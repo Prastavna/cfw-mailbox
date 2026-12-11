@@ -2030,6 +2030,8 @@ mailbox.post("/drafts/:draftId/attachments", async (c) => {
 	const draftId = c.req.param("draftId");
 	if (!(await stub.getDraft(draftId))) throw new HttpError(404, "Draft not found");
 	const id = crypto.randomUUID();
+	const inline = c.req.query("inline") === "1";
+	const contentId = inline ? `${crypto.randomUUID()}@cfw` : null;
 	const r2Key = messageKeys(c.req.param("mailboxId")!, draftId).attachment(id);
 	await c.env.BUCKET.put(r2Key, body, { httpMetadata: { contentType: mimeType } });
 	const result = await stub.addDraftAttachment(draftId, {
@@ -2037,8 +2039,8 @@ mailbox.post("/drafts/:draftId/attachments", async (c) => {
 		filename,
 		mimeType,
 		size: body.byteLength,
-		contentId: null,
-		disposition: "attachment",
+		contentId,
+		disposition: inline ? "inline" : "attachment",
 		r2Key,
 	});
 	if (!result.ok) await c.env.BUCKET.delete(r2Key);

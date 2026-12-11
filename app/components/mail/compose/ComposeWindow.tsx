@@ -697,6 +697,30 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 		}
 	};
 
+	const uploadInlineImage = async (file: File): Promise<string | null> => {
+		if (!file.type.startsWith("image/")) {
+			toast.error("Choose an image file.");
+			return null;
+		}
+		if (file.size > 5 * 1024 * 1024) {
+			toast.error("Inline images can be at most 5 MB.");
+			return null;
+		}
+		try {
+			const id = draftId.current ?? (await persist(true));
+			const info = await draftsApi.uploadInline(mailbox.id, id, file);
+			if (!info.contentId) {
+				toast.error("The image could not be marked inline.");
+				return null;
+			}
+			setAttachments((a) => [...a, info]);
+			return `cid:${info.contentId}`;
+		} catch (err) {
+			toast.error(`Couldn't insert "${file.name}": ${(err as Error).message}`);
+			return null;
+		}
+	};
+
 	const removeAttachment = async (a: AttachmentInfo) => {
 		try {
 			let target = a;
@@ -885,7 +909,7 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 					/>
 				</Suspense>
 			)}
-			{showToolbar && <FormattingToolbar editor={editor} />}
+			{showToolbar && <FormattingToolbar editor={editor} onUploadImage={uploadInlineImage} />}
 			<footer className="flex shrink-0 items-center gap-1 px-3 pt-1 pb-3">
 				<div className="flex items-center overflow-hidden rounded-full bg-primary text-primary-foreground">
 					<Button className="h-9 rounded-none px-6 font-medium hover:bg-primary/90" onClick={() => void send()} disabled={sending}>

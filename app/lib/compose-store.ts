@@ -127,20 +127,29 @@ export const draftsApi = {
 	removeAttachment: (mailboxId: string, id: string, attachmentId: string) =>
 		apiFetch<null>(`/mailboxes/${mailboxId}/drafts/${id}/attachments/${attachmentId}`, { method: "DELETE" }),
 	async upload(mailboxId: string, id: string, file: File): Promise<AttachmentInfo> {
-		const res = await fetch(apiUrl(`/mailboxes/${mailboxId}/drafts/${id}/attachments?filename=${encodeURIComponent(file.name)}`), {
-			method: "POST",
-			headers: { "content-type": file.type || "application/octet-stream" },
-			body: file,
-			redirect: API_REDIRECT,
-		});
-		if (isSessionExpired(res)) throw new ApiRequestError(401, handleExpiredSession());
-		if (!res.ok) {
-			const body = (await res.json().catch(() => null)) as { error?: string } | null;
-			throw new ApiRequestError(res.status, body?.error ?? res.statusText);
-		}
-		return res.json();
+		return uploadFile(mailboxId, id, file, false);
+	},
+	async uploadInline(mailboxId: string, id: string, file: File): Promise<AttachmentInfo> {
+		return uploadFile(mailboxId, id, file, true);
 	},
 };
+
+async function uploadFile(mailboxId: string, id: string, file: File, inline: boolean): Promise<AttachmentInfo> {
+	const query = new URLSearchParams({ filename: file.name });
+	if (inline) query.set("inline", "1");
+	const res = await fetch(apiUrl(`/mailboxes/${mailboxId}/drafts/${id}/attachments?${query}`), {
+		method: "POST",
+		headers: { "content-type": file.type || "application/octet-stream" },
+		body: file,
+		redirect: API_REDIRECT,
+	});
+	if (isSessionExpired(res)) throw new ApiRequestError(401, handleExpiredSession());
+	if (!res.ok) {
+		const body = (await res.json().catch(() => null)) as { error?: string } | null;
+		throw new ApiRequestError(res.status, body?.error ?? res.statusText);
+	}
+	return res.json();
+}
 
 // ---- Opening windows -----------------------------------------------------------
 

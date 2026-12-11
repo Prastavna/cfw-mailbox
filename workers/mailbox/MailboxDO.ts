@@ -450,6 +450,8 @@ function normalizeLabelName(raw: string): Result<string> {
 }
 
 const MAX_BATCH = 500;
+/** A folder-wide action returns undo records up to this many messages; beyond it, no undo record. */
+const MAX_BULK_UNDO_CHANGES = 10_000;
 
 const DEFAULT_SETTINGS: MailboxSettings = {
 	signature: "",
@@ -2542,6 +2544,8 @@ export class MailboxDO extends DurableObject<Env> {
 		const known = this.sql.exec("SELECT 1 FROM labels WHERE id = ? LIMIT 1", labelId).toArray().length > 0;
 		if (!known) return fail("invalid", "Unknown label");
 		const touched = new Set<string>();
+		const changes: MessageLabelChange[] = [];
+		let undoable = true;
 		let after: { at: number; id: string } | null = null;
 		// 100 pages of 500 is far beyond a folder a person acts on at once; the
 		// cap keeps a runaway request bounded.
@@ -2575,11 +2579,20 @@ export class MailboxDO extends DurableObject<Env> {
 			);
 			if (!result.ok) return result;
 			for (const id of result.value.threadIds) touched.add(id);
+			if (undoable) {
+				changes.push(...result.value.changes);
+				// A huge folder is not worth a multi-megabyte response. The action still
+				// succeeds, but the UI shows no Undo rather than a partial reversal.
+				if (changes.length > MAX_BULK_UNDO_CHANGES) {
+					changes.length = 0;
+					undoable = false;
+				}
+			}
 			const last = rows.at(-1)!;
 			after = { at: last.last_message_at, id: last.id };
 			if (rows.length < MAX_BATCH) break;
 		}
-		return ok({ changes: [], threadIds: [...touched] });
+		return ok({ changes, threadIds: [...touched] });
 	}
 
 	/** Adds/removes labels on individual messages; also used to undo an earlier change exactly. */
