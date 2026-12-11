@@ -853,6 +853,7 @@ export class DemoMailbox {
 		return {
 			messages: this.messages.size,
 			messageBytes: bytes,
+			messageLimitBytes: 50 * 1024 ** 3,
 			databaseBytes: Math.round(bytes * 0.6) + 98_304,
 			databaseLimitBytes: 9 * 1024 ** 3,
 			snapshotCount: 0,

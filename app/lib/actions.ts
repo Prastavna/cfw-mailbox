@@ -51,6 +51,9 @@ const HIDDEN: Record<string, string[]> = {
 };
 const hiddenIn = (labelId: string) => HIDDEN[labelId] ?? ["TRASH", "SPAM", "SCREENER"];
 
+/** The cross-mailbox list lives outside any mailbox prefix. */
+const UNIFIED_KEY = ["unified"] as const;
+
 /** Whether a thread with these labels appears in the given list. Mirrors MailboxDO.listThreads. */
 export function belongsTo(listLabelId: string, labelIds: string[]): boolean {
 	// Search results keep a thread after an action (the next refetch decides), unless it leaves for Trash/Spam.
@@ -81,7 +84,11 @@ export function useMailActions(mailboxId: string) {
 		(saved: [QueryKey, unknown][]) => saved.forEach(([key, data]) => queryClient.setQueryData(key, data)),
 		[queryClient],
 	);
-	const resync = useCallback(() => queryClient.invalidateQueries({ queryKey: prefix }), [queryClient, prefix]);
+	const resync = useCallback(() => {
+		queryClient.invalidateQueries({ queryKey: prefix });
+		// A label change here can also change the cross-mailbox lists.
+		queryClient.invalidateQueries({ queryKey: UNIFIED_KEY });
+	}, [queryClient, prefix]);
 
 	/** Optimistically applies a label delta to cached lists and thread views. */
 	const applyOptimistic = useCallback(
@@ -168,6 +175,7 @@ export function useMailActions(mailboxId: string) {
 			} finally {
 				queryClient.invalidateQueries({ queryKey: queryKeys.labels(mailboxId) });
 				queryClient.invalidateQueries({ queryKey: [...prefix, "threads"], refetchType: "none" });
+				queryClient.invalidateQueries({ queryKey: UNIFIED_KEY });
 			}
 		},
 		[queryClient, prefix, snapshot, applyOptimistic, restore, undo, mailboxId],
@@ -175,19 +183,26 @@ export function useMailActions(mailboxId: string) {
 
 	/**
 	 * The same label change for every conversation in a folder, used when a
-	 * person selects more than the loaded page. Not undoable: the response
-	 * omits the per-message record that Undo relies on.
+	 * person selects more than the loaded page. When the server returns the
+	 * per-message change record, Undo replays it exactly; without one the toast
+	 * has no Undo action.
 	 */
 	const modifyAll = useCallback(
 		async (labelId: string, delta: LabelDelta, opts: ModifyOptions = {}): Promise<boolean> => {
 			const add = delta.add ?? [];
 			const remove = delta.remove ?? [];
 			try {
-				await apiFetch<ModifyResult>(`/mailboxes/${mailboxId}/threads/modify`, {
+				const result = await apiFetch<ModifyResult>(`/mailboxes/${mailboxId}/threads/modify`, {
 					method: "POST",
 					body: JSON.stringify({ labelId, addLabelIds: add, removeLabelIds: remove }),
 				});
-				if (opts.message) toast(opts.message);
+				if (opts.message) {
+					const changes = result.changes ?? [];
+					toast(opts.message, {
+						action:
+							opts.undoable !== false && changes.length ? { label: "Undo", onClick: () => undo(changes) } : undefined,
+					});
+				}
 				return true;
 			} catch (err) {
 				toast.error(`Couldn't update: ${(err as Error).message}`);
@@ -195,9 +210,10 @@ export function useMailActions(mailboxId: string) {
 			} finally {
 				queryClient.invalidateQueries({ queryKey: queryKeys.labels(mailboxId) });
 				queryClient.invalidateQueries({ queryKey: [...prefix, "threads"] });
+				queryClient.invalidateQueries({ queryKey: UNIFIED_KEY });
 			}
 		},
-		[queryClient, prefix, mailboxId],
+		[queryClient, prefix, mailboxId, undo],
 	);
 
 	/** Per-message change, e.g. starring one message in a conversation. */

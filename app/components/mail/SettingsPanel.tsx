@@ -11,7 +11,9 @@ import {
 	type Label,
 	type MailboxSettings,
 	type MailboxUsage,
+	type MailboxRole,
 	type MailFilter,
+	type Member,
 	type RetentionPreview,
 	type RetentionRunResult,
 	type RetentionSettings,
@@ -26,7 +28,7 @@ import { Input } from "~/components/ui/input";
 import { Label as FieldLabel } from "~/components/ui/label";
 import { Switch } from "~/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/components/ui/tabs";
-import { apiFetch, apiFileUrl, queryKeys, useMailboxMembers } from "~/lib/api";
+import { apiFetch, apiFileUrl, queryKeys, useMailboxMembers, useMe } from "~/lib/api";
 import { settingsKey, useSettings } from "~/lib/compose-store";
 import { DevicePanel } from "./DevicePanel";
 import { ConfirmDialog } from "./LabelDialog";
@@ -65,6 +67,8 @@ const filtersKey = (mailboxId: string) => [...queryKeys.mailbox(mailboxId), "fil
 /** Per-mailbox settings as a page: writing, the vacation responder and filters. */
 export function SettingsPanel({ mailboxId, address, aliases = [], aliasNames, labels, readOnly = false }: SettingsPanelProps) {
 	const { data } = useSettings(mailboxId);
+	const { data: me } = useMe();
+	const myRole = me?.mailboxes.find((mailbox) => mailbox.id === mailboxId)?.role;
 	const queryClient = useQueryClient();
 	const [params, setParams] = useSearchParams();
 	const tabs: SettingsTab[] = readOnly
@@ -89,6 +93,8 @@ export function SettingsPanel({ mailboxId, address, aliases = [], aliasNames, la
 	const [firstDay, setFirstDay] = useState("");
 	const [lastDay, setLastDay] = useState("");
 	const [saving, setSaving] = useState(false);
+	/** A tab the person asked for while the form had unsaved edits. */
+	const [pendingTab, setPendingTab] = useState<SettingsTab | null>(null);
 
 	// The tab is in the URL, so banners and "Create filter" can link straight to one.
 	const selectTab = (value: string) => {
@@ -113,6 +119,37 @@ export function SettingsPanel({ mailboxId, address, aliases = [], aliasNames, la
 		setFirstDay(toDay(data.vacation.startAt));
 		setLastDay(toDay(data.vacation.endAt));
 	}, [data]);
+
+	/** Edits on the shared General/Vacation form that are not saved yet. */
+	const dirty =
+		!!data &&
+		!!vacation &&
+		(signature !== data.signature ||
+			undoSendSeconds !== data.undoSendSeconds ||
+			spamFilter !== (data.spamFilter ?? true) ||
+			screener !== (data.screener ?? false) ||
+			agentSend !== (data.agentSend ?? "approve") ||
+			JSON.stringify(allowedRecipients) !== JSON.stringify(data.allowedRecipients ?? []) ||
+			JSON.stringify(aliasIdentities) !== JSON.stringify(data.aliasIdentities ?? {}) ||
+			defaultFrom !== (data.defaultFrom ?? "") ||
+			JSON.stringify(vacation) !== JSON.stringify(data.vacation) ||
+			firstDay !== toDay(data.vacation.startAt) ||
+			lastDay !== toDay(data.vacation.endAt));
+
+	const discardChanges = () => {
+		if (!data) return;
+		setSignature(data.signature);
+		setUndoSendSeconds(data.undoSendSeconds);
+		setSpamFilter(data.spamFilter ?? true);
+		setScreener(data.screener ?? false);
+		setAgentSend(data.agentSend ?? "approve");
+		setAllowedRecipients(data.allowedRecipients ?? []);
+		setAliasIdentities(data.aliasIdentities ?? {});
+		setDefaultFrom(data.defaultFrom ?? "");
+		setVacation(data.vacation);
+		setFirstDay(toDay(data.vacation.startAt));
+		setLastDay(toDay(data.vacation.endAt));
+	};
 
 	const vacationError =
 		vacation?.enabled && !vacation.message.trim()
@@ -165,7 +202,17 @@ export function SettingsPanel({ mailboxId, address, aliases = [], aliasNames, la
 		});
 
 	return (
-		<Tabs value={current} onValueChange={selectTab} className="flex min-h-0 flex-1 flex-col">
+		<Tabs
+			value={current}
+			onValueChange={(value) => {
+				if (dirty && value !== current) {
+					setPendingTab(value as SettingsTab);
+					return;
+				}
+				selectTab(value);
+			}}
+			className="flex min-h-0 flex-1 flex-col"
+		>
 			<div className="border-b px-4 pt-3">
 				<TabsList className="h-auto justify-start gap-1 bg-transparent p-0">
 					{!readOnly && <TabsTrigger value="general" className="gap-1.5 rounded-t-md rounded-b-none px-3 py-2">General</TabsTrigger>}
@@ -181,7 +228,7 @@ export function SettingsPanel({ mailboxId, address, aliases = [], aliasNames, la
 						? `For ${address}, in this browser only.`
 						: readOnly
 							? `For ${address}. This mailbox is read-only for you.`
-							: `For ${address}. Everyone with access to this mailbox shares them.`}
+							: `For ${address}. Mailbox rules are shared. Your signature, default From and alias identities are yours.`}
 				</p>
 
 				{current !== "filters" && current !== "device" && (
@@ -200,7 +247,8 @@ export function SettingsPanel({ mailboxId, address, aliases = [], aliasNames, la
 									className={textareaClass}
 								/>
 								<p className="text-xs text-muted-foreground">
-									Added below new messages and replies, after a "-- " line. Aliases can have their own signature below.
+									Added below new messages and replies, after a "-- " line. This signature is yours; other people who
+									open the mailbox have their own. Aliases can have their own signature below.
 								</p>
 							</div>
 							{aliases.length > 0 && (
@@ -210,7 +258,8 @@ export function SettingsPanel({ mailboxId, address, aliases = [], aliasNames, la
 											Alias identities
 										</h3>
 										<p className="mt-0.5 text-xs text-muted-foreground">
-											Each alias can write with its own signature and Reply-To. Replies still go from the address the message was sent to.
+											Each alias can write with its own signature and Reply-To. These are yours, not the mailbox's.
+											Replies still go from the address the message was sent to.
 										</p>
 									</div>
 									<div className="grid gap-2">
@@ -328,6 +377,7 @@ export function SettingsPanel({ mailboxId, address, aliases = [], aliasNames, la
 								<Switch checked={screener} onCheckedChange={setScreener} aria-label="Screen first-time senders" />
 							</label>
 							<SpamSection mailboxId={mailboxId} enabled={spamFilter} onEnabledChange={setSpamFilter} />
+							{myRole === "owner" && <MembersEditor mailboxId={mailboxId} />}
 							<StorageSection mailboxId={mailboxId} />
 						</TabsContent>
 
@@ -409,6 +459,21 @@ export function SettingsPanel({ mailboxId, address, aliases = [], aliasNames, la
 						</div>
 					)}
 				</div>
+			<ConfirmDialog
+				open={pendingTab !== null}
+				onOpenChange={(open) => {
+					if (!open) setPendingTab(null);
+				}}
+				title="Discard unsaved changes?"
+				description="The changes on this tab were not saved. Leaving now discards them."
+				confirmLabel="Discard changes"
+				onConfirm={() => {
+					const target = pendingTab;
+					discardChanges();
+					setPendingTab(null);
+					if (target) selectTab(target);
+				}}
+			/>
 			</Tabs>
 	);
 }
@@ -567,6 +632,102 @@ function SpamSection({ mailboxId, enabled, onEnabledChange }: { mailboxId: strin
 	);
 }
 
+/** Owners manage who can open this mailbox. The server refuses to remove the last owner. */
+function MembersEditor({ mailboxId }: { mailboxId: string }) {
+	const { data: members } = useMailboxMembers(mailboxId);
+	const queryClient = useQueryClient();
+	const [email, setEmail] = useState("");
+	const [role, setRole] = useState<MailboxRole>("member");
+	const refresh = () => {
+		void queryClient.invalidateQueries({ queryKey: queryKeys.members(mailboxId) });
+		void queryClient.invalidateQueries({ queryKey: queryKeys.me });
+	};
+	const save = useMutation({
+		mutationFn: ({ address, nextRole }: { address: string; nextRole: MailboxRole }) =>
+			apiFetch<Member>(`/mailboxes/${mailboxId}/members/${encodeURIComponent(address)}`, {
+				method: "PUT",
+				body: JSON.stringify({ role: nextRole }),
+			}),
+		onSuccess: () => {
+			toast("Member saved.");
+			refresh();
+		},
+		onError: (err) => toast.error(err.message),
+	});
+	const remove = useMutation({
+		mutationFn: (address: string) =>
+			apiFetch(`/mailboxes/${mailboxId}/members/${encodeURIComponent(address)}`, { method: "DELETE" }),
+		onSuccess: () => {
+			toast("Member removed.");
+			refresh();
+		},
+		onError: (err) => toast.error(err.message),
+	});
+	return (
+		<section className="grid gap-3 rounded-lg border p-3" aria-labelledby="members-heading">
+			<div>
+				<h3 id="members-heading" className="text-sm font-medium">
+					People with access
+				</h3>
+				<p className="mt-0.5 text-xs text-muted-foreground">
+					Owners and members can send and change mail. A viewer can only read. An owner can manage this list.
+				</p>
+			</div>
+			<ul className="divide-y rounded-md border">
+				{members?.map((member) => (
+					<li key={member.userEmail} className="flex flex-wrap items-center gap-2 p-2 text-sm">
+						<span className="min-w-0 flex-1 truncate">{member.userEmail}</span>
+						<select
+							aria-label={`Role for ${member.userEmail}`}
+							value={member.role}
+							onChange={(e) => save.mutate({ address: member.userEmail, nextRole: e.target.value as MailboxRole })}
+							className="h-8 rounded-md border bg-transparent px-2 text-sm"
+						>
+							<option value="owner">Owner</option>
+							<option value="member">Member</option>
+							<option value="viewer">Viewer</option>
+						</select>
+						<Button type="button" variant="ghost" size="icon-sm" onClick={() => remove.mutate(member.userEmail)} aria-label={`Remove ${member.userEmail}`}>
+							<X className="size-4" />
+						</Button>
+					</li>
+				))}
+			</ul>
+			<div className="flex flex-wrap items-end gap-2">
+				<div className="grid gap-1.5">
+					<FieldLabel htmlFor="member-email">Add a person</FieldLabel>
+					<Input
+						id="member-email"
+						type="email"
+						placeholder="person@example.com"
+						value={email}
+						onChange={(e) => setEmail(e.target.value)}
+						className="h-8 max-w-xs"
+					/>
+				</div>
+				<select
+					aria-label="Role for the new person"
+					value={role}
+					onChange={(e) => setRole(e.target.value as MailboxRole)}
+					className="h-8 rounded-md border bg-transparent px-2 text-sm"
+				>
+					<option value="member">Member</option>
+					<option value="owner">Owner</option>
+					<option value="viewer">Viewer</option>
+				</select>
+				<Button
+					type="button"
+					size="sm"
+					disabled={!email.trim() || save.isPending}
+					onClick={() => save.mutate({ address: email.trim(), nextRole: role })}
+				>
+					Add
+				</Button>
+			</div>
+		</section>
+	);
+}
+
 /** How much the mailbox holds, a full export, and the age-based cleanup policy. */
 function StorageSection({ mailboxId }: { mailboxId: string }) {
 	const usage = useQuery({
@@ -575,6 +736,7 @@ function StorageSection({ mailboxId }: { mailboxId: string }) {
 	});
 	const { data: settings } = useSettings(mailboxId);
 	const percent = usage.data ? Math.min(100, (usage.data.databaseBytes / usage.data.databaseLimitBytes) * 100) : 0;
+	const messagePercent = usage.data ? Math.min(100, (usage.data.messageBytes / usage.data.messageLimitBytes) * 100) : 0;
 	return (
 		<section className="grid gap-2" aria-labelledby="storage-heading">
 			<h3 id="storage-heading" className="text-sm font-medium">
@@ -584,9 +746,15 @@ function StorageSection({ mailboxId }: { mailboxId: string }) {
 				<>
 					<p className="text-sm text-muted-foreground">
 						{usage.data.messages.toLocaleString()} message{usage.data.messages === 1 ? "" : "s"},{" "}
-						{formatBytes(usage.data.messageBytes)}. Index and metadata: {formatBytes(usage.data.databaseBytes)} of{" "}
-						{formatBytes(usage.data.databaseLimitBytes)}.
+						{formatBytes(usage.data.messageBytes)} of {formatBytes(usage.data.messageLimitBytes)} soft R2 budget. Index and
+						metadata: {formatBytes(usage.data.databaseBytes)} of {formatBytes(usage.data.databaseLimitBytes)}.
 					</p>
+					{messagePercent >= 80 && (
+						<p className="text-sm text-amber-700 dark:text-amber-400">
+							This mailbox is using {Math.round(messagePercent)}% of its soft R2 budget. Delete old mail or download an
+							archive to keep storage costs down.
+						</p>
+					)}
 					<div
 						className="h-1.5 overflow-hidden rounded-full bg-muted"
 						role="progressbar"

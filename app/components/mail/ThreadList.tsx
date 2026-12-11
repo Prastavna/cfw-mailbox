@@ -200,8 +200,8 @@ export function ThreadList({ mailboxId, mailboxAddress, folderSegment, labelId, 
 					e: () => !readOnly && !inTrashOrSpam && act(Actions.archive, "archived"),
 					"#": () => !readOnly && labelId !== "TRASH" && act(Actions.trash, "moved to Trash"),
 					"!": () => !readOnly && labelId !== "SPAM" && act(Actions.spam, "marked as spam"),
-					I: () => !readOnly && act(Actions.markRead, ""),
-					U: () => !readOnly && act(Actions.markUnread, ""),
+					I: () => !readOnly && act(Actions.markRead, "marked as read"),
+					U: () => !readOnly && act(Actions.markUnread, "marked as unread"),
 					m: () => {
 						if (readOnly) return;
 						const targets = keyTargets();
@@ -693,11 +693,11 @@ function ThreadRow({ thread, href, me, chips, selected, onSelect, labelId, readO
 							/>
 						)}
 						{thread.unread ? (
-							<RowIconButton label="Mark as read" onClick={() => actions.modify(ids, Actions.markRead)}>
+							<RowIconButton label="Mark as read" onClick={() => actions.modify(ids, Actions.markRead, { message: "Conversation marked as read." })}>
 								<MailOpen className="size-4" />
 							</RowIconButton>
 						) : (
-							<RowIconButton label="Mark as unread" onClick={() => actions.modify(ids, Actions.markUnread)}>
+							<RowIconButton label="Mark as unread" onClick={() => actions.modify(ids, Actions.markUnread, { message: "Conversation marked as unread." })}>
 								<Mail className="size-4" />
 							</RowIconButton>
 						)}

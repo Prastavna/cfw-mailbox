@@ -5,6 +5,7 @@ import { Link, useNavigate, useSearchParams } from "react-router";
 import type { UnifiedThreadPage } from "../../shared/api";
 import { Button } from "~/components/ui/button";
 import { apiFetch, lastMailbox, PAGE_SIZE, useMe } from "~/lib/api";
+import { SEARCH_SEGMENT, SYSTEM_FOLDERS } from "~/lib/folders";
 import { formatListDate, participantsLabel } from "~/lib/format";
 import { cn } from "~/lib/utils";
 
@@ -39,10 +40,25 @@ export default function UnifiedPage() {
 			return apiFetch<UnifiedThreadPage>(`/unified/threads?${search}`);
 		},
 		getNextPageParam: (page) => page.nextCursor,
+		// There is no single mailbox socket here, so poll while the page is
+		// visible. A changed thread may live in any mailbox the person can open.
+		refetchInterval: 30_000,
+		refetchIntervalInBackground: false,
 	});
 	const rows = threads.data?.pages.flatMap((page) => page.threads) ?? [];
 	const home = me?.mailboxes.find((mailbox) => mailbox.id === lastMailbox()) ?? me?.mailboxes[0];
 	const title = query ? `Search all mailboxes for "${query}"` : (FOLDERS.find(([id]) => id === label)?.[1] ?? "Inbox");
+
+	/**
+	 * Opens a conversation in its own mailbox. The folder segment keeps the
+	 * label context, and `from=unified` sends the back link to this page.
+	 */
+	const threadHref = (mailboxId: string, threadId: string) => {
+		const segment = query ? SEARCH_SEGMENT : (SYSTEM_FOLDERS.find((folder) => folder.labelId === label)?.slug ?? "inbox");
+		const params = new URLSearchParams({ from: "unified", label });
+		if (query) params.set("q", query);
+		return `/mail/${mailboxId}/${segment}/${threadId}?${params}`;
+	};
 
 	const go = (next: { q?: string; label?: string }) => {
 		const search = new URLSearchParams();
@@ -131,7 +147,7 @@ export default function UnifiedPage() {
 							{rows.map((thread) => (
 								<li key={`${thread.mailboxId}:${thread.id}`}>
 									<Link
-										to={`/mail/${thread.mailboxId}/inbox/${thread.id}`}
+										to={threadHref(thread.mailboxId, thread.id)}
 										className="flex items-start gap-3 px-4 py-3 text-sm hover:bg-mail-hover"
 									>
 										<span

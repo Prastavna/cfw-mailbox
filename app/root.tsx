@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { isRouteErrorResponse, Links, Meta, Outlet, Scripts, ScrollRestoration, useNavigate } from "react-router";
+import { isRouteErrorResponse, Link, Links, Meta, Outlet, Scripts, ScrollRestoration, useNavigate } from "react-router";
 
 import type { Route } from "./+types/root";
 import { Toaster } from "./components/ui/sonner";
@@ -83,6 +83,13 @@ export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
 		<main className="container mx-auto p-4 pt-16">
 			<h1 className="text-xl font-medium">{message}</h1>
 			<p className="text-muted-foreground">{details}</p>
+			{isRouteErrorResponse(error) && error.status === 404 && (
+				<p className="mt-4">
+					<Link to="/" className="text-primary underline">
+						Back to mail
+					</Link>
+				</p>
+			)}
 			{stack && (
 				<pre className="w-full overflow-x-auto p-4 text-xs">
 					<code>{stack}</code>

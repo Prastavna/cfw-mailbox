@@ -1,5 +1,5 @@
 import type { UIMessage } from "ai";
-import type { ApprovalStatus, ImportJob, MailboxBackup, MailboxBackupSettings, Me, UpdateInfo } from "../../shared/api";
+import type { ApprovalStatus, DomainHealth, ImportJob, MailboxBackup, MailboxBackupSettings, Me, UpdateInfo } from "../../shared/api";
 import { ADDRESS_BOOK_LIMITS, DEFAULT_MAILBOX_BACKUP_SETTINGS } from "../../shared/api";
 import { normalizeAddress } from "../../shared/address";
 import {
@@ -234,6 +234,80 @@ export function createDemoServer(world: DemoWorld) {
 
 	// Admin
 	on("GET", "/admin/domains", () => world.domains);
+	// Setup checks from the same directory facts the Worker uses, without an
+	// outside service. Mailbox activity comes from the demo's stored messages.
+	on("GET", "/admin/domains/health", (): DomainHealth[] => {
+		const mailboxes = world.accessible().map(({ role: _, ...mailbox }) => mailbox);
+		const aliases = world.listAliases();
+		const activityFor = (mailboxId: string) => {
+			let lastReceivedAt: number | null = null;
+			let lastSentAt: number | null = null;
+			for (const message of world.mailbox(mailboxId).messages.values()) {
+				if (message.labels.has("SENT")) {
+					lastSentAt = lastSentAt === null ? message.sentAt : Math.max(lastSentAt, message.sentAt);
+				} else if (!message.labels.has("DRAFT") && !message.labels.has("OUTBOX")) {
+					lastReceivedAt = lastReceivedAt === null ? message.receivedAt : Math.max(lastReceivedAt, message.receivedAt);
+				}
+			}
+			return { lastReceivedAt, lastSentAt };
+		};
+		return world.domains.map((domain): DomainHealth => {
+			const boxes = mailboxes.filter((m) => m.domain === domain.domain);
+			const activity = boxes.map((m) => activityFor(m.id));
+			const lastReceivedAt = activity.reduce<number | null>(
+				(latest, value) => (value.lastReceivedAt === null ? latest : latest === null ? value.lastReceivedAt : Math.max(latest, value.lastReceivedAt)),
+				null,
+			);
+			const lastSentAt = activity.reduce<number | null>(
+				(latest, value) => (value.lastSentAt === null ? latest : latest === null ? value.lastSentAt : Math.max(latest, value.lastSentAt)),
+				null,
+			);
+			const aliasCount = aliases.filter((alias) => alias.address.slice(alias.address.lastIndexOf("@") + 1) === domain.domain).length;
+			const catchAll = domain.catchAllMailboxId ? boxes.find((m) => m.id === domain.catchAllMailboxId) : undefined;
+			return {
+				domain: domain.domain,
+				mailboxCount: boxes.length,
+				aliasCount,
+				lastReceivedAt,
+				lastSentAt,
+				checks: [
+					{
+						id: "mailboxes",
+						label: "Mailboxes",
+						state: boxes.length ? "ok" : "warn",
+						detail: boxes.length ? `${boxes.length} mailbox${boxes.length === 1 ? "" : "es"}` : "Add at least one mailbox on this domain.",
+					},
+					{
+						id: "receiving",
+						label: "Receiving",
+						state: lastReceivedAt === null ? "info" : "ok",
+						detail:
+							lastReceivedAt === null
+								? "No mail received yet. Turn on Email Routing and point this domain's MX record at Cloudflare."
+								: "Mail has arrived.",
+					},
+					{
+						id: "sending",
+						label: "Sending",
+						state: lastSentAt === null ? "info" : "ok",
+						detail: lastSentAt === null ? "No mail sent from this domain yet. Onboard it to Email Service before sending." : "Mail has been sent.",
+					},
+					{
+						id: "catch_all",
+						label: "Catch-all",
+						state: catchAll ? "ok" : "info",
+						detail: catchAll ? `Goes to ${catchAll.address}.` : "Off: mail to unknown addresses on this domain is rejected.",
+					},
+					{
+						id: "aliases",
+						label: "Aliases",
+						state: "info",
+						detail: aliasCount ? `${aliasCount} alias${aliasCount === 1 ? "" : "es"}` : "No aliases.",
+					},
+				],
+			};
+		});
+	});
 	on("POST", "/admin/domains", async ({ body }) => world.addDomain((await body()).domain), 201);
 	on("DELETE", "/admin/domains/:d", ({ params }) => void world.removeDomain(decodeURIComponent(params[0]!)));
 	on("PUT", "/admin/domains/:d/catch-all", async ({ params, body }) =>

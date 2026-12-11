@@ -14,7 +14,10 @@ import {
 	Underline,
 	Undo2,
 } from "lucide-react";
+import { useState } from "react";
 import { Button } from "~/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "~/components/ui/dialog";
+import { Input } from "~/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
 import { cn } from "~/lib/utils";
 
@@ -101,53 +104,124 @@ function ToolButton({
 }
 
 export function FormattingToolbar({ editor }: { editor: Editor | null }) {
+	const [linkOpen, setLinkOpen] = useState(false);
+	const [linkValue, setLinkValue] = useState("");
+	const [linkError, setLinkError] = useState<string | null>(null);
 	if (!editor) return null;
 	const chain = () => editor.chain().focus();
-	const setLink = () => {
+	const openLink = () => {
 		const previous = editor.getAttributes("link").href as string | undefined;
-		const url = window.prompt("Link address", previous ?? "https://");
-		if (url === null) return;
-		if (!url.trim() || url.trim() === "https://") return chain().extendMarkRange("link").unsetLink().run();
-		const href = /^(https?:|mailto:)/i.test(url.trim()) ? url.trim() : `https://${url.trim()}`;
+		setLinkValue(previous ?? "https://");
+		setLinkError(null);
+		setLinkOpen(true);
+	};
+	const applyLink = () => {
+		const value = linkValue.trim();
+		// An empty value removes the link, as before.
+		if (!value || value === "https://") {
+			chain().extendMarkRange("link").unsetLink().run();
+			setLinkOpen(false);
+			return;
+		}
+		if (/\s/.test(value)) {
+			setLinkError("Links can't contain spaces.");
+			return;
+		}
+		const email = /^[^@]+@[^@]+\.[^@]+$/.test(value);
+		const href = email ? `mailto:${value}` : /^(https?:|mailto:)/i.test(value) ? value : `https://${value}`;
+		try {
+			new URL(href);
+		} catch {
+			setLinkError("Enter a web address, like example.com, or an email address.");
+			return;
+		}
 		chain().extendMarkRange("link").setLink({ href }).run();
+		setLinkOpen(false);
 	};
 	return (
-		<div role="toolbar" aria-label="Formatting" className="mx-3 mb-1 flex flex-wrap items-center gap-0.5 rounded-md border bg-muted/40 px-1 py-0.5 shadow-xs">
-			<ToolButton label="Undo (Ctrl+Z)" onClick={() => chain().undo().run()} disabled={!editor.can().undo()}>
-				<Undo2 />
-			</ToolButton>
-			<ToolButton label="Redo (Ctrl+Y)" onClick={() => chain().redo().run()} disabled={!editor.can().redo()}>
-				<Redo2 />
-			</ToolButton>
-			<span className="mx-1 h-5 w-px bg-border" aria-hidden />
-			<ToolButton label="Bold (Ctrl+B)" active={editor.isActive("bold")} onClick={() => chain().toggleBold().run()}>
-				<Bold />
-			</ToolButton>
-			<ToolButton label="Italic (Ctrl+I)" active={editor.isActive("italic")} onClick={() => chain().toggleItalic().run()}>
-				<Italic />
-			</ToolButton>
-			<ToolButton label="Underline (Ctrl+U)" active={editor.isActive("underline")} onClick={() => chain().toggleUnderline().run()}>
-				<Underline />
-			</ToolButton>
-			<ToolButton label="Strikethrough" active={editor.isActive("strike")} onClick={() => chain().toggleStrike().run()}>
-				<Strikethrough />
-			</ToolButton>
-			<span className="mx-1 h-5 w-px bg-border" aria-hidden />
-			<ToolButton label="Insert link" active={editor.isActive("link")} onClick={setLink}>
-				<Link2 />
-			</ToolButton>
-			<ToolButton label="Numbered list" active={editor.isActive("orderedList")} onClick={() => chain().toggleOrderedList().run()}>
-				<ListOrdered />
-			</ToolButton>
-			<ToolButton label="Bulleted list" active={editor.isActive("bulletList")} onClick={() => chain().toggleBulletList().run()}>
-				<List />
-			</ToolButton>
-			<ToolButton label="Quote" active={editor.isActive("blockquote")} onClick={() => chain().toggleBlockquote().run()}>
-				<Quote />
-			</ToolButton>
-			<ToolButton label="Remove formatting" onClick={() => chain().unsetAllMarks().clearNodes().run()}>
-				<RemoveFormatting />
-			</ToolButton>
-		</div>
+		<>
+			<div role="toolbar" aria-label="Formatting" className="mx-3 mb-1 flex flex-wrap items-center gap-0.5 rounded-md border bg-muted/40 px-1 py-0.5 shadow-xs">
+				<ToolButton label="Undo (Ctrl+Z)" onClick={() => chain().undo().run()} disabled={!editor.can().undo()}>
+					<Undo2 />
+				</ToolButton>
+				<ToolButton label="Redo (Ctrl+Y)" onClick={() => chain().redo().run()} disabled={!editor.can().redo()}>
+					<Redo2 />
+				</ToolButton>
+				<span className="mx-1 h-5 w-px bg-border" aria-hidden />
+				<ToolButton label="Bold (Ctrl+B)" active={editor.isActive("bold")} onClick={() => chain().toggleBold().run()}>
+					<Bold />
+				</ToolButton>
+				<ToolButton label="Italic (Ctrl+I)" active={editor.isActive("italic")} onClick={() => chain().toggleItalic().run()}>
+					<Italic />
+				</ToolButton>
+				<ToolButton label="Underline (Ctrl+U)" active={editor.isActive("underline")} onClick={() => chain().toggleUnderline().run()}>
+					<Underline />
+				</ToolButton>
+				<ToolButton label="Strikethrough" active={editor.isActive("strike")} onClick={() => chain().toggleStrike().run()}>
+					<Strikethrough />
+				</ToolButton>
+				<span className="mx-1 h-5 w-px bg-border" aria-hidden />
+				<ToolButton label="Insert link" active={editor.isActive("link")} onClick={openLink}>
+					<Link2 />
+				</ToolButton>
+				<ToolButton label="Numbered list" active={editor.isActive("orderedList")} onClick={() => chain().toggleOrderedList().run()}>
+					<ListOrdered />
+				</ToolButton>
+				<ToolButton label="Bulleted list" active={editor.isActive("bulletList")} onClick={() => chain().toggleBulletList().run()}>
+					<List />
+				</ToolButton>
+				<ToolButton label="Quote" active={editor.isActive("blockquote")} onClick={() => chain().toggleBlockquote().run()}>
+					<Quote />
+				</ToolButton>
+				<ToolButton label="Remove formatting" onClick={() => chain().unsetAllMarks().clearNodes().run()}>
+					<RemoveFormatting />
+				</ToolButton>
+			</div>
+			<Dialog
+				open={linkOpen}
+				onOpenChange={(open) => {
+					setLinkOpen(open);
+					if (!open) setLinkError(null);
+				}}
+			>
+				<DialogContent className="sm:max-w-md">
+					<form
+						className="flex flex-col gap-4"
+						onSubmit={(event) => {
+							event.preventDefault();
+							applyLink();
+						}}
+					>
+						<DialogHeader>
+							<DialogTitle>Insert link</DialogTitle>
+							<DialogDescription>Leave the address empty to remove the link.</DialogDescription>
+						</DialogHeader>
+						<Input
+							aria-label="Link address"
+							value={linkValue}
+							onChange={(event) => {
+								setLinkValue(event.target.value);
+								setLinkError(null);
+							}}
+							placeholder="https://example.com"
+							autoFocus
+							aria-invalid={!!linkError}
+							aria-describedby={linkError ? "link-error" : undefined}
+						/>
+						{linkError && (
+							<p id="link-error" role="alert" className="text-sm text-destructive">
+								{linkError}
+							</p>
+						)}
+						<DialogFooter>
+							<Button type="button" variant="ghost" onClick={() => setLinkOpen(false)}>
+								Cancel
+							</Button>
+							<Button type="submit">Apply link</Button>
+						</DialogFooter>
+					</form>
+				</DialogContent>
+			</Dialog>
+		</>
 	);
 }

@@ -109,10 +109,13 @@ export function ActionBar({ mailboxId, targets, currentLabelId, labels, actions,
 		);
 	};
 
-	const toggleLabel = (label: Label, checked: boolean) => {
+	const toggleLabel = async (label: Label, checked: boolean) => {
 		const delta = checked ? { add: [label.id] } : { remove: [label.id] };
 		const message = checked ? plural(n, `added to "${label.name}"`) : plural(n, `removed from "${label.name}"`);
-		return bulk ? actions.modifyAll(bulk.labelId, delta, { message }) : actions.modify(ids, delta, { message });
+		const done = bulk
+			? await actions.modifyAll(bulk.labelId, delta, { message })
+			: await actions.modify(ids, delta, { message });
+		if (done) onDone?.(!checked && label.id === currentLabelId ? "removed" : "changed");
 	};
 
 	/** A too-large selection would make an unusable URL; stop it before the browser leaves. */
@@ -169,11 +172,11 @@ export function ActionBar({ mailboxId, targets, currentLabelId, labels, actions,
 			<span className="mx-1 h-5 w-px bg-border" aria-hidden />
 
 			{anyUnread ? (
-				<IconAction label="Mark as read" onClick={() => run(Actions.markRead, "", "changed")}>
+				<IconAction label="Mark as read" onClick={() => run(Actions.markRead, plural(n, "marked as read"), "changed")}>
 					<MailOpen className="size-4" />
 				</IconAction>
 			) : (
-				<IconAction label="Mark as unread" onClick={() => run(Actions.markUnread, "", "markedUnread")}>
+				<IconAction label="Mark as unread" onClick={() => run(Actions.markUnread, plural(n, "marked as unread"), "markedUnread")}>
 					<Mail className="size-4" />
 				</IconAction>
 			)}
@@ -225,38 +228,61 @@ export function ActionBar({ mailboxId, targets, currentLabelId, labels, actions,
 				</DropdownMenuContent>
 			</DropdownMenu>
 
-			{!bulk && (
-				<DropdownMenu>
-					<Tooltip>
-						<TooltipTrigger asChild>
-							<DropdownMenuTrigger asChild>
-								<Button variant="ghost" size="icon" className="rounded-full" aria-label="Labels">
-									<Tags className="size-4" />
-								</Button>
-							</DropdownMenuTrigger>
-						</TooltipTrigger>
-						<TooltipContent>Labels</TooltipContent>
-					</Tooltip>
-					<DropdownMenuContent align="start" className="w-56">
-						<DropdownMenuLabel>Label as:</DropdownMenuLabel>
-						{userLabels.length === 0 && <p className="text-muted-foreground px-2 py-1 text-sm">No labels yet</p>}
-						{userLabels.map((l) => (
-							<DropdownMenuCheckboxItem
-								key={l.id}
-								checked={labelState(l.id)}
-								onSelect={(e) => e.preventDefault()}
-								onCheckedChange={(checked) => toggleLabel(l, checked === true)}
-							>
-								<Tag className="size-4" style={l.color ? { color: l.color } : undefined} /> {l.name}
-							</DropdownMenuCheckboxItem>
-						))}
-						<DropdownMenuSeparator />
-						<DropdownMenuItem onSelect={() => setCreatingLabel(true)}>
-							<Plus className="size-4" /> Create new
-						</DropdownMenuItem>
-					</DropdownMenuContent>
-				</DropdownMenu>
-			)}
+			<DropdownMenu>
+				<Tooltip>
+					<TooltipTrigger asChild>
+						<DropdownMenuTrigger asChild>
+							<Button variant="ghost" size="icon" className="rounded-full" aria-label="Labels">
+								<Tags className="size-4" />
+							</Button>
+						</DropdownMenuTrigger>
+					</TooltipTrigger>
+					<TooltipContent>Labels</TooltipContent>
+				</Tooltip>
+				<DropdownMenuContent align="start" className="w-56">
+					{bulk ? (
+						<>
+							<DropdownMenuLabel>Apply label:</DropdownMenuLabel>
+							{userLabels.length === 0 && <p className="text-muted-foreground px-2 py-1 text-sm">No labels yet</p>}
+							{userLabels.map((l) => (
+								<DropdownMenuItem key={`add-${l.id}`} onSelect={() => void toggleLabel(l, true)}>
+									<Tag className="size-4" style={l.color ? { color: l.color } : undefined} /> {l.name}
+								</DropdownMenuItem>
+							))}
+							{userLabels.length > 0 && (
+								<>
+									<DropdownMenuSeparator />
+									<DropdownMenuLabel>Remove label:</DropdownMenuLabel>
+									{userLabels.map((l) => (
+										<DropdownMenuItem key={`remove-${l.id}`} onSelect={() => void toggleLabel(l, false)}>
+											<Tag className="size-4" style={l.color ? { color: l.color } : undefined} /> {l.name}
+										</DropdownMenuItem>
+									))}
+								</>
+							)}
+						</>
+					) : (
+						<>
+							<DropdownMenuLabel>Label as:</DropdownMenuLabel>
+							{userLabels.length === 0 && <p className="text-muted-foreground px-2 py-1 text-sm">No labels yet</p>}
+							{userLabels.map((l) => (
+								<DropdownMenuCheckboxItem
+									key={l.id}
+									checked={labelState(l.id)}
+									onSelect={(e) => e.preventDefault()}
+									onCheckedChange={(checked) => void toggleLabel(l, checked === true)}
+								>
+									<Tag className="size-4" style={l.color ? { color: l.color } : undefined} /> {l.name}
+								</DropdownMenuCheckboxItem>
+							))}
+						</>
+					)}
+					<DropdownMenuSeparator />
+					<DropdownMenuItem onSelect={() => setCreatingLabel(true)}>
+						<Plus className="size-4" /> Create new
+					</DropdownMenuItem>
+				</DropdownMenuContent>
+			</DropdownMenu>
 
 			<DropdownMenu>
 				<DropdownMenuTrigger asChild>
@@ -320,7 +346,10 @@ export function ActionBar({ mailboxId, targets, currentLabelId, labels, actions,
 				onOpenChange={setCreatingLabel}
 				onSubmit={async (input) => {
 					const label = await actions.createLabel(input);
-					await actions.modify(ids, { add: [label.id] }, { message: plural(n, `added to "${label.name}"`) });
+					const message = plural(n, `added to "${label.name}"`);
+					if (bulk) await actions.modifyAll(bulk.labelId, { add: [label.id] }, { message });
+					else await actions.modify(ids, { add: [label.id] }, { message });
+					onDone?.("changed");
 				}}
 			/>
 			<ConfirmDialog

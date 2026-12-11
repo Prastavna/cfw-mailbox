@@ -3,6 +3,12 @@ import { defineConfig, devices } from "@playwright/test";
 const PORT = Number(process.env.E2E_PORT ?? 5180);
 
 /**
+ * E2E_BROWSERS=all also runs the desktop suite in Firefox and WebKit, after
+ * `pnpm exec playwright install firefox webkit`. CI stays Chromium-only by default.
+ */
+const allBrowsers = process.env.E2E_BROWSERS === "all";
+
+/**
  * End-to-end tests against `pnpm dev` (local dev auth, simulated sending), with state kept in
  * .wrangler/e2e-state, apart from your own dev data. Each test makes its own mailbox.
  *
@@ -28,6 +34,12 @@ export default defineConfig({
 	projects: [
 		{ name: "desktop", use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } }, testIgnore: /mobile\.spec/ },
 		{ name: "mobile", use: { ...devices["Pixel 7"] }, testMatch: /mobile\.spec/ },
+		...(allBrowsers
+			? [
+					{ name: "firefox", use: { ...devices["Desktop Firefox"], viewport: { width: 1440, height: 900 } }, testIgnore: /mobile\.spec/ },
+					{ name: "webkit", use: { ...devices["Desktop Safari"], viewport: { width: 1440, height: 900 } }, testIgnore: /mobile\.spec/ },
+				]
+			: []),
 	],
 	webServer: {
 		command: `pnpm dev --port ${PORT} --strictPort`,

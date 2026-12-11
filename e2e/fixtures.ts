@@ -72,10 +72,23 @@ export async function deliver(request: APIRequestContext, mailbox: TestMailbox, 
 
 /**
  * Console errors that aren't the email sandbox doing its job: blocking remote content, and
- * refusing the scripts Playwright itself tries to run in sandboxed frames.
+ * refusing the scripts Playwright itself tries to run in sandboxed frames. The dev server
+ * also logs its own noise in Firefox and WebKit (Vite's eval, and the live socket closing
+ * on navigation), which a production build does not produce.
  */
 function isUnexpected(text: string): boolean {
-	return !/Content Security Policy|Blocked script execution in 'about:srcdoc'/.test(text);
+	const expected = [
+		/Content Security Policy|Blocked script execution in 'about:srcdoc'/,
+		// Vite pre-bundles dependencies that use eval; the CSP in dev has no 'unsafe-eval'.
+		/blocked a JavaScript eval/,
+		// The live-update socket is torn down whenever the page navigates.
+		/WebSocket connection to 'ws:\/\/[^']+\/events' failed/,
+		/can(?:’|')t establish a connection to the server at ws:\/\/\S+\/events/,
+		/connection to ws:\/\/\S+\/events was interrupted while the page was loading/,
+		// A dev-server font request can be cancelled while the page is polling.
+		/downloadable font: download failed/,
+	];
+	return !expected.some((pattern) => pattern.test(text));
 }
 
 export const test = base.extend<{ mailbox: TestMailbox; consoleErrors: string[] }>({

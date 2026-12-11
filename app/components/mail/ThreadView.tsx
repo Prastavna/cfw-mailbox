@@ -172,8 +172,8 @@ export function ThreadView({ mailboxId, mailboxAddress, threadId, backHref, curr
 			"#": () => !readOnly && currentLabelId !== "TRASH" && void actions.modify([threadId], Actions.trash, { message: "Conversation moved to Trash." }).then(back),
 			"!": () => !readOnly && currentLabelId !== "SPAM" && void actions.modify([threadId], Actions.spam, { message: "Conversation marked as spam." }).then(back),
 			s: () => !readOnly && data && void actions.modify([threadId], data.thread.labelIds.includes("STARRED") ? Actions.unstar : Actions.star),
-			U: () => !readOnly && void actions.modify([threadId], Actions.markUnread).then(back),
-			I: () => !readOnly && void actions.modify([threadId], Actions.markRead),
+			U: () => !readOnly && void actions.modify([threadId], Actions.markUnread, { message: "Conversation marked as unread." }).then(back),
+			I: () => !readOnly && void actions.modify([threadId], Actions.markRead, { message: "Conversation marked as read." }),
 			m: () =>
 				!readOnly &&
 				data &&

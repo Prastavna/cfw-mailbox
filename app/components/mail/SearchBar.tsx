@@ -122,7 +122,7 @@ export function SearchBar({ mailboxId, labels, onCreateFilter }: SearchBarProps)
 								type="button"
 								variant="ghost"
 								size="icon"
-								className="hidden rounded-full sm:inline-flex"
+								className="rounded-full"
 								aria-label="Show search options"
 								onClick={openAdvanced}
 							>

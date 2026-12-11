@@ -230,3 +230,19 @@ html[data-theme="dark"] .theme-icon-dark {
 	pointer-events: none;
 	color: var(--muted-foreground);
 }
+/*
+ * People who ask the system for less motion still get the result, not the
+ * animation: swiped rows, toasts, panels and progress bars settle at once.
+ */
+@media (prefers-reduced-motion: reduce) {
+	[role="listitem"],
+	[role="listitem"] *,
+	[data-sonner-toast],
+	[data-slot="dialog-content"],
+	[data-slot="dialog-overlay"],
+	[role="progressbar"] > * {
+		transition-duration: 0.01ms !important;
+		animation-duration: 0.01ms !important;
+		animation-iteration-count: 1 !important;
+	}
+}

@@ -20,8 +20,10 @@ export default defineConfig({
 					// The reply webhook is optional; tests that tag an address replace webhookTransport.
 					REPLY_WEBHOOK_URL: "https://hooks.example.test/reply",
 					REPLY_WEBHOOK_SECRET: "test-webhook-secret",
+					// test/load.test.ts is slow; run it alone with LOAD_TEST=1.
+					LOAD_TEST: process.env.LOAD_TEST ?? "",
 				},
-				// Tests make many requests as one user; test/limits.test.ts covers the 429 path.
+				// Tests make many requests as one user; test/hardening.test.ts covers the 429 path.
 				ratelimits: {
 					API_LIMITER: { namespace_id: "41001", simple: { limit: 1_000_000, period: 60 } },
 					HEAVY_LIMITER: { namespace_id: "41002", simple: { limit: 1_000_000, period: 60 } },
@@ -38,5 +40,18 @@ export default defineConfig({
 		testTimeout: 20_000,
 		// Extension fixtures do the same cold start inside beforeEach.
 		hookTimeout: 20_000,
+		// pnpm exec vitest run --coverage (needs @vitest/coverage-v8@4.1.12)
+		coverage: {
+			provider: "v8",
+			reporter: ["text", "html"],
+			include: ["workers/**/*.ts", "shared/**/*.ts"],
+			exclude: ["**/*.d.ts"],
+			thresholds: {
+				statements: 60,
+				branches: 50,
+				functions: 60,
+				lines: 60,
+			},
+		},
 	},
 });

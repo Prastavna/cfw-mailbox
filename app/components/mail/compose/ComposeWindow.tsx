@@ -78,6 +78,8 @@ function fromDraft(d: DraftDetail): Initial {
 function ComposeFrame({ win, mailbox }: { win: ComposeWindow; mailbox: MailboxAccess }) {
 	const { update, close } = useComposeStore.getState();
 	const desktop = useMediaQuery("(min-width: 768px)");
+	const sectionRef = useRef<HTMLElement | null>(null);
+	const restoreFocus = useRef<HTMLElement | null>(null);
 	const [initial, setInitial] = useState<Initial | null>(() =>
 		win.seed
 			? {
@@ -91,6 +93,57 @@ function ComposeFrame({ win, mailbox }: { win: ComposeWindow; mailbox: MailboxAc
 				}
 			: null,
 	);
+
+	// The window behaves like a modal for the keyboard: focus stays inside while
+	// it is open, and returns to the control that opened it when it closes.
+	useEffect(() => {
+		restoreFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+		return () => {
+			if (restoreFocus.current?.isConnected) restoreFocus.current.focus();
+		};
+	}, []);
+
+	useEffect(() => {
+		if (!initial || win.minimized) return;
+		const section = sectionRef.current;
+		if (!section || section.contains(document.activeElement)) return;
+		const target = section.querySelector<HTMLElement>('[contenteditable="true"]') ?? section;
+		target.focus();
+	}, [initial, win.minimized]);
+
+	// A minimized window cannot hold focus inside its hidden form.
+	useEffect(() => {
+		if (!win.minimized) return;
+		const section = sectionRef.current;
+		if (section && section.contains(document.activeElement)) section.focus();
+	}, [win.minimized]);
+
+	const trapFocus = (event: React.KeyboardEvent<HTMLElement>) => {
+		if (event.key !== "Tab" || win.minimized) return;
+		// A dialog opened by the form is portaled; Radix traps focus there itself.
+		if (document.activeElement?.closest('[data-slot="dialog-content"]')) return;
+		const section = sectionRef.current;
+		if (!section) return;
+		const items = [
+			...section.querySelectorAll<HTMLElement>(
+				'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [contenteditable="true"], [tabindex]:not([tabindex="-1"])',
+			),
+		].filter((element) => element.offsetParent !== null);
+		if (!items.length) return;
+		const first = items[0]!;
+		const last = items.at(-1)!;
+		const active = document.activeElement;
+		if (event.shiftKey) {
+			if (active === first || !section.contains(active)) {
+				event.preventDefault();
+				last.focus();
+			}
+		} else if (active === last || !section.contains(active)) {
+			event.preventDefault();
+			first.focus();
+		}
+	};
+
 
 	useEffect(() => {
 		if (initial || !win.draftId) return;
@@ -131,8 +184,12 @@ function ComposeFrame({ win, mailbox }: { win: ComposeWindow; mailbox: MailboxAc
 				<div className="pointer-events-auto fixed inset-0 z-40 bg-black/40" onClick={() => update(win.key, { maximized: false })} aria-hidden />
 			)}
 			<section
+				ref={sectionRef}
 				role="dialog"
+				aria-modal={win.minimized ? undefined : true}
 				aria-label={win.title || "New Message"}
+				tabIndex={-1}
+				onKeyDown={trapFocus}
 				className={cn(
 					"pointer-events-auto flex flex-col overflow-hidden bg-background shadow-[0_8px_10px_1px_rgba(0,0,0,.14),0_3px_14px_2px_rgba(0,0,0,.12)]",
 					fullscreen
@@ -220,6 +277,7 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 	const [showCc, setShowCc] = useState(initial.cc.length > 0);
 	const [showBcc, setShowBcc] = useState(initial.bcc.length > 0);
 	const [subject, setSubject] = useState(initial.subject);
+	const [quote, setQuote] = useState<string | null>(initial.quote);
 	const [attachments, setAttachments] = useState(initial.attachments);
 	const [uploading, setUploading] = useState<{ key: string; name: string; size: number }[]>([]);
 	const [showQuote, setShowQuote] = useState(initial.parent?.kind === "forward");
@@ -228,7 +286,12 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 	const [sending, setSending] = useState(false);
 	const [picking, setPicking] = useState(false);
 	/** A send waiting on "did you mean to attach something?". */
-	const [reminder, setReminder] = useState<{ at?: number; archive: boolean } | null>(null);
+	const [reminder, setReminder] = useState<{ at?: number; archive: boolean; skipReminder: boolean } | null>(null);
+	/** A send waiting on "send without a subject or text?". */
+	const [emptyConfirm, setEmptyConfirm] = useState<{ at?: number; archive: boolean; skipReminder: boolean } | null>(null);
+	/** The draft changed elsewhere; offer the three ways out instead of a dead end. */
+	const [conflictOpen, setConflictOpen] = useState(false);
+	const [resolving, setResolving] = useState(false);
 	const [mergeTemplate, setMergeTemplate] = useState<{ subject: string; html: string; from: string } | null>(null);
 	const [editor, setEditor] = useState<Editor | null>(null);
 	const trackingReady = useExtensionReady("tracking");
@@ -243,13 +306,15 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 
 	const draftId = useRef(win.draftId);
 	const version = useRef(initial.version);
-	const conflictNotified = useRef(false);
+	/** A 409 stopped autosave until the person chooses how to resolve it. */
+	const conflict = useRef(false);
 	// Whether the window opened on a saved draft. Autosave gives a new message a
 	// draftId later, which must not turn it into "keep the saved choice" mid-compose.
 	const openedAsDraft = useRef(Boolean(win.draftId));
 	const dirty = useRef(false);
 	const bodyTouched = useRef(false);
 	const swappingSignature = useRef(false);
+	const applyingRemote = useRef(false);
 	const inherited = useRef(initial.inherited);
 	const generated = useRef<GeneratedAttachment[]>(initial.generatedAttachments ?? []);
 	const queue = useRef<Promise<unknown>>(Promise.resolve());
@@ -270,7 +335,7 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 	const fields = (): DraftFields => {
 		const valid = (list: EmailAddress[]) => list.filter((a) => isValidAddress(a.address));
 		const { to, cc, bcc, subject, trackOpens, from } = latest.current;
-		return { to: valid(to), cc: valid(cc), bcc: valid(bcc), subject, trackOpens, from, html: (editorRef.current?.getHTML() ?? initial.body) + (initial.quote ?? "") };
+		return { to: valid(to), cc: valid(cc), bcc: valid(bcc), subject, trackOpens, from, html: (editorRef.current?.getHTML() ?? initial.body) + (quote ?? "") };
 	};
 
 	// A new message follows "Track new messages by default"; a draft opened from the
@@ -302,6 +367,9 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 	/** Saves the draft (creating it the first time). Saves run one after another. */
 	const persist = (force = false): Promise<string> => {
 		const run = async () => {
+			// Autosave waits while the person resolves a conflict; sending also
+			// stops at the dialog instead of sending the server's older copy.
+			if (conflict.current) return draftId.current!;
 			if (!force && !dirty.current && draftId.current) return draftId.current;
 			dirty.current = false;
 			setStatus("saving");
@@ -338,11 +406,9 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 			} catch (err) {
 				dirty.current = true;
 				if (err instanceof ApiRequestError && err.status === 409) {
+					conflict.current = true;
 					setStatus("conflict");
-					if (!conflictNotified.current) {
-						conflictNotified.current = true;
-						toast.error("This draft changed in another window. Close and reopen it to see the latest version.");
-					}
+					setConflictOpen(true);
 				} else {
 					setStatus("error");
 				}
@@ -356,7 +422,8 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 
 	const changed = () => {
 		dirty.current = true;
-		setStatus((s) => (s === "saving" ? s : "idle"));
+		// A conflict keeps its status (and the Resolve button) until it is settled.
+		setStatus((s) => (s === "saving" || s === "conflict" ? s : "idle"));
 		clearTimeout(timer.current);
 		timer.current = setTimeout(() => persist().catch(() => {}), AUTOSAVE_MS);
 	};
@@ -405,8 +472,86 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 		toast("Draft discarded.");
 	};
 
-	const send = async (at?: number, options: { archive?: boolean; skipReminder?: boolean } = {}) => {
+	/** Replaces the form with the newest saved draft. Local attachments stay listed. */
+	const loadLatestDraft = async () => {
+		if (!draftId.current) return;
+		setResolving(true);
+		try {
+			const latestDraft = await draftsApi.get(mailbox.id, draftId.current);
+			version.current = latestDraft.version;
+			latest.current = {
+				to: latestDraft.to,
+				cc: latestDraft.cc,
+				bcc: latestDraft.bcc,
+				from: latestDraft.from,
+				subject: latestDraft.subject,
+				trackOpens: latestDraft.trackOpens,
+			};
+			setTo(latestDraft.to);
+			setCc(latestDraft.cc);
+			setBcc(latestDraft.bcc);
+			setShowCc(latestDraft.cc.length > 0);
+			setShowBcc(latestDraft.bcc.length > 0);
+			setFrom(latestDraft.from);
+			setSubject(latestDraft.subject);
+			setTrackOpens(latestDraft.trackOpens);
+			update(win.key, { title: latestDraft.subject || "New Message" });
+			const parts = splitDraftHtml(latestDraft.html);
+			setQuote(parts.quote);
+			if (editorRef.current) {
+				// The editor's own change event must not schedule another save.
+				applyingRemote.current = true;
+				try {
+					editorRef.current.commands.setContent(parts.body);
+				} finally {
+					applyingRemote.current = false;
+				}
+			}
+			setAttachments((current) => {
+				const seen = new Set(latestDraft.attachments.map((a) => a.id));
+				return [...latestDraft.attachments, ...current.filter((a) => !seen.has(a.id))];
+			});
+			inherited.current = false;
+			conflict.current = false;
+			dirty.current = false;
+			setStatus("saved");
+			setConflictOpen(false);
+			toast("Loaded the latest version of the draft.");
+		} catch (err) {
+			toast.error(`Couldn't load the latest draft: ${(err as Error).message}`);
+		} finally {
+			setResolving(false);
+		}
+	};
+
+	/** Overwrites the newest saved draft with what is in this window. */
+	const keepLocalCopy = async () => {
+		if (!draftId.current) return;
+		setResolving(true);
+		try {
+			// Take the current version so the next save is accepted, then write
+			// the local fields and attachments over it.
+			const latestDraft = await draftsApi.get(mailbox.id, draftId.current);
+			version.current = latestDraft.version;
+			conflict.current = false;
+			dirty.current = true;
+			setConflictOpen(false);
+			await persist(true);
+			toast("Your copy replaced the latest version of the draft.");
+		} catch (err) {
+			toast.error(`Couldn't save your copy: ${(err as Error).message}`);
+		} finally {
+			setResolving(false);
+		}
+	};
+
+	const send = async (at?: number, options: { archive?: boolean; skipReminder?: boolean; skipEmptyCheck?: boolean } = {}) => {
 		if (sending) return;
+		// The server copy is newer than this window: let the person choose first.
+		if (conflict.current) {
+			setConflictOpen(true);
+			return;
+		}
 		const lists = {
 			to: toRef.current?.commit() ?? to,
 			cc: ccRef.current?.commit() ?? cc,
@@ -433,7 +578,10 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 			return;
 		}
 		const bodyText = editor?.getText().trim() ?? "";
-		if (!subject.trim() && !bodyText && !window.confirm("Send this message without a subject or text in the body?")) return;
+		if (!options.skipEmptyCheck && !subject.trim() && !bodyText) {
+			setEmptyConfirm({ at, archive: !!options.archive, skipReminder: !!options.skipReminder });
+			return;
+		}
 		// Quoted mail is kept out of the editor text, so only what the person wrote is checked.
 		if (
 			!options.skipReminder &&
@@ -442,7 +590,7 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 			!generated.current.length &&
 			mentionsAttachment(`${subject}\n${bodyText}`)
 		) {
-			setReminder({ at, archive: !!options.archive });
+			setReminder({ at, archive: !!options.archive, skipReminder: true });
 			return;
 		}
 
@@ -580,7 +728,7 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 		<div
 			className="flex min-h-0 flex-1 flex-col"
 			onKeyDown={(e) => {
-				if (e.key === "Escape" && !e.defaultPrevented) {
+				if (e.key === "Escape" && !e.defaultPrevented && !conflictOpen && !emptyConfirm && !reminder) {
 					e.preventDefault();
 					close(win.key);
 				} else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
@@ -669,13 +817,14 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 						setEditor(e);
 					}}
 					onChange={() => {
+						if (applyingRemote.current) return;
 						if (!swappingSignature.current) bodyTouched.current = true;
 						changed();
 					}}
 					onSubmit={() => void send()}
 					className="min-h-24 flex-none overflow-visible"
 				/>
-				{initial.quote && (
+				{quote && (
 					<div className="px-4 pb-2">
 						<Button
 							variant="secondary"
@@ -689,7 +838,7 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 						</Button>
 						{showQuote && (
 							<RenderBoundary fallback={null}>
-								<QuotePreview html={initial.quote} mailboxId={mailbox.id} draftId={draftId.current} attachments={attachments} />
+								<QuotePreview html={quote} mailboxId={mailbox.id} draftId={draftId.current} attachments={attachments} />
 							</RenderBoundary>
 						)}
 					</div>
@@ -813,8 +962,19 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 						void addFiles(files);
 					}}
 				/>
-				<span className="ml-2 flex-1 truncate text-xs text-muted-foreground" aria-live="polite">
+				<span className="ml-2 flex flex-1 items-center gap-2 truncate text-xs text-muted-foreground" aria-live="polite">
 					{statusText}
+					{status === "conflict" && (
+						<Button
+							type="button"
+							variant="link"
+							size="sm"
+							className="h-auto shrink-0 p-0 text-xs"
+							onClick={() => setConflictOpen(true)}
+						>
+							Resolve
+						</Button>
+					)}
 				</span>
 				<ToolbarButton label="Discard draft" onClick={() => void discard()}>
 					<Trash2 />
@@ -866,6 +1026,65 @@ function ComposeForm({ win, mailbox, initial }: { win: ComposeWindow; mailbox: M
 							}}
 						>
 							Send anyway
+						</Button>
+					</DialogFooter>
+				</DialogContent>
+			</Dialog>
+			<Dialog
+				open={!!emptyConfirm}
+				onOpenChange={(open) => {
+					if (!open) setEmptyConfirm(null);
+				}}
+			>
+				<DialogContent className="sm:max-w-md">
+					<DialogHeader>
+						<DialogTitle>Send without a subject or text?</DialogTitle>
+						<DialogDescription>This message has no subject and nothing written in the body.</DialogDescription>
+					</DialogHeader>
+					<DialogFooter>
+						<Button variant="ghost" onClick={() => setEmptyConfirm(null)}>
+							Keep editing
+						</Button>
+						<Button
+							onClick={() => {
+								const pending = emptyConfirm;
+								setEmptyConfirm(null);
+								if (pending)
+									void send(pending.at, {
+										archive: pending.archive,
+										skipReminder: pending.skipReminder,
+										skipEmptyCheck: true,
+									});
+							}}
+						>
+							Send anyway
+						</Button>
+					</DialogFooter>
+				</DialogContent>
+			</Dialog>
+			<Dialog
+				open={conflictOpen}
+				onOpenChange={(open) => {
+					if (!open) setConflictOpen(false);
+				}}
+			>
+				<DialogContent className="sm:max-w-md" showCloseButton={false}>
+					<DialogHeader>
+						<DialogTitle>This draft changed elsewhere</DialogTitle>
+						<DialogDescription>
+							Another window saved a newer version. Choose which copy to keep. Attachments and generated files stay with this
+							window either way.
+						</DialogDescription>
+					</DialogHeader>
+					<DialogFooter>
+						<Button variant="ghost" onClick={() => setConflictOpen(false)} disabled={resolving}>
+							Cancel
+						</Button>
+						<Button variant="outline" onClick={() => void loadLatestDraft()} disabled={resolving}>
+							Load latest
+						</Button>
+						<Button onClick={() => void keepLocalCopy()} disabled={resolving}>
+							{resolving ? "Saving…" : "Keep my copy"}
 						</Button>
 					</DialogFooter>
 				</DialogContent>

@@ -1,9 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, AtSign, ChevronDown, ChevronRight, Download, Globe, History, Inbox, Plus, Trash2, Upload, UserPlus } from "lucide-react";
+import { ArrowLeft, AtSign, ChevronDown, ChevronRight, Download, Globe, History, Inbox, Pencil, Plus, Trash2, Upload, UserPlus, Users } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
 import { toast } from "sonner";
-import type { Alias, AuditEntry, BackupData, Domain, DomainHealth, ImportJob, Mailbox, MailboxBackup, MailboxRole, Member, RestoreResult } from "../../shared/api";
+import type { Alias, AuditEntry, BackupData, DirectoryUser, DirectoryUsers, Domain, DomainHealth, ImportJob, Mailbox, MailboxBackup, MailboxRole, Member, RestoreResult } from "../../shared/api";
 import { AUDIT_ACTIONS } from "../../shared/api";
 import { ConfirmDialog } from "~/components/mail/LabelDialog";
 import { Button } from "~/components/ui/button";
@@ -26,6 +26,7 @@ const adminKeys = {
 	aliases: (id: string) => ["admin", "aliases", id] as const,
 	backups: (id: string) => ["admin", "backups", id] as const,
 	audit: (query: string) => ["admin", "audit", query] as const,
+	users: ["admin", "users"] as const,
 	health: ["admin", "health"] as const,
 };
 
@@ -62,6 +63,7 @@ export default function AdminPage() {
 				<main className="mx-auto flex max-w-4xl flex-col gap-6 px-4 pb-16">
 					<DomainsSection />
 					<MailboxesSection />
+					<UsersSection />
 					<BackupSection />
 					<AuditSection />
 				</main>
@@ -231,6 +233,8 @@ function MailboxesSection() {
 	const [owner, setOwner] = useState("");
 	const [open, setOpen] = useState<string | null>(null);
 	const [deleting, setDeleting] = useState<Mailbox | null>(null);
+	const [renaming, setRenaming] = useState<string | null>(null);
+	const [newName, setNewName] = useState("");
 	const chosenDomain = domain || domains?.[0]?.domain || "";
 
 	const create = useMutation({
@@ -260,9 +264,22 @@ function MailboxesSection() {
 		},
 		onError: (err) => toast.error(err.message),
 	});
+	const rename = useMutation({
+		mutationFn: ({ id, displayName }: { id: string; displayName: string }) =>
+			apiFetch<Mailbox>(`/admin/mailboxes/${id}`, { method: "PATCH", body: JSON.stringify({ displayName }) }),
+		onSuccess: () => {
+			toast("Mailbox renamed.");
+			setRenaming(null);
+			invalidate();
+		},
+		onError: (err) => toast.error(err.message),
+	});
 
 	return (
 		<Section title="Mailboxes" icon={Inbox}>
+			<p className="text-muted-foreground mb-4 text-sm">
+				A mailbox's Advanced page holds its API tokens, webhooks, imports, backup schedule and update status.
+			</p>
 			<ul className="mb-6 divide-y rounded-lg border">
 				{mailboxes?.length === 0 && <li className="text-muted-foreground p-3 text-sm">No mailboxes yet.</li>}
 				{mailboxes?.map((m) => (
@@ -279,12 +296,46 @@ function MailboxesSection() {
 								<span className="text-muted-foreground">&lt;{m.address}&gt;</span>
 							</button>
 							<Button variant="ghost" size="sm" asChild>
+								<Link to={`/mail/${m.id}/advanced`}>Advanced</Link>
+							</Button>
+							<Button variant="ghost" size="sm" asChild>
 								<Link to={`/mail/${m.id}/inbox`}>Open</Link>
+							</Button>
+							<Button
+								variant="ghost"
+								size="icon-sm"
+								onClick={() => {
+									setRenaming(m.id);
+									setNewName(m.displayName);
+								}}
+								aria-label={`Rename ${m.address}`}
+							>
+								<Pencil className="size-4" />
 							</Button>
 							<Button variant="ghost" size="icon-sm" onClick={() => setDeleting(m)} aria-label={`Delete ${m.address}`}>
 								<Trash2 className="size-4" />
 							</Button>
 						</div>
+						{renaming === m.id && (
+							<form
+								className="flex items-center gap-2 border-t px-3 py-2"
+								onSubmit={(e) => {
+									e.preventDefault();
+									if (newName.trim()) rename.mutate({ id: m.id, displayName: newName.trim() });
+								}}
+							>
+								<label htmlFor={`rename-${m.id}`} className="text-muted-foreground text-xs">
+									Display name
+								</label>
+								<Input id={`rename-${m.id}`} value={newName} onChange={(e) => setNewName(e.target.value)} className="h-8 max-w-xs" />
+								<Button type="submit" size="sm" disabled={!newName.trim() || rename.isPending}>
+									Save
+								</Button>
+								<Button type="button" variant="ghost" size="sm" onClick={() => setRenaming(null)}>
+									Cancel
+								</Button>
+							</form>
+						)}
 						{open === m.id && (
 							<>
 								<Aliases mailbox={m} />
@@ -719,6 +770,69 @@ function MailboxBackups({ mailbox }: { mailbox: Mailbox }) {
 	);
 }
 
+// ---- People and administrators ----------------------------------------------
+
+function UsersSection() {
+	const queryClient = useQueryClient();
+	const { data } = useQuery({ queryKey: adminKeys.users, queryFn: () => apiFetch<DirectoryUsers>("/admin/users") });
+	const refresh = () => void queryClient.invalidateQueries({ queryKey: adminKeys.users });
+	const grant = useMutation({
+		mutationFn: (email: string) => apiFetch(`/admin/users/${encodeURIComponent(email)}/admin`, { method: "POST" }),
+		onSuccess: () => {
+			toast("Administrator added.");
+			refresh();
+		},
+		onError: (err) => toast.error(err.message),
+	});
+	const revoke = useMutation({
+		mutationFn: (email: string) => apiFetch(`/admin/users/${encodeURIComponent(email)}/admin`, { method: "DELETE" }),
+		onSuccess: () => {
+			toast("Administrator removed.");
+			refresh();
+		},
+		onError: (err) => toast.error(err.message),
+	});
+	return (
+		<Section title="People" icon={Users}>
+			<p className="text-muted-foreground mb-4 text-sm">
+				Everyone with a mailbox role, an administrator entry, an API token or personal extension settings. An
+				administrator manages every domain, mailbox and member. <code>ADMIN_EMAILS</code> entries stay administrators.
+			</p>
+			<ul className="divide-y rounded-lg border">
+				{!data?.users.length && <li className="text-muted-foreground p-3 text-sm">No people yet.</li>}
+				{data?.users.map((user: DirectoryUser) => (
+					<li key={user.email} className="flex flex-wrap items-start gap-3 p-3 text-sm">
+						<div className="min-w-0 flex-1">
+							<div className="flex flex-wrap items-center gap-2">
+								<span className="truncate font-medium">{user.email}</span>
+								{user.bootstrapAdmin && <span className="rounded-full bg-muted px-2 py-0.5 text-xs">ADMIN_EMAILS</span>}
+								{user.isAdmin && !user.bootstrapAdmin && <span className="rounded-full bg-primary/10 px-2 py-0.5 text-xs text-primary">Administrator</span>}
+							</div>
+							<p className="mt-1 text-xs text-muted-foreground">
+								{user.mailboxes.length === 0
+									? "No mailboxes."
+									: user.mailboxes.map((mailbox) => `${mailbox.displayName} (${mailbox.role})`).join(", ")}
+								{user.tokenCount > 0 && ` · ${user.tokenCount} API token${user.tokenCount === 1 ? "" : "s"}`}
+								{user.lastTokenUsedAt && ` · last used ${formatRelativeShort(user.lastTokenUsedAt)}`}
+							</p>
+						</div>
+						{!user.bootstrapAdmin && (
+							<Button
+								variant="outline"
+								size="sm"
+								disabled={grant.isPending || revoke.isPending}
+								onClick={() => (user.isAdmin ? revoke.mutate(user.email) : grant.mutate(user.email))}
+							>
+								{user.isAdmin ? "Remove administrator" : "Make administrator"}
+							</Button>
+						)}
+					</li>
+				))}
+			</ul>
+		</Section>
+	);
+}
+
 // ---- Backup and restore ------------------------------------------------------
 
 function BackupSection() {
@@ -841,6 +955,7 @@ const AUDIT_LABELS: Record<AuditEntry["action"], string> = {
 	"domain.catch_all": "Changed a domain's catch-all",
 	"mailbox.created": "Created a mailbox",
 	"mailbox.deleted": "Deleted a mailbox",
+	"mailbox.renamed": "Renamed a mailbox",
 	"mailbox.settings": "Changed mailbox settings",
 	"mailbox.retention": "Ran mailbox retention",
 	"mailbox.restored": "Restored a mailbox",
@@ -877,6 +992,8 @@ const AUDIT_LABELS: Record<AuditEntry["action"], string> = {
 	"mail.downloaded": "Downloaded a message",
 	"admin.denied": "Refused an admin request",
 	"admin.failed": "An admin request failed",
+	"admin.granted": "Added an administrator",
+	"admin.revoked": "Removed an administrator",
 };
 
 interface AuditFilters {
