@@ -30,3 +30,13 @@ test("switches the account menu between two mailboxes and updates the context", 
 		await request.delete(`/api/admin/mailboxes/${second.id}`).catch(() => null);
 	}
 });
+
+test("opens the account page from the avatar menu", async ({ page, mailbox }) => {
+	await openMailbox(page, mailbox);
+	await page.getByRole("button", { name: `Account: ${mailbox.address}. Switch mailbox` }).click();
+	await page.getByRole("menuitem", { name: "Account" }).click();
+	await expect(page).toHaveURL(/\/account$/);
+	await expect(page.getByRole("heading", { name: "Signed in as" })).toBeVisible();
+	await expect(page.getByRole("link", { name: "Sign out" })).toHaveAttribute("href", "/cdn-cgi/access/logout");
+	await expect(page.getByText(mailbox.address)).toBeVisible();
+});

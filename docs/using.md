@@ -154,6 +154,10 @@ Administrators are global. On `/admin`, the **People** section lists everyone wi
 
 Each mailbox in the list has its own **Back up now** and a list of point-in-time snapshots. A snapshot holds its messages plus settings, labels, filters, blocked senders, contacts and each person's writing identity, and one is taken automatically on the schedule set in **Advanced → Backups**, where you can also turn automatic snapshots off and choose how many successful ones to keep. **Restore** puts missing mail back without deleting anything newer, and reapplies those rules and identities. It is additive: it does not reset the read, star or label state of messages that already exist. **Download** gives you a self-contained ZIP you can keep off-site. The activity log records who changed what, filters by action, person, target and date, and downloads as CSV or JSON.
 
+## Account and sign-out
+
+The avatar menu shows who is signed in, switches between the mailboxes you can open, and links to **Account**. Account lists your email, whether you are an administrator, and your role on each mailbox. **Sign out** ends the Cloudflare Access session.
+
 ## On your phone and desktop
 
 Mail is an installable web app. Chrome and Edge offer **Install** in the address bar (or Settings → This device → **Install**); on iPhone and iPad use Share → **Add to Home Screen**. Installed, it opens in its own window, and on phones you can swipe a conversation sideways to archive it (or, outside the Inbox, to delete it).

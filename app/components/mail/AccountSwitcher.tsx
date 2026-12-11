@@ -1,4 +1,4 @@
-import { Check, Settings } from "lucide-react";
+import { Check, LogOut, Settings, UserRound } from "lucide-react";
 import { useNavigate } from "react-router";
 import type { MailboxAccess, Me } from "../../../shared/api";
 import { Avatar, AvatarFallback } from "~/components/ui/avatar";
@@ -75,6 +75,17 @@ export function AccountSwitcher({ me, current }: { me: Me; current: MailboxAcces
 						</DropdownMenuItem>
 					</>
 				)}
+				<DropdownMenuSeparator />
+				<DropdownMenuItem onSelect={() => navigate("/account")}>
+					<UserRound className="size-4" /> Account
+				</DropdownMenuItem>
+				<DropdownMenuItem
+					onSelect={() => {
+						window.location.href = "/cdn-cgi/access/logout";
+					}}
+				>
+					<LogOut className="size-4" /> Sign out
+				</DropdownMenuItem>
 			</DropdownMenuContent>
 		</DropdownMenu>
 	);

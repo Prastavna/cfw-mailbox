@@ -122,6 +122,9 @@ and closes the integrity gaps found during the release review.
   push events it wants: new mail, snooze, assignment, mention and approval.
 - **Reduced motion is respected.** Transitions and animations stop when the
   system asks for reduced motion.
+- **Account page and sign-out.** The avatar menu opens **Account**, which shows
+  your email, administrator status and mailbox roles, and offers **Sign out**
+  through Cloudflare Access.
 - **A 404 page links back.** A missing page offers a link to the mailbox.
 
 ### Operations and docs
