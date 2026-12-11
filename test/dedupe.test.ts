@@ -1,7 +1,9 @@
 import { env, exports } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import type { ThreadDetail, ThreadPage } from "../shared/api";
 import { handleInbound } from "../workers/email/inbound";
+import { getMailbox } from "../workers/mailbox/MailboxDO";
 import { eml, inbound, makeMailbox } from "./helpers";
 
 const BASE = "http://localhost";
@@ -36,6 +38,19 @@ describe("message identity", () => {
 		const secondThread = page.threads.find((thread) => thread.subject === "Second")!;
 		const secondDetail = await get<ThreadDetail>(`/api/mailboxes/${mb.id}/threads/${secondThread.id}`);
 		expect(secondDetail.messages.map((m) => [m.subject, m.messageId])).toEqual([["Second", "same@sender.test"]]);
+	});
+
+	it("stores a distinct message with a reused Message-ID when the stored row has no hash", async () => {
+		const mb = await makeMailbox();
+		await deliver(mb, { messageId: "legacy@sender.test", subject: "Old", text: "one" });
+		// A row written before content hashes existed has NULL, which is unknown.
+		await runInDurableObject(getMailbox(env, mb.id), (_instance, state) => {
+			state.storage.sql.exec("UPDATE messages SET content_hash = NULL WHERE message_id = ?", "legacy@sender.test");
+		});
+		await deliver(mb, { messageId: "legacy@sender.test", subject: "New", text: "two" });
+
+		const page = await get<ThreadPage>(`/api/mailboxes/${mb.id}/threads?label=INBOX`);
+		expect(page.threads.map((thread) => thread.subject).sort()).toEqual(["New", "Old"]);
 	});
 
 	it("skips a redelivery of a message with no Message-ID", async () => {

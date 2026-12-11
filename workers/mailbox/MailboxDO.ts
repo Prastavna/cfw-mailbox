@@ -737,7 +737,8 @@ export class MailboxDO extends DurableObject<Env> {
 			.exec<{ content_hash: string | null }>("SELECT content_hash FROM messages WHERE message_id = ?", messageId)
 			.toArray();
 		// A caller that has no hash keeps the old behaviour: any copy is a duplicate.
-		return rows.some((row) => !contentHashValue || !row.content_hash || row.content_hash === contentHashValue);
+		// A stored row with no hash is unknown, not a match for a known hash.
+		return rows.some((row) => !contentHashValue || row.content_hash === contentHashValue);
 	}
 
 	/** Whether a message with the same bytes and no Message-ID is already stored. */
@@ -772,10 +773,9 @@ export class MailboxDO extends DurableObject<Env> {
 					)
 					.toArray();
 				// A redelivery has the same content hash. A different message that
-				// reuses the Message-ID has a different hash and is stored.
-				const duplicate = existing.find(
-					(row) => !input.contentHash || !row.content_hash || row.content_hash === input.contentHash,
-				);
+				// reuses the Message-ID has a different hash and is stored. A stored
+				// row with no hash is unknown, so it cannot match a known hash.
+				const duplicate = existing.find((row) => !input.contentHash || row.content_hash === input.contentHash);
 				if (duplicate) return { status: "duplicate", threadId: duplicate.thread_id };
 			} else if (input.contentHash) {
 				const duplicate = this.sql
