@@ -108,6 +108,12 @@ and closes the integrity gaps found during the release review.
 - **Inline images and layout.** The composer inserts an image as a `cid:` part,
   aligns paragraphs, and indents them. Inline parts are sent as
   `multipart/related`, so clients resolve the image next to the HTML.
+- **Calendar recurrence and `.ics` import/export.** An invitation file can hold
+  several events. A basic `RRULE` expands at most 20 occurrences, and a
+  cancelled exception is marked. The card shows the first occurrence, a
+  **Repeats** label and the next few. The Calendar page imports and exports
+  `.ics` files and merges imported events by UID. The calendar model has no
+  recurrence field, so saving an invitation stores its first occurrence.
 - **More MCP tools.** AI clients can list contacts and groups, create labels,
   list and create filters, list and read attachments, attach base64 bytes to a
   draft, and read a message's raw source. Each tool follows the same scopes,

@@ -108,8 +108,11 @@ from the sidebar, and an optional mini month at the bottom of the sidebar shows
 today's events and links into the full page. A user can keep 500 events.
 
 A calendar invitation in a message can be read and saved here in one click; its
-UID is kept, so the same event isn't added twice. Answering with **Accept**,
-**Maybe** or **Decline** opens a reply with an iCalendar response attached.
+UID is kept, so the same event isn't added twice. Recurring invitations show the
+first occurrence, a **Repeats** label and the next few occurrences. Answering
+with **Accept**, **Maybe** or **Decline** opens a reply with an iCalendar
+response attached. The page can import an `.ics` file and export all events as
+one. A saved event keeps one occurrence; the calendar has no recurrence field.
 
 ## Adding an extension
 

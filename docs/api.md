@@ -129,6 +129,8 @@ Every response, including errors, carries `X-Request-Id`. Give an operator that 
 | GET | `/api/extensions/unsubscribe/info?mailboxId=&threadId=` | mailbox member (the newest received message's unsubscribe options) |
 | POST | `/api/extensions/unsubscribe/one-click` `{mailboxId, messageId}` | mailbox member (RFC 8058 POST to the sender's own link; viewers refused) |
 | GET/PUT | `/api/extensions/calendar` `{enabled, sidebar, events}` | signed in (own calendar; up to 500 events; an event may carry `uid` from its invitation) |
+| GET | `/api/extensions/calendar/export.ics` | signed in (the whole calendar as `text/calendar`) |
+| POST | `/api/extensions/calendar/import.ics` `{ics}` | signed in (merge events by UID, up to the 500-event limit) |
 | GET (public) | `/t/:mailboxId/:messageId.:signature.gif` | anyone with the URL (the Open Tracking pixel; no API auth) |
 | GET (public) | `/c/:mailboxId/:messageId.:signature?u=<target>` | anyone with the URL (the Click Tracking redirect; 302 to the target, no API auth) |
 | POST | `/api/mailboxes/:id/ai/summarize` `{threadId}` | mailbox member, AI on (streams plain text) |
