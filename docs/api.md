@@ -2,9 +2,11 @@
 
 Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (read-only delegate) may only use `GET`/`HEAD` and the read-only AI routes under `/ai`; anything that changes the mailbox answers `403`.
 
+Every response, including errors, carries `X-Request-Id`. Give an operator that value when a request fails; the Worker's structured error log uses the same ID.
+
 | Method | Path | Who |
 |---|---|---|
-| GET | `/api/health` | anyone; `{ok, version}` |
+| GET | `/api/health` | anyone; `{ok, version, checks}` |
 | GET | `/api/me` | signed in (for a token: its email, mailboxes, each mailbox's `aliases`, and `isAdmin` from `ADMIN_EMAILS`, the registry or a token's `admin` scope) |
 | GET | `/api/unified/threads?label=INBOX&cursor=&limit=` or `?q=…` | signed in: the inbox or a search merged across every mailbox the caller can open; rows carry `mailboxId`, `mailboxAddress` and `mailboxDisplayName` |
 | GET/POST | `/api/tokens` `{name, email, scopes, mailboxIds?, expiresInDays?}` | admin (or a token with the `admin` scope); the secret is in the `POST` response only |
@@ -18,6 +20,7 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | GET (SSE) | `/api/events?mailbox=&since=` | signed in with `mail:read` (repeatable `mailbox`, or every accessible one, at most 20) |
 | GET/POST/DELETE | `/api/admin/domains[/:domain]` | admin |
 | GET | `/api/admin/health` | admin: readiness for the directory Durable Object, R2 and the Email Service binding; answers `{ok, version, checks}` |
+| GET | `/api/admin/jobs` | admin: bounded counts and newest failures for backups, imports, webhooks and the outbox |
 | GET | `/api/admin/users` | admin: everyone the directory knows (mailboxes and roles, `isAdmin`, `bootstrapAdmin`, token count and last use) |
 | POST | `/api/admin/users/:email/admin` | admin: grants administrator access through the registry; an `ADMIN_EMAILS` entry is already an admin |
 | DELETE | `/api/admin/users/:email/admin` | admin: revokes a registry administrator; an `ADMIN_EMAILS` entry cannot be revoked here |
@@ -132,8 +135,8 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | POST | `/api/mailboxes/:id/ai/write` `{instructions, parentMessageId?, subject?, to?, current?}` | mailbox member, AI on (streams plain text) |
 | POST | `/api/mailboxes/:id/ai/chat` `{messages, tz}` | mailbox member, AI on (AI SDK UI message stream) |
 | GET | `/api/push` | signed in (the VAPID public key browsers subscribe with) |
-| GET | `/api/push/subscription?endpoint=` | signed in (which mailboxes notify this browser) |
-| PUT | `/api/push/subscription` `{subscription, mailboxIds, replaces?}` | signed in (empty `mailboxIds` turns it off; only mailboxes you can open are kept) |
+| GET | `/api/push/subscription?endpoint=` | signed in (which mailboxes notify this browser, and its event preferences) |
+| PUT | `/api/push/subscription` `{subscription, mailboxIds, replaces?, preferences?}` | signed in (empty `mailboxIds` turns it off; only mailboxes you can open are kept; `preferences` is a partial object with `newMail`, `snooze`, `assignment`, `mention` and `approval`) |
 | POST | `/api/push/subscription/remove` `{endpoint}` | signed in |
 | POST | `/api/push/test` `{endpoint}` | signed in (sends a sample notification) |
 

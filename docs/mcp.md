@@ -66,8 +66,20 @@ Cursor (`.cursor/mcp.json`):
 | `unblock_sender` | Remove one entry from the block list |
 | `list_pending_sends` | Sends held for a person's approval |
 | `get_pending_send` | One held send with its draft body |
+| `list_contacts` | Saved contacts for a mailbox, with `q` and `limit` |
+| `list_contact_groups` | Mailing lists with member counts |
+| `get_contact_group` | One mailing list and its members |
+| `create_label` | Create a user label with an optional colour |
+| `list_filters` | Filters with their enabled state and order |
+| `create_filter` | Create a filter; forwarding a copy needs `mailboxes:manage` |
+| `list_attachments` | Attachments on a message, with IDs, names, types and sizes |
+| `get_attachment` | One attachment as text (`text/*`) or base64; at most 10 MB |
+| `add_attachment` | Attach base64 bytes to a saved draft; needs `mail:draft` |
+| `get_raw_message` | The stored raw message or a rebuilt `.eml`; at most 10 MB |
 
 Every tool that takes a mailbox accepts either its ID or its address (e.g. `hello@example.com`).
+
+`list_contacts`, `list_filters`, `get_attachment` and `get_raw_message` need `mail:read`. `create_label`, `create_filter` and the existing organise tools need `mail:organize` (and `mailboxes:manage` for forwarding). `add_attachment` needs `mail:draft`. The attachment and raw-message tools cap one response at 10 MB.
 
 Sending still goes through the mailbox's undo-send delay: `send_draft` and `send_email` answer `queued` (or `scheduled`) and the message leaves shortly afterwards. Nothing here bypasses access checks, viewers, filters or storage limits.
 

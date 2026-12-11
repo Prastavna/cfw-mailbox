@@ -105,12 +105,27 @@ and closes the integrity gaps found during the release review.
   change records, so undo restores the previous labels.
 - **Search options work on a phone.** The options panel opens on small screens
   instead of hiding.
+- **Inline images and layout.** The composer inserts an image as a `cid:` part,
+  aligns paragraphs, and indents them. Inline parts are sent as
+  `multipart/related`, so clients resolve the image next to the HTML.
+- **More MCP tools.** AI clients can list contacts and groups, create labels,
+  list and create filters, list and read attachments, attach base64 bytes to a
+  draft, and read a message's raw source. Each tool follows the same scopes,
+  mailbox limits and approval rules as the HTTP API.
+- **Per-device notification choices.** Each browser chooses which of the five
+  push events it wants: new mail, snooze, assignment, mention and approval.
 - **Reduced motion is respected.** Transitions and animations stop when the
   system asks for reduced motion.
 - **A 404 page links back.** A missing page offers a link to the mailbox.
 
 ### Operations and docs
 
+- **Operations view.** `/admin` shows the readiness checks and a bounded view of
+  failed or running backups, imports, webhook deliveries and queued or failed
+  sends. It never scans an unbounded number of mailboxes.
+- **Request IDs and structured errors.** Every API response carries
+  `X-Request-Id`. An error writes one JSON line with the method, path, status and
+  request ID, never the mail body or a secret.
 - **Release workflow.** A `v*` tag on `main` runs the full check set and
   publishes the matching CHANGELOG section as the GitHub release.
 - **Dependabot** keeps npm packages and GitHub Actions current each week, and
@@ -127,7 +142,7 @@ and closes the integrity gaps found during the release review.
 
 ### Note
 
-- Mailbox migrations run through **v31**, and the registry through **v14**.
+- Mailbox migrations run through **v31**, and the registry through **v15**.
   Upgrading applies them on first use; there is no manual step.
 - Queue setup is optional. Without it the app still records its own sends,
   inbound reports, opens, clicks and attachment downloads, but it does not hear
