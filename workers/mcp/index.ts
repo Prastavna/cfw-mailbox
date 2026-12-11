@@ -1,13 +1,16 @@
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { EmailAddress, Mailbox, Scope, ThreadDetail, ThreadSummary } from "../../shared/api";
+import { SEND_LIMITS } from "../../shared/api";
 import { isValidAddress, normalizeAddress } from "../../shared/address";
 import { APP_VERSION } from "../../shared/version";
 import { authenticateRequest, canUseMailbox, hasScope, isAdminForMailboxes, isAgent, type Principal } from "../auth/principal";
 import { HttpError } from "../lib/http";
+import { exportMessageBytes } from "../email/export";
 import { sendDraftAs } from "../mailbox/agent-send";
 import { getMailbox } from "../mailbox/MailboxDO";
 import { parseIdempotencyKey, runIdempotent } from "../mailbox/idempotency";
+import { messageKeys } from "../mailbox/keys";
 import { getRegistry } from "../registry/RegistryDO";
 import { rateLimit } from "../api/common";
 
@@ -59,15 +62,83 @@ async function access(env: Env, principal: Principal, mailboxIdOrAddress: string
 	const registry = getRegistry(env);
 	const mailbox: Mailbox | null =
 		(await registry.getMailbox(mailboxIdOrAddress)) ?? (await registry.resolveAddress(mailboxIdOrAddress));
-	if (!mailbox || !canUseMailbox(principal, mailbox.id)) throw new Error(`Mailbox "${mailboxIdOrAddress}" not found`);
-	if (isAgent(principal) && !hasScope(principal, NEED_SCOPE[need])) {
-		throw new Error(`This token doesn't have the ${NEED_SCOPE[need]} scope`);
+	if (!mailbox) throw new Error(`Mailbox "${mailboxIdOrAddress}" not found`);
+	if (!canUseMailbox(principal, mailbox.id)) {
+		throw new Error(`Mailbox "${mailboxIdOrAddress}" is not assigned to this token`);
+	}
+	const scope = NEED_SCOPE[need];
+	if (isAgent(principal) && !hasScope(principal, scope)) {
+		throw new Error(`This token is missing the ${scope} scope, which ${need} needs`);
 	}
 	const role = await registry.roleFor(mailbox.id, principal.email, await isAdminForMailboxes(env, principal));
-	if (!role) throw new Error(`You don't have access to ${mailbox.address}`);
-	if (need !== "read" && role === "viewer") throw new Error(`${mailbox.address} is read-only for you`);
+	if (!role) throw new Error(`You don't have access to mailbox "${mailbox.address}"`);
+	if (need !== "read" && role === "viewer") throw new Error(`Mailbox "${mailbox.address}" is read-only for you`);
 	return { mailbox, stub: getMailbox(env, mailbox.id), role };
 }
+
+/** What MCP will return for one attachment or raw message, so a client never buffers a huge body. */
+const MAX_MCP_BODY_BYTES = 10 * 1024 * 1024;
+
+function tooLarge(what: string): Error {
+	return new Error(`${what} is larger than ${MAX_MCP_BODY_BYTES / 1024 / 1024} MB, the most MCP returns`);
+}
+
+function toBase64(bytes: Uint8Array): string {
+	let binary = "";
+	for (let i = 0; i < bytes.length; i += 0x8000) {
+		binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+	}
+	return btoa(binary);
+}
+
+function fromBase64(value: string): Uint8Array {
+	let binary: string;
+	try {
+		binary = atob(value.replace(/\s+/g, ""));
+	} catch {
+		throw new Error("content must be base64");
+	}
+	const bytes = new Uint8Array(binary.length);
+	for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+	return bytes;
+}
+
+function safeFilename(value: string): string {
+	const name = value.replace(/[\u0000-\u001f/\\]+/g, "_").trim().slice(0, 255);
+	if (!name) throw new Error("filename is required");
+	return name;
+}
+
+function safeMimeType(value: string | undefined): string {
+	const mime = value?.split(";")[0]?.trim().toLowerCase() ?? "";
+	return /^[\w.+-]+\/[\w.+-]+$/.test(mime) ? mime : "application/octet-stream";
+}
+
+const FilterActionsArg = z.object({
+	archive: z.boolean().default(false),
+	markRead: z.boolean().default(false),
+	star: z.boolean().default(false),
+	important: z.boolean().default(false),
+	trash: z.boolean().default(false),
+	labelId: z.string().nullable().default(null),
+	forwardTo: z
+		.string()
+		.trim()
+		.max(320)
+		.refine((value) => value === "" || isValidAddress(value), "Enter a valid forwarding address")
+		.transform((value) => (value ? normalizeAddress(value) : null))
+		.nullable()
+		.default(null),
+	neverSpam: z.boolean().default(false),
+	assignTo: z
+		.string()
+		.trim()
+		.max(320)
+		.refine((value) => value === "" || isValidAddress(value), "Enter a valid assignee address")
+		.transform((value) => (value ? normalizeAddress(value) : null))
+		.nullable()
+		.default(null),
+});
 
 const addresses = (list: string[]): EmailAddress[] =>
 	list.map((address) => {
@@ -230,6 +301,96 @@ function buildServer(env: Env, principal: Principal): McpServer {
 	);
 
 	server.registerTool(
+		"list_attachments",
+		{
+			description: "List one message's attachments with their id, filename, MIME type, size and disposition.",
+			inputSchema: z.object({ mailboxId: mailboxArg, messageId: z.string().min(1) }),
+		},
+		async ({ mailboxId, messageId }) =>
+			run(async () => {
+				const { stub } = await access(env, principal, mailboxId, "read");
+				const attachments = await stub.listAttachments(messageId);
+				return attachments.map((a) => ({
+					id: a.id,
+					filename: a.filename,
+					mimeType: a.mimeType,
+					size: a.size,
+					disposition: a.disposition,
+				}));
+			}),
+	);
+
+	server.registerTool(
+		"get_attachment",
+		{
+			description:
+				"Return one attachment. Text types (text/*) come back as text; everything else as base64. At most 10 MB.",
+			inputSchema: z.object({
+				mailboxId: mailboxArg,
+				messageId: z.string().min(1),
+				attachmentId: z.string().min(1),
+			}),
+		},
+		async ({ mailboxId, messageId, attachmentId }) =>
+			run(async () => {
+				const { stub } = await access(env, principal, mailboxId, "read");
+				const meta = (await stub.listAttachments(messageId)).find((a) => a.id === attachmentId);
+				if (!meta) throw new Error(`Attachment "${attachmentId}" not found on this message`);
+				if (meta.size > MAX_MCP_BODY_BYTES) throw tooLarge(`Attachment "${meta.filename}"`);
+				const object = await env.BUCKET.get(meta.r2Key);
+				if (!object) throw new Error(`Attachment "${attachmentId}" has no stored data`);
+				const bytes = new Uint8Array(await object.arrayBuffer());
+				if (bytes.byteLength > MAX_MCP_BODY_BYTES) throw tooLarge(`Attachment "${meta.filename}"`);
+				const isText = meta.mimeType.toLowerCase().startsWith("text/");
+				return {
+					id: meta.id,
+					filename: meta.filename,
+					mimeType: meta.mimeType,
+					size: bytes.byteLength,
+					encoding: isText ? "text" : "base64",
+					content: isText ? new TextDecoder().decode(bytes) : toBase64(bytes),
+				};
+			}),
+	);
+
+	server.registerTool(
+		"get_raw_message",
+		{
+			description:
+				"Return one message's source: the stored raw RFC 5322 message for received mail, or a rebuilt .eml for sent mail. At most 10 MB.",
+			inputSchema: z.object({ mailboxId: mailboxArg, messageId: z.string().min(1) }),
+		},
+		async ({ mailboxId, messageId }) =>
+			run(async () => {
+				const { stub } = await access(env, principal, mailboxId, "read");
+				const item = await stub.exportMessage(messageId);
+				if (!item) throw new Error(`Message "${messageId}" not found`);
+				if (item.rawKey) {
+					const object = await env.BUCKET.get(item.rawKey);
+					if (object) {
+						if (object.size > MAX_MCP_BODY_BYTES) throw tooLarge(`Message "${messageId}"`);
+						return {
+							messageId: item.id,
+							source: "raw",
+							mimeType: "message/rfc822",
+							size: object.size,
+							text: await object.text(),
+						};
+					}
+				}
+				const bytes = new Uint8Array(await new Response(await exportMessageBytes(env.BUCKET, item)).arrayBuffer());
+				if (bytes.byteLength > MAX_MCP_BODY_BYTES) throw tooLarge(`Message "${messageId}"`);
+				return {
+					messageId: item.id,
+					source: "rebuilt",
+					mimeType: "message/rfc822",
+					size: bytes.byteLength,
+					text: new TextDecoder().decode(bytes),
+				};
+			}),
+	);
+
+	server.registerTool(
 		"list_labels",
 		{
 			description: "List the mailbox's labels with their thread and unread counts.",
@@ -239,6 +400,27 @@ function buildServer(env: Env, principal: Principal): McpServer {
 			run(async () => {
 				const { stub } = await access(env, principal, mailboxId, "read");
 				return stub.listLabels();
+			}),
+	);
+
+	server.registerTool(
+		"create_label",
+		{
+			description: "Create a user label, with an optional colour like #1a73e8. Use modify_thread to apply it.",
+			inputSchema: z.object({
+				mailboxId: mailboxArg,
+				name: z.string().trim().min(1).max(100).describe("Label name; nested names use a slash, e.g. Clients/Acme"),
+				color: z
+					.string()
+					.regex(/^#[0-9a-f]{6}$/i, "Colour must look like #1a73e8")
+					.optional()
+					.describe("Optional hex colour"),
+			}),
+		},
+		async ({ mailboxId, name, color }) =>
+			run(async () => {
+				const { stub } = await access(env, principal, mailboxId, "organize");
+				return must(await stub.createLabel(name, color ?? null));
 			}),
 	);
 
@@ -311,6 +493,51 @@ function buildServer(env: Env, principal: Principal): McpServer {
 					}),
 				);
 				return { draftId: draft.id, subject: draft.subject, to: people(draft.to), saved: true };
+			}),
+	);
+
+	server.registerTool(
+		"add_attachment",
+		{
+			description:
+				"Attach a file to a saved draft. Give the bytes as base64 and the file's MIME type and name. Attaching to a received message or another mailbox's draft is refused.",
+			inputSchema: z.object({
+				mailboxId: mailboxArg,
+				draftId: z.string().min(1),
+				filename: z.string().min(1).max(255),
+				mimeType: z.string().max(200).optional().describe("Defaults to application/octet-stream"),
+				content: z.string().max(36_000_000).describe("Base64 bytes, at most 25 MB decoded"),
+			}),
+		},
+		async ({ mailboxId, draftId, filename, mimeType, content }) =>
+			run(async () => {
+				const { mailbox, stub } = await access(env, principal, mailboxId, "draft");
+				if (!(await stub.getDraft(draftId))) {
+					throw new Error(`Draft "${draftId}" not found in mailbox "${mailbox.address}"`);
+				}
+				const data = fromBase64(content);
+				if (data.byteLength > SEND_LIMITS.messageBytes) {
+					throw new Error(`Attachments can be at most ${SEND_LIMITS.messageBytes / 1024 / 1024} MB`);
+				}
+				const name = safeFilename(filename);
+				const type = safeMimeType(mimeType);
+				const id = crypto.randomUUID();
+				const r2Key = messageKeys(mailbox.id, draftId).attachment(id);
+				await env.BUCKET.put(r2Key, data, { httpMetadata: { contentType: type } });
+				const result = await stub.addDraftAttachment(draftId, {
+					id,
+					filename: name,
+					mimeType: type,
+					size: data.byteLength,
+					contentId: null,
+					disposition: "attachment",
+					r2Key,
+				});
+				if (!result.ok) {
+					await env.BUCKET.delete(r2Key);
+					throw new Error(result.message);
+				}
+				return { draftId, ...result.value };
 			}),
 	);
 
@@ -448,6 +675,55 @@ function buildServer(env: Env, principal: Principal): McpServer {
 	);
 
 	server.registerTool(
+		"list_contacts",
+		{
+			description: "List saved address-book contacts, filtered by q, newest first.",
+			inputSchema: z.object({
+				mailboxId: mailboxArg,
+				q: z.string().max(200).default("").describe("Match a name, address, company or notes"),
+				limit: z.number().int().min(1).max(1000).default(200),
+			}),
+		},
+		async ({ mailboxId, q, limit }) =>
+			run(async () => {
+				const { stub } = await access(env, principal, mailboxId, "read");
+				return (await stub.listSavedContacts(q)).slice(0, limit);
+			}),
+	);
+
+	server.registerTool(
+		"list_contact_groups",
+		{
+			description: "List mailing lists with their member counts.",
+			inputSchema: z.object({
+				mailboxId: mailboxArg,
+				q: z.string().max(200).default("").describe("Match a group name"),
+				limit: z.number().int().min(1).max(500).default(200),
+			}),
+		},
+		async ({ mailboxId, q, limit }) =>
+			run(async () => {
+				const { stub } = await access(env, principal, mailboxId, "read");
+				return stub.listContactGroups(q, limit);
+			}),
+	);
+
+	server.registerTool(
+		"get_contact_group",
+		{
+			description: "Read one mailing list and its members.",
+			inputSchema: z.object({ mailboxId: mailboxArg, groupId: z.string().min(1) }),
+		},
+		async ({ mailboxId, groupId }) =>
+			run(async () => {
+				const { stub } = await access(env, principal, mailboxId, "read");
+				const group = await stub.getContactGroup(groupId);
+				if (!group) throw new Error(`Contact group "${groupId}" not found`);
+				return group;
+			}),
+	);
+
+	server.registerTool(
 		"block_sender",
 		{
 			description: "Block an address (person@example.com) or a whole domain (example.com). Their mail goes to Spam.",
@@ -474,6 +750,41 @@ function buildServer(env: Env, principal: Principal): McpServer {
 				const { stub } = await access(env, principal, mailboxId, "organize");
 				must(await stub.unblockSender(blockedId));
 				return { unblocked: true };
+			}),
+	);
+
+	server.registerTool(
+		"list_filters",
+		{
+			description: "List the mailbox's filters in the order they run, with enabled and position.",
+			inputSchema: z.object({ mailboxId: mailboxArg }),
+		},
+		async ({ mailboxId }) =>
+			run(async () => {
+				const { stub } = await access(env, principal, mailboxId, "read");
+				return stub.listFilters();
+			}),
+	);
+
+	server.registerTool(
+		"create_filter",
+		{
+			description:
+				"Create a filter for incoming mail. Give a Gmail-style query and at least one action. applyToExisting also changes mail already in the mailbox. Forwarding a copy out needs the mailboxes:manage scope.",
+			inputSchema: z.object({
+				mailboxId: mailboxArg,
+				query: z.string().trim().min(1).max(1000).describe('Search criteria, e.g. "from:news@example.com has:attachment"'),
+				actions: FilterActionsArg,
+				applyToExisting: z.boolean().default(false),
+			}),
+		},
+		async ({ mailboxId, query, actions, applyToExisting }) =>
+			run(async () => {
+				const { stub } = await access(env, principal, mailboxId, "organize");
+				if (isAgent(principal) && actions.forwardTo && !hasScope(principal, "mailboxes:manage")) {
+					throw new Error("Forwarding mail out of the mailbox needs the mailboxes:manage scope");
+				}
+				return must(await stub.createFilter(query, actions, applyToExisting, principal.email));
 			}),
 	);
 
