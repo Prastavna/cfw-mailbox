@@ -1,0 +1,51 @@
+name: Feature request
+description: Suggest a change or a new feature
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Read the out-of-scope list in the README first. IMAP, SMTP, JMAP, PGP,
+        S/MIME, CardDAV, CalDAV and localization are not part of 1.0.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What can you not do today, and who does it affect?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: Describe the smallest change that solves the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: Other ways you tried or considered.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Mail and reading
+        - Compose and sending
+        - Search and organisation
+        - Admin and access
+        - API, MCP and integrations
+        - Extensions
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope
+      options:
+        - label: This request needs no new host or second deployment domain.
+          required: true

@@ -2,14 +2,14 @@
 
 Rules for agents and people working in this repository.
 
-## One domain, and it isn't in here
+## One deployment hostname, and it isn't in here
 
-This project belongs to exactly one production domain. That domain is deployment
-state: it lives in the Cloudflare account (custom domain + Access application),
-never in this repository. It must not appear in code, configuration, docs, tests,
-fixtures, CI or commit messages.
+This project has exactly one production deployment hostname. That hostname is
+deployment state: it lives in the Cloudflare account (custom domain + Access
+application), never in this repository. It must not appear in code,
+configuration, docs, tests, fixtures, CI or commit messages.
 
-- Never add or reference another domain: no second custom domain, no
+- Never add or reference another deployment hostname: no second custom domain, no
   `workers.dev` hostname, no preview URL, no Pages/static host, no tunnel and no
   third-party deployment (`*.pages.dev`, `*.vercel.app`, `*.netlify.app`,
   `ngrok`, and so on). `workers_dev` and `preview_urls` stay `false`.
@@ -27,12 +27,20 @@ from invented mail in `app/demo/seed.ts`, talks to no server and carries no real
 domain. Keep it that way: never point the demo at the real API, real mail or a
 production hostname.
 
+One deployment hostname is not the same as many mail domains. A deployment
+serves one hostname, and admins can add many mail domains to it in the app. The
+hostname is Cloudflare deployment state; the mail domains are registry data.
+
+Administrators are global. `ADMIN_EMAILS` and registry admins manage every
+domain, mailbox and member on the deployment. A mailbox role limits one mailbox
+only.
+
 One outbound host is deliberate: `workers/lib/releases.ts` asks
-`api.github.com` for the latest release so administrators can see that an
-update exists. It sends nothing but the version in its User-Agent, is cached
-for six hours in the registry Durable Object, and is disabled with
-`UPDATE_CHECK=off`. That is the whole allowance: don't add another host the
-Worker talks to on its own without asking first.
+`github.com/Prastavna/cfw-mailbox/releases.atom` for the latest release so
+administrators can see that an update exists. It sends nothing but the version
+in its User-Agent, is cached for six hours in the registry Durable Object, and
+is disabled with `UPDATE_CHECK=off`. That is the whole allowance: don't add
+another host the Worker talks to on its own without asking first.
 
 `pnpm run check:isolation` enforces these rules (CI runs it on every push and
 pull request). It fails on extra git remotes, refs fetched from another

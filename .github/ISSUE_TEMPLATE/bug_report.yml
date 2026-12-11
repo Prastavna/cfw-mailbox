@@ -1,0 +1,65 @@
+name: Bug report
+description: Report a problem with the app
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not include real mail, credentials, tokens or other people's data.
+        Security problems go through SECURITY.md, not this form.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: From GET /api/health or the release tag.
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: Deployment shape
+      options:
+        - Cloudflare Access on, custom domain
+        - Cloudflare Access on, one-click hostname
+        - Local development with pnpm dev
+        - Static demo with made-up mail
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and operating system
+      placeholder: Chrome 140 on Linux
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Number the steps. Use example.com or invented addresses.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual result
+      description: Include the smallest useful log excerpt or screenshot.
+    validations:
+      required: true
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Confirmation
+      options:
+        - label: I removed real mail, credentials, tokens and other people's data.
+          required: true
+        - label: This is not a security report.
+          required: true

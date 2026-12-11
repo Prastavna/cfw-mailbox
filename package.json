@@ -1,7 +1,21 @@
 {
 	"name": "cfw-mailbox",
-	"version": "0.4.0",
+	"version": "1.0.0",
 	"private": true,
+	"description": "Self-hosted, Gmail-style webmail that runs on Cloudflare Workers.",
+	"license": "Apache-2.0",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/Prastavna/cfw-mailbox.git"
+	},
+	"bugs": {
+		"url": "https://github.com/Prastavna/cfw-mailbox/issues"
+	},
+	"homepage": "https://github.com/Prastavna/cfw-mailbox#readme",
+	"engines": {
+		"node": ">=24",
+		"pnpm": ">=12"
+	},
 	"type": "module",
 	"scripts": {
 		"build": "react-router build",
@@ -15,9 +29,12 @@
 		"build:demo": "DEMO=1 DEMO_BASE=${DEMO_BASE:-/cfw-mailbox/} react-router build && cp build/client/index.html build/client/404.html",
 		"check:isolation": "node scripts/check-isolation.mjs",
 		"check:version": "node scripts/check-version.mjs",
+		"check:build": "node scripts/check-build.mjs",
 		"cf-typegen": "wrangler types --strict-vars=false",
 		"postinstall": "wrangler types --strict-vars=false",
 		"test": "vitest run",
+		"test:coverage": "vitest run --coverage",
+		"test:demo": "node scripts/smoke-demo.mjs",
 		"test:e2e": "playwright test"
 	},
 	"dependencies": {
@@ -65,6 +82,7 @@
 		"@types/node": "^22",
 		"@types/react": "^19.2.18",
 		"@types/react-dom": "^19.2.7",
+		"@vitest/coverage-v8": "4.1.12",
 		"oxlint": "^1.96.0",
 		"tailwindcss": "^4.2.2",
 		"typescript": "^5.9.3",

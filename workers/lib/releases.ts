@@ -78,21 +78,68 @@ export async function fetchLatestRelease(): Promise<ReleaseCheck> {
 				: { ok: false, release: null, unreachable: true };
 		}
 		const release = parseAtom(text);
-		// A 200 with an entry we can't read is a failed check, not a quiet "up to date".
-		return release ? { ok: true, release, unreachable: false } : { ok: false, release: null, unreachable: true };
+		if (release) return { ok: true, release, unreachable: false };
+		// A feed with entries but only prereleases has no final release to offer,
+		// which is a checked answer. An entry with no readable version is not.
+		return hasVersionEntry(text)
+			? { ok: true, release: null, unreachable: false }
+			: { ok: false, release: null, unreachable: true };
 	} catch {
 		return { ok: false, release: null, unreachable: true };
 	}
 }
 
-/** Validates the first entry in the release feed. Exported so a test can pin the shape we accept. */
-export function parseAtom(text: string): Release | null {
-	const entry = /<entry\b[^>]*>([\s\S]*?)<\/entry>/.exec(text)?.[1];
-	if (!entry) return null;
+/** Every `<entry>` body in the release feed. */
+function entries(text: string): string[] {
+	return [...text.matchAll(/<entry\b[^>]*>([\s\S]*?)<\/entry>/g)].map((match) => match[1] ?? "");
+}
+
+/** The tag text (`v1.2.3`) from an entry's `id`, or null when it is not a version. */
+function entryTag(entry: string): string | null {
 	const id = tagText(entry, "id");
 	const tagged = id.slice(id.lastIndexOf("/") + 1);
-	const parsed = parseVersion(tagged);
-	if (!parsed) return null;
+	return parseVersion(tagged) ? tagged : null;
+}
+
+/** Whether any entry names a readable version, final or not. */
+function hasVersionEntry(text: string): boolean {
+	return entries(text).some((entry) => entryTag(entry) !== null);
+}
+
+/**
+ * The newest final release in a feed.
+ *
+ * GitHub lists releases newest first, and a prerelease can sit above the final
+ * release it precedes. Scan every entry, skip prereleases and unreadable tags,
+ * and keep the highest final version. Exported so a test can pin the shape we
+ * accept.
+ */
+export function parseAtom(text: string): Release | null {
+	let newest: Release | null = null;
+	for (const entry of entries(text)) {
+		const release = parseEntry(entry);
+		if (!release) continue;
+		const parsed = parseVersion(release.version);
+		if (!parsed || parsed.prerelease !== null) continue;
+		if (!newest || isHigher(release.version, newest.version)) newest = release;
+	}
+	return newest;
+}
+
+/** Whether `a` is a later final version than `b`. Both must parse. */
+function isHigher(a: string, b: string): boolean {
+	const left = parseVersion(a);
+	const right = parseVersion(b);
+	if (!left || !right) return false;
+	if (left.major !== right.major) return left.major > right.major;
+	if (left.minor !== right.minor) return left.minor > right.minor;
+	return left.patch > right.patch;
+}
+
+/** Validates one Atom entry and turns it into a release. */
+function parseEntry(entry: string): Release | null {
+	const tagged = entryTag(entry);
+	if (!tagged) return null;
 	const link = (entry.match(/<link\b[^>]*>/g) ?? [])
 		.map((tag) => /<link\b([^>]*)>/.exec(tag)?.[1] ?? "")
 		.find((attrs) => /\brel="alternate"/.test(attrs));

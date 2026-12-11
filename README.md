@@ -6,6 +6,7 @@ Self-hosted, Gmail-style webmail that runs entirely on your own Cloudflare accou
 - **Each mailbox** lives in its own SQLite-backed [Durable Object](https://developers.cloudflare.com/durable-objects/). Raw messages and attachments are stored in [R2](https://developers.cloudflare.com/r2/).
 - **Many users, many domains.** Admins add domains and mailboxes and grant people access. Each user switches between the mailboxes they're allowed to open, as an owner, a member, or a read-only viewer. A mailbox can also answer at **aliases** with their own display name, signature, Reply-To and default From, and a domain can send unknown addresses to a **catch-all** mailbox.
 - **Sign-in** uses [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/policies/access/). The Worker verifies every request's Access token itself and enforces per-mailbox permissions.
+- **One hostname, many mail domains.** A deployment serves one hostname and admins add as many mail domains as they need. Admins are global to the deployment; a mailbox role limits that one mailbox.
 
 **[Try the demo](https://prastavna.github.io/cfw-mailbox/)**: the real interface with made-up mail. It runs entirely in your browser, so nothing is sent and it resets when you reload.
 
@@ -64,6 +65,54 @@ pnpm dev
 
 This signs you in as `dev@example.com` (an admin) on `localhost`. Open <http://localhost:5173/admin> to add a domain and a mailbox. Sending is simulated locally. Extensions are in the 9-dot menu at the top right.
 
+## Requirements
+
+- Node.js 24 or later and pnpm 12 or later. `.nvmrc` pins Node 24.
+- A Cloudflare account and a domain whose DNS is on Cloudflare.
+- Email Routing for receiving and Email Service for sending, both enabled for each mail domain.
+- Cloudflare Access for sign-in, unless you use local development only.
+
+A small or evaluation deployment can start on the Workers Free plan. Sending to
+arbitrary recipients needs Workers Paid; the Free plan can send only to verified
+destinations. See [Plans and cost](docs/deploying.md#plans-and-cost) for the full
+table.
+
+## Compatibility
+
+Version 1.0 starts the supported 1.x line. Within 1.x:
+
+- the HTTP API, MCP tools and stored data keep their current shape; removal or a
+  breaking change waits for a major release;
+- database changes are forward-only and apply themselves on first use;
+- `wrangler.jsonc` is part of each update, so deploy the code and the
+  configuration together;
+- downgrading is not supported. Restore from a backup instead.
+
+The update check compares your build with the newest **final** release, not a
+prerelease.
+
+## Browser support
+
+The app supports the current and previous major versions of Chrome, Edge,
+Firefox and Safari. Chrome and Edge can install it as an app; on iPhone and iPad
+use **Share → Add to Home Screen**. Notifications on iPhone and iPad need iOS
+16.4 or later and the installed app. See [Browser support](docs/deploying.md#browser-support).
+
+## Support
+
+- Questions and ideas: open a GitHub issue.
+- Security problems: follow [SECURITY.md](SECURITY.md), not a public issue.
+- What to include in a bug report: [SUPPORT.md](SUPPORT.md).
+
+## Out of scope
+
+These are deliberate gaps for 1.0 and are not planned as part of the 1.x line:
+
+- IMAP, SMTP and JMAP access
+- PGP and S/MIME encryption or signing
+- CardDAV and CalDAV sync
+- Localization and translated interfaces
+
 ## Docs
 
 - [Deploying](docs/deploying.md): setup, limits, backups
@@ -74,6 +123,8 @@ This signs you in as `dev@example.com` (an admin) on `localhost`. Open <http://l
 - [AI Assistant](docs/ai-assistant.md): providers, keys and prompts for the AI extension
 - [MCP server](docs/mcp.md): use mail from Claude Code, Cursor and other MCP clients
 - [API](docs/api.md): HTTP endpoints
+- [Release 1.0](docs/release-1.0.md): checklist, upgrade, rollback and backup drill
+- [Changelog](CHANGELOG.md): what changed in each release
 - [Agent skills](skills/README.md): install the project and extension skills with `npx skills add`
 
 ## Stack
@@ -82,4 +133,5 @@ React 19 + React Router (framework mode) · Tailwind v4 + shadcn/ui · TanStack 
 
 ## License
 
-Apache 2.0
+Apache License 2.0. See [LICENSE](LICENSE). Changes are listed in
+[CHANGELOG.md](CHANGELOG.md), and security reports follow [SECURITY.md](SECURITY.md).

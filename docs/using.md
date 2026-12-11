@@ -94,7 +94,7 @@ People using the app are never held: their own sends go out as usual.
 
 ## Webhooks and the event stream
 
-Admins build integrations under **Advanced → Webhooks**. An endpoint has a name, an `https://` URL and any of six events: mail received, mail sent, delivery failed, bounced, opened or clicked. Leave the mailbox list empty to follow every mailbox, or tick the ones it should hear about.
+Admins build integrations under **Advanced → Webhooks**. An endpoint has a name, an `https://` URL and any of seven events: mail received, mail sent, delivery failed, bounced, opened, clicked, or a token's send waiting for approval. Leave the mailbox list empty to follow every mailbox, or tick the ones it should hear about.
 
 Creating an endpoint shows its signing secret once. Copy it into your service and verify `X-Mailbox-Signature` before trusting a request; **Rotate secret** issues a new one (the old one stops verifying immediately). **Send test** makes one real request so you can see the answer, and **Deliveries** lists the newest attempts with the response status, the attempt count and the next retry time. A failed delivery can be retried by hand.
 

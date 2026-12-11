@@ -47,3 +47,8 @@ APP_ORIGIN=
 # school.example (it covers the apex and its subdomains). A sender can still turn it off
 # for a message. Leave unset to follow each person's own "track by default" setting.
 TRACK_BY_DEFAULT_DOMAINS=
+
+# Optional: the authserv-id that Cloudflare Email Routing writes on the
+# Authentication-Results header it adds. Only that header is trusted for the Spam
+# decision. Leave unset for `mx.cloudflare.net`.
+AUTH_RESULTS_AUTHSERV_ID=

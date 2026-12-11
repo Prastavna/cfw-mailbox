@@ -4,9 +4,12 @@ cfw-mailbox holds mail, identities and credentials, so security reports are welc
 
 ## Supported versions
 
-Only the latest release is supported. Fixes land on `main` and in the next release; a release whose notes
-carry the `<!-- cfw-mailbox:security -->` advisory marker appears as a red update in the app. If you run a
-fork, update it before reporting a problem that a release already fixes.
+The 1.x line is supported. Fixes land on `main` and in the newest 1.x release.
+Older 0.x releases are not supported. A release whose notes carry the
+`<a name="cfw-mailbox:security"></a>` advisory marker appears as a red update in
+the app; GitHub strips HTML comments from rendered notes, so the marker is an
+invisible anchor rather than a comment. If you run a fork, update it before
+reporting a problem that a release already fixes.
 
 ## Reporting a vulnerability
 
@@ -18,6 +21,10 @@ Use GitHub's private vulnerability reporting:
 
 Please do **not** open a public issue, discussion or pull request for a security problem. If private
 reporting is unavailable, contact the maintainers through GitHub without posting exploit details publicly.
+
+We aim to acknowledge a report within 5 business days and to give an initial
+assessment within 10 business days. A fix and a release depend on severity and
+complexity; we will keep you informed while we work.
 
 Useful reports include:
 

@@ -2,8 +2,8 @@ import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { EmailAddress, Mailbox, Scope, ThreadDetail, ThreadSummary } from "../../shared/api";
 import { isValidAddress, normalizeAddress } from "../../shared/address";
-import { authenticateRequest, canUseMailbox, hasScope, isAdminPerson, isAgent, type Principal } from "../auth/principal";
-import { adminEmails } from "../auth/access";
+import { APP_VERSION } from "../../shared/version";
+import { authenticateRequest, canUseMailbox, hasScope, isAdminForMailboxes, isAgent, type Principal } from "../auth/principal";
 import { HttpError } from "../lib/http";
 import { sendDraftAs } from "../mailbox/agent-send";
 import { getMailbox } from "../mailbox/MailboxDO";
@@ -63,7 +63,7 @@ async function access(env: Env, principal: Principal, mailboxIdOrAddress: string
 	if (isAgent(principal) && !hasScope(principal, NEED_SCOPE[need])) {
 		throw new Error(`This token doesn't have the ${NEED_SCOPE[need]} scope`);
 	}
-	const role = await registry.roleFor(mailbox.id, principal.email, isAdminPerson(principal, adminEmails(env)));
+	const role = await registry.roleFor(mailbox.id, principal.email, await isAdminForMailboxes(env, principal));
 	if (!role) throw new Error(`You don't have access to ${mailbox.address}`);
 	if (need !== "read" && role === "viewer") throw new Error(`${mailbox.address} is read-only for you`);
 	return { mailbox, stub: getMailbox(env, mailbox.id), role };
@@ -151,7 +151,7 @@ function textToHtml(value: string): string {
 }
 
 function buildServer(env: Env, principal: Principal): McpServer {
-	const server = new McpServer({ name: "cfw-mailbox", version: "1.0.0" });
+	const server = new McpServer({ name: "cfw-mailbox", version: APP_VERSION });
 
 	server.registerTool(
 		"list_mailboxes",
@@ -162,7 +162,7 @@ function buildServer(env: Env, principal: Principal): McpServer {
 		async () =>
 			run(async () => {
 				const mailboxes = (
-					await getRegistry(env).mailboxesFor(principal.email, isAdminPerson(principal, adminEmails(env)))
+					await getRegistry(env).mailboxesFor(principal.email, await isAdminForMailboxes(env, principal))
 				).filter((m) => canUseMailbox(principal, m.id));
 				return mailboxes.map((m) => ({ id: m.id, address: m.address, displayName: m.displayName, role: m.role }));
 			}),
@@ -266,6 +266,7 @@ function buildServer(env: Env, principal: Principal): McpServer {
 					await stub.createDraft({
 						mailboxId: mailbox.id,
 						sender: { name: mailbox.displayName, address: mailbox.address },
+						actor: principal.email,
 						request: {
 							to: addresses(to),
 							cc: addresses(cc),
@@ -388,6 +389,7 @@ function buildServer(env: Env, principal: Principal): McpServer {
 							await stub.createDraft({
 								mailboxId: mailbox.id,
 								sender: { name: mailbox.displayName, address: mailbox.address },
+						actor: principal.email,
 								request: {
 									to: addresses(to),
 									cc: addresses(cc),

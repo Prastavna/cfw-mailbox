@@ -47,7 +47,7 @@ Every `/api/mailboxes/:id` route requires access to that mailbox. A **viewer** (
 | DELETE | `/api/mailboxes/:id/threads/:threadId/notes/:noteId` | the note's author or a mailbox owner |
 | GET | `/api/mailboxes/:id/messages/:messageId/attachments/:attachmentId[?inline=1\|preview=1]` | mailbox member (`preview` serves safe types inline) |
 | GET | `/api/mailboxes/:id/messages/:messageId/attachments.zip` | mailbox member (every attachment as a ZIP) |
-| GET | `/api/mailboxes/:id/messages/:messageId/raw` | mailbox member ("Show original") |
+| GET | `/api/mailboxes/:id/messages/:messageId/raw` | mailbox member ("Show original"; received mail is the stored copy, sent mail has no raw copy, so use `/eml` for sent mail) |
 | GET | `/api/mailboxes/:id/messages/:messageId/eml` | mailbox member (that message as a `.eml` download; sent mail is rebuilt) |
 | GET | `/api/mailboxes/:id/messages/:messageId/delivery` | mailbox member (the message's delivery status and event timeline) |
 | GET (WebSocket) | `/api/mailboxes/:id/events` | mailbox member: pushes `threads.changed`, `thread.assigned`, `thread.mentioned` and `send.failed` |
@@ -149,7 +149,7 @@ With `screener: true`, mail from an unknown sender is filed under `SCREENER` ins
 
 ## Webhooks
 
-`POST /api/webhooks` accepts `events` as a non-empty subset of `message.received`, `message.sent`, `message.delivery_failed`, `message.bounced`, `message.opened`, `message.clicked` and `approval.requested`. `mailboxIds: []` (or omitted) follows every mailbox; otherwise the endpoint only hears about the listed mailboxes. A token with `webhooks:manage` can only name mailboxes it can open, and cannot create an all-mailboxes endpoint. The URL must be `https://` on port 443 and a public host name: IP literals, localhost, private names, `*.internal`, throwaway development hosts, and this deployment's own host are refused when the endpoint is saved and again before every attempt.
+`POST /api/webhooks` accepts `events` as a non-empty subset of the seven types: `message.received`, `message.sent`, `message.delivery_failed`, `message.bounced`, `message.opened`, `message.clicked` and `approval.requested`. `mailboxIds: []` (or omitted) follows every mailbox; otherwise the endpoint only hears about the listed mailboxes. A token with `webhooks:manage` can only name mailboxes it can open, and cannot create an all-mailboxes endpoint. The URL must be `https://` on port 443 and a public host name: IP literals, localhost, private names, `*.internal`, throwaway development hosts, and this deployment's own host are refused when the endpoint is saved and again before every attempt.
 
 Every request is `POST` with a JSON body and these headers:
 

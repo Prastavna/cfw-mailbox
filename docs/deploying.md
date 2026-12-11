@@ -10,11 +10,12 @@
 1. `npx wrangler r2 bucket create cfw-mailbox`, then `pnpm run deploy`.
 2. **Protect it with Access.** Enable [one-click Access](https://developers.cloudflare.com/changelog/post/2025-10-03-one-click-access-for-workers/) on the Worker, then set the secrets `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` (`npx wrangler secret put ACCESS_AUD`, or in the dashboard) from the values it shows. Until both are set, the API refuses every request.
 3. Set the secret `ADMIN_EMAILS` to the people who manage domains and mailboxes (comma-separated), and `ENCRYPTION_KEY` to a long random string (`openssl rand -base64 32`). It encrypts the AI provider keys people save and seals the webhook signing secrets; without it the AI Assistant only offers Workers AI and webhooks can't be created. Changing it later makes saved keys and webhook secrets unreadable, and people are asked to enter them again (rotate each webhook's secret).
-4. Optional: to use the [MCP endpoint](mcp.md) from a command-line AI client, set `MCP_TOKEN` (and optionally `MCP_USER_EMAIL`) and give clients the bearer token. Leave it unset to disable token access.
+4. Optional: to use the [MCP endpoint](mcp.md) from a command-line AI client, create an API token in **Advanced → API tokens** and give clients the bearer token. The legacy `MCP_TOKEN` (with `MCP_USER_EMAIL`) still works for older clients, but API tokens are preferred because they carry scopes and mailboxes. Leave both unset to disable token access.
 5. Optional: to offer Open Tracking, set `TRACKING_SECRET` (any long random string) and follow [Open tracking and Access](#open-tracking-and-access) below.
 6. Only if you're migrating from agentic-inbox: set `IMPORT_TOKEN` to at least 32 random characters (`openssl rand -hex 32`). It enables `/internal/import`, which can create mailboxes and write mail into any of them. Leave it unset otherwise, and delete it once the migration is done.
 7. For each domain, enable **Email Routing** and add a catch-all rule that sends to this Worker. Mail to addresses that have no mailbox is rejected. If you give a domain a **catch-all mailbox** in *Manage mailboxes*, unknown addresses on it are delivered there instead; add the aliases you need on the same page.
 8. Enable **Email Service** sending for each domain (`npx wrangler email sending enable example.com`). Until a domain is onboarded, sending from it fails with a message saying so, and the draft stays in Drafts. *Manage mailboxes* shows a health strip for each domain: **Receiving** and **Sending** turn green only after a real message has arrived or gone out, so they confirm the whole path rather than just the settings.
+9. Optional but recommended: create the delivery-events queue and subscribe your sending domains to it. See [Delivery events](#delivery-events). Without it, the app still records its own sends, delivery reports, opens and clicks, but it does not hear the provider's `delivered`, `bounced`, `failed`, `rejected` or `complained` events.
 
 `.dev.vars.example` lists the secrets. Workers Builds and the Deploy button keep redeploying from your repository's default branch.
 
@@ -33,7 +34,7 @@ Database changes are forward-only and apply themselves the first time each Durab
 - **`wrangler.jsonc` is part of the update.** A release that adds a Durable Object class changes the `migrations` list there; deploy the code and the config together. Taking one without the other fails at deploy time rather than later.
 - **Downgrading is not supported.** A migration that has run cannot be undone; restore from a backup instead ([Backups and export](#backups-and-export)).
 
-Releases are tagged `v<version>`, and the tag matches `package.json` and `shared/version.ts`. `CHANGELOG.md` says what changed. A release whose body contains the invisible `<a name="cfw-mailbox:security"></a>` anchor is an **advisory** — a security fix, or a way mail could be lost — and gets a red dot and a warning in the panel, so use it sparingly. (GitHub strips HTML comments from rendered notes, so the anchor is used rather than a comment.)
+Releases are tagged `v<version>`, and the tag matches `package.json`, `shared/version.ts` and the newest `CHANGELOG.md` heading. `CHANGELOG.md` says what changed. A release whose body contains the invisible `<a name="cfw-mailbox:security"></a>` anchor is an **advisory** — a security fix, or a way mail could be lost — and gets a red dot and a warning in the panel, so use it sparingly. (GitHub strips HTML comments from rendered notes, so the anchor is used rather than a comment.)
 
 ## Update check
 
@@ -42,6 +43,66 @@ Releases are tagged `v<version>`, and the tag matches `package.json` and `shared
 The check is the only request the app makes for itself. It runs when an administrator loads the app and the cached answer is older than six hours, sends nothing but `User-Agent: cfw-mailbox/<version>`, and stores the answer in the registry Durable Object so every page load does not ask again. **Check again** skips the cache and asks GitHub now. Set `UPDATE_CHECK` to `off` in `wrangler.jsonc` to disable it and make no request at all; the panel then just shows the running version.
 
 A failed check is quiet: the page says the running version and offers to try again. It never blocks anything, and a failure is retried after ten minutes. A repository with no published release is not a failure — the panel says so and waits.
+
+## Delivery events
+
+The Worker can record what the sending provider reports about each outbound
+message. The events go into the mailbox's delivery ledger, so Sent shows
+**Delivered**, **Bounced**, **Failed**, **Rejected** and **Complained** with a
+time and the recipient the report names.
+
+The deployment needs one queue and one event subscription:
+
+1. Create the queue named `cfw-mailbox-email-events` in the same account. The
+   Worker binds it as `EMAIL_EVENTS`.
+2. In **Email Service**, open each sending domain and add an event
+   subscription. Subscribe the queue to these events:
+   - `message.delivered`
+   - `message.bounced`
+   - `message.failed`
+   - `message.rejected`
+   - `message.complained`
+3. Deploy the Worker with the `EMAIL_EVENTS` consumer binding. The
+   `wrangler.jsonc` in this repository declares it; a fork that predates the
+   binding must sync before it deploys.
+
+The operator owns the queue and the subscription. The app does not create them,
+because they are deployment state. Each event carries a provider message ID; the
+Worker matches it to the sent copy and writes one ledger row. A repeated event
+is ignored by its dedupe key, so redelivery does not double-count.
+
+Delivery events need no extra outbound host. The queue is in your own account,
+and the Worker only consumes from it.
+
+If you do not subscribe, the ledger still has the app's own `queued` and `sent`
+rows, inbound delivery reports, opens and clicks. Provider confirmations are
+then missing, and the delivery status stays at **Sent**.
+
+## Plans and cost
+
+| What | Plan | Cost |
+|---|---|---|
+| Worker, Durable Objects (SQLite), Email Routing | Workers Free | Free within the daily limits; a busy mailbox needs Workers Paid |
+| Sending to arbitrary recipients | Workers Paid | From $5 a month; 3,000 outbound emails included, then $0.35 per 1,000 |
+| Sending only to verified destinations | Workers Free | Free, with the Free plan's limits |
+| R2 storage | R2 | Free tier, then usage-based |
+| Workers AI (one AI Assistant provider) | Workers AI | Free allocation, then usage-based |
+| Cloudflare Access | Cloudflare One | Free for small teams, then plan-based |
+| Email Service delivery events | Queue (Free or Paid) | Free tier includes 10,000 queue operations a day; Paid is usage-based |
+
+Prices change. Check the Cloudflare pricing pages before you commit to a plan.
+The app itself adds no paid service and no second host.
+
+## Browser support
+
+The app targets the current and previous major versions of Chrome, Edge,
+Firefox and Safari. Chrome and Edge can install it as an app; on iPhone and iPad,
+use **Share → Add to Home Screen**. Notifications on iPhone and iPad need iOS
+16.4 or later and the installed app. Internet Explorer is not supported.
+
+The automated end-to-end suite runs on Chromium. Firefox and Safari are
+supported for reading, writing and the rest of the interface, but the release
+checks do not drive them.
 
 ## Limits
 

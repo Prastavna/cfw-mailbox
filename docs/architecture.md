@@ -135,6 +135,39 @@ The vocabulary and `latestStatus()` live in `shared/delivery.ts`, shared by the 
 
 `MailboxDO.deliver` writes `queued` when a message enters OUTBOX, then `sent` with the provider Message-ID, or `failed` after the last attempt. A retryable failure writes `soft_bounced` and the alarm retries: that is a note about an attempt, not an outcome. Inbound delivery reports (`multipart/report; report-type=delivery-status`) are parsed in `workers/email/dsn.ts`; `5.x.x` becomes `bounced`, `4.x.x` becomes `soft_bounced`, and the report itself is still stored as ordinary mail. Matching is by the original Message-ID, best-effort.
 
+## Provider delivery events
+
+Cloudflare Email Service publishes delivery events for the domains it sends
+from. The Worker consumes them from a queue that the operator creates and
+subscribes to the sending domains:
+
+- binding: `EMAIL_EVENTS`
+- queue: `cfw-mailbox-email-events`
+- events: `message.delivered`, `message.bounced`, `message.failed`,
+  `message.rejected`, `message.complained`
+
+A queue consumer maps the events to the ledger:
+
+| Provider event | Ledger type |
+|---|---|
+| `message.delivered` | `delivered` |
+| `message.bounced` | `bounced` |
+| `message.failed` | `failed` |
+| `message.rejected` | `rejected` |
+| `message.complained` | `complained` |
+
+Each row uses the `provider` source. The consumer resolves the mailbox from the
+provider message ID that the send path stored on the sent copy, writes one
+`delivery_events` row and updates `messages.delivery_status` through the same
+`latestStatus()` rule as every other event. The provider event ID is the
+`dedupe_key`, so a redelivered event is a no-op. An event for an unknown
+message, or one that names no mailbox, is acknowledged and dropped.
+
+The queue is deployment state, not repository state: the operator creates it
+and owns the subscription. There is no new outbound host. A deployment without
+the subscription still records its own sends, inbound reports, opens and
+clicks; it just does not see the provider's terminal events.
+
 When a tracked draft is sent, `buildEmail` adds the pixel and then wraps every absolute `http(s)` link in the HTML part as `/c/<mailbox>/<message>.<signature>?u=<encoded target>`. The token is an HMAC-SHA256 over `mailboxId|messageId|url`, so it cannot be reused for another link; `mailto:`, `#`, non-http(s) links and our own `/c/` and `/t/` routes are left alone. The public route verifies the token, rate-limits by IP, records a `clicked` event with the URL, and answers a `302` with `Referrer-Policy: no-referrer` and `Cache-Control: no-store`; an invalid token redirects to `/`, so the route is never an open redirect. A signed-in member following their own link is detected with the Access token and not counted. The wrapper is applied only to the outgoing HTML: stored drafts, the Sent copy and mbox exports keep the original links.
 
 ## Analytics

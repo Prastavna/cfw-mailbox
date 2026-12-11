@@ -27,12 +27,15 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm audit --prod
       - run: pnpm run check:isolation
       - run: pnpm run check:version
       - run: pnpm run lint
       - run: pnpm run typecheck
       - run: pnpm test
       - run: pnpm run build
+      - run: pnpm run check:build
+      - run: pnpm run build:demo
 
   e2e:
     if: ${{ !startsWith(github.ref, 'refs/tags/') }}

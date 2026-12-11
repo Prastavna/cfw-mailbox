@@ -9,7 +9,7 @@ Two ways in:
 - **API token (recommended).** Create one in **Advanced → API tokens**, limited to the scopes and mailboxes you choose, and send `Authorization: Bearer ttk_…`. The token acts as the email it was created for; it needs `mail:read` to read, `mail:draft` to save drafts, `mail:send` to send, and `mail:organize` for label or block changes. Its sends follow the mailbox's approval rule (below).
 - **Cloudflare Access.** Without a bearer token, `/mcp` uses the normal Access identity. This is what a browser-based MCP client gets. Access *service tokens* don't carry an email, so CLI clients should use an API token instead.
 
-The original **`MCP_TOKEN`** still works: it is treated as an all-scope token labelled "Legacy MCP token", acting as `MCP_USER_EMAIL` (or the first admin), and is deprecated in favour of API tokens. Treat it like a password and rotate it if it leaks.
+The original **`MCP_TOKEN`** still works: it is treated as an all-scope token labelled "Legacy MCP token", acting as `MCP_USER_EMAIL` (or the first admin), and is deprecated in favour of API tokens. Treat it like a password and rotate it if it leaks. Do not use it for new clients.
 
 `/mcp` is never open: either a valid token or a valid Access identity is required. Requests are rate-limited per user, and read-only viewers get the same restrictions as in the app (read and search only).
 
@@ -27,11 +27,11 @@ Local development needs neither: `pnpm dev` signs you in as `DEV_USER_EMAIL` on 
 
 ## Configuring a client
 
-Claude Code:
+Claude Code, with an API token from **Advanced → API tokens** (store it in `CFW_MAILBOX_TOKEN`):
 
 ```bash
 claude mcp add --transport http cfw-mailbox https://mail.example.com/mcp \
-  --header "Authorization: Bearer $MCP_TOKEN"
+  --header "Authorization: Bearer $CFW_MAILBOX_TOKEN"
 ```
 
 Cursor (`.cursor/mcp.json`):
