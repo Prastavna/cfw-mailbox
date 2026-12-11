@@ -57,7 +57,7 @@ describe("audit coverage and filters", () => {
 			expect((await as("/api/admin/domains")).status).toBe(403);
 			expect((await as(`/api/admin/mailboxes/probe-${i}`)).status).toBe(403);
 		}
-		const rows = await getRegistry(env).listAudit(1000);
+		const rows: AuditEntry[] = await getRegistry(env).listAudit(1000);
 		const denials = rows.filter((row) => row.action === "admin.denied" && row.actor === stranger);
 		expect(denials).toHaveLength(1);
 		expect(denials[0]!.target).toBe("/api/admin");
@@ -79,7 +79,7 @@ describe("audit coverage and filters", () => {
 			actorKind: "user",
 			target: "survivor.test",
 		});
-		const rows = await getRegistry(env).listAudit(5000);
+		const rows: AuditEntry[] = await getRegistry(env).listAudit(5000);
 		expect(rows.some((row) => row.action === "domain.added" && row.target === "survivor.test")).toBe(true);
 		expect(rows.filter((row) => row.action === "admin.denied").length).toBeLessThanOrEqual(5000);
 	});

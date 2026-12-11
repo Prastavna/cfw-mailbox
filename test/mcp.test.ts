@@ -1,6 +1,6 @@
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { Mailbox, ThreadDetail, ThreadPage } from "../shared/api";
+import type { AuditEntry, Mailbox, ThreadDetail, ThreadPage } from "../shared/api";
 import { handleInbound } from "../workers/email/inbound";
 import { transport } from "../workers/email/outbound";
 import { handleMcp } from "../workers/mcp";
@@ -98,7 +98,7 @@ describe("MCP", () => {
 		const raw = await tool("get_raw_message", { mailboxId: mb.id, messageId: thread.messages[0]!.id });
 		expect(raw.isError).toBe(false);
 
-		const rows = await getRegistry(env).listAudit(500);
+		const rows: AuditEntry[] = await getRegistry(env).listAudit(500);
 		expect(rows.find((row) => row.action === "label.created" && row.target === label.value.id)).toMatchObject({
 			actor: env.DEV_USER_EMAIL,
 			detail: expect.objectContaining({ route: "mcp", mailboxId: mb.id }),

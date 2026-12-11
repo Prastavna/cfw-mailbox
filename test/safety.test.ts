@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { createExecutionContext, runDurableObjectAlarm } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import type { Mailbox } from "../shared/api";
+import type { AuditEntry, Mailbox } from "../shared/api";
 import { importApi } from "../workers/api/import";
 import { tokensMatch } from "../workers/lib/crypto";
 import { getMailbox } from "../workers/mailbox/MailboxDO";
@@ -55,7 +55,7 @@ describe("import endpoint", () => {
 		const res = await importCall("/mailbox", TOKEN, TOKEN, { address: `drop@${domain}`, displayName: "Drop" });
 		expect(res.status).toBe(201);
 		const mailbox = await res.json<Mailbox>();
-		const rows = await getRegistry(env).listAudit(200);
+		const rows: AuditEntry[] = await getRegistry(env).listAudit(200);
 		expect(rows.find((row) => row.action === "domain.added" && row.target === domain)).toMatchObject({ actorKind: "machine" });
 		expect(rows.find((row) => row.action === "mailbox.created" && row.target === mailbox.id)).toMatchObject({
 			actorKind: "machine",
