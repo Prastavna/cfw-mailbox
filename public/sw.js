@@ -87,7 +87,8 @@ async function fromCache(cache, request) {
 /** Saved mail belongs to whoever was signed in; another account on this browser starts afresh. */
 async function checkOwner(res) {
 	try {
-		const { email } = await res.clone().json();
+		const me = await res.clone().json();
+		const email = me.email;
 		if (typeof email !== "string") return;
 		const meta = await caches.open(META);
 		const owner = await readMeta(OWNER);
@@ -95,8 +96,25 @@ async function checkOwner(res) {
 			if (owner !== null) await caches.delete(DATA);
 			await meta.put(OWNER, new Response(email));
 		}
+		// Saved mail for a mailbox this person can no longer open is deleted too.
+		const ids = new Set(Array.isArray(me.mailboxes) ? me.mailboxes.map((mailbox) => String(mailbox.id)) : []);
+		const data = await caches.open(DATA);
+		for (const key of await data.keys()) {
+			const match = /^\/api\/mailboxes\/([^/]+)\//.exec(new URL(key.url).pathname);
+			if (match && !ids.has(decodeURIComponent(match[1]))) await data.delete(key);
+		}
 	} catch {
 		// Not JSON; leave things as they are.
+	}
+}
+
+/** A saved /api/me is served only for the person the cache belongs to. */
+async function savedOwnerMatches(res) {
+	try {
+		const { email } = await res.clone().json();
+		return typeof email === "string" && (await readMeta(OWNER)) === email;
+	} catch {
+		return false;
 	}
 }
 
@@ -108,7 +126,16 @@ async function handleApi(request, url) {
 		res = await fetch(request);
 	} catch (err) {
 		const saved = await fromCache(cache, request);
-		if (saved) return saved;
+		if (saved) {
+			// Without a matching owner, an old copy of who you are must not answer.
+			if (url.pathname === "/api/me" && !(await savedOwnerMatches(saved))) {
+				return new Response(JSON.stringify({ error: "Sign in again" }), {
+					status: 401,
+					headers: { "content-type": "application/json" },
+				});
+			}
+			return saved;
+		}
 		throw err;
 	}
 	if (res.ok && res.type === "basic") {

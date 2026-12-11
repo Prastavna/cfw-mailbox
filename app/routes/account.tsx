@@ -1,6 +1,7 @@
 import { ArrowLeft, LogOut, Settings, ShieldCheck } from "lucide-react";
 import { Link } from "react-router";
 import { useMe } from "~/lib/api";
+import { signOut } from "~/lib/pwa";
 import { Button } from "~/components/ui/button";
 
 /** Account information and the Access sign-out link. Settings stay with each mailbox. */
@@ -42,10 +43,8 @@ export default function AccountPage() {
 								</Link>
 							</Button>
 						)}
-						<Button variant="outline" asChild>
-							<a href="/cdn-cgi/access/logout">
-								<LogOut className="size-4" aria-hidden /> Sign out
-							</a>
+						<Button variant="outline" onClick={() => void signOut()}>
+							<LogOut className="size-4" aria-hidden /> Sign out
 						</Button>
 					</div>
 					<p className="mt-3 text-xs text-muted-foreground">

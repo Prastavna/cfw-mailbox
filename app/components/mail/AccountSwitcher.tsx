@@ -12,6 +12,7 @@ import {
 	DropdownMenuTrigger,
 } from "~/components/ui/dropdown-menu";
 import { avatarColor, initial } from "~/lib/format";
+import { signOut } from "~/lib/pwa";
 
 function MailboxAvatar({ mailbox, size = "default" }: { mailbox: MailboxAccess; size?: "default" | "sm" }) {
 	return (
@@ -79,11 +80,7 @@ export function AccountSwitcher({ me, current }: { me: Me; current: MailboxAcces
 				<DropdownMenuItem onSelect={() => navigate("/account")}>
 					<UserRound className="size-4" /> Account
 				</DropdownMenuItem>
-				<DropdownMenuItem
-					onSelect={() => {
-						window.location.href = "/cdn-cgi/access/logout";
-					}}
-				>
+				<DropdownMenuItem onSelect={() => void signOut()}>
 					<LogOut className="size-4" /> Sign out
 				</DropdownMenuItem>
 			</DropdownMenuContent>

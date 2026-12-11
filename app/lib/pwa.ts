@@ -13,6 +13,7 @@ const DATA_CACHE = "cfw-data-v1";
 const META_CACHE = "cfw-meta";
 const OFFLINE_FLAG = "/__sw/offline";
 const PUSH_MAILBOXES = "/__sw/push-mailboxes";
+const OWNER = "/__sw/owner";
 
 const isDemo = !!import.meta.env.VITE_DEMO;
 
@@ -194,6 +195,36 @@ export function useOfflineSync(mailboxId: string, live: string): void {
 			clearInterval(every);
 		};
 	}, [enabled, mailboxId, live]);
+}
+
+/**
+ * Leaves this browser ready for the next person: no saved mail, no cached owner,
+ * and no live Web Push registration. Then hands off to Access sign-out.
+ */
+export async function signOut(): Promise<void> {
+	if (swSupported()) {
+		await setOfflineMail(false).catch(() => {});
+		const meta = await caches.open(META_CACHE).catch(() => null);
+		if (meta) {
+			await meta.delete(OWNER).catch(() => {});
+			await meta.delete(PUSH_MAILBOXES).catch(() => {});
+		}
+		try {
+			const reg = await navigator.serviceWorker.ready;
+			const sub = await reg.pushManager.getSubscription();
+			if (sub) {
+				// Best effort: even if the server cannot be told, unsubscribing stops delivery.
+				await apiFetch("/push/subscription/remove", {
+					method: "POST",
+					body: JSON.stringify({ endpoint: sub.endpoint }),
+				}).catch(() => {});
+				await sub.unsubscribe().catch(() => {});
+			}
+		} catch {
+			// No push support, or no ready worker: nothing else to clear.
+		}
+	}
+	window.location.href = "/cdn-cgi/access/logout";
 }
 
 // ---- Notifications --------------------------------------------------------------------
