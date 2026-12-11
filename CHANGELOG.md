@@ -155,6 +155,9 @@ and closes the integrity gaps found during the release review.
   the provider's terminal events.
 - `ADMIN_EMAILS` remains the bootstrap administrator list. The app cannot
   revoke it.
+- Delivery is at least once. A crash after Email Service accepts a message but
+  before the `SENT` commit can resend it. Email Service has no idempotency key
+  for `send()`.
 
 ## [0.4.0] - 2026-12-06
 

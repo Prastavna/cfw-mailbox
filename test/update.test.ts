@@ -48,6 +48,25 @@ function feed({
 </feed>`;
 }
 
+/** A feed with several entries, newest first as GitHub publishes it. */
+function multiFeed(tags: string[]): string {
+	return `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+	<title>Release notes from cfw-mailbox</title>
+	${tags
+		.map(
+			(tag) => `<entry>
+		<id>tag:github.com,2008:Repository/${REPOSITORY}/${tag}</id>
+		<updated>2026-11-30T10:00:00Z</updated>
+		<link rel="alternate" type="text/html" href="https://github.com/Prastavna/cfw-mailbox/releases/tag/${tag}"/>
+		<title>${tag}</title>
+		<content type="html">&lt;p&gt;${tag}&lt;/p&gt;</content>
+	</entry>`,
+		)
+		.join("\n")}
+</feed>`;
+}
+
 beforeEach(async () => {
 	calls = [];
 	releaseTransport.send = async (url) => {
@@ -183,5 +202,11 @@ describe("parseAtom", () => {
 		expect(parseAtom("not xml")).toBeNull();
 		expect(parseAtom(`<feed xmlns="http://www.w3.org/2005/Atom"></feed>`)).toBeNull();
 		expect(parseAtom(feed({ tag: "v1.0" }))).toBeNull();
+	});
+
+	it("skips a prerelease and returns the newest final release", () => {
+		expect(parseAtom(multiFeed(["v2.0.0-beta.1", "v1.5.0", "v1.4.0"]))?.version).toBe("1.5.0");
+		expect(parseAtom(multiFeed(["v2.0.0-beta.1", "v2.0.0-rc.2"]))).toBeNull();
+		expect(parseAtom(multiFeed(["v1.2.0", "v1.10.0", "v1.9.0"]))?.version).toBe("1.10.0");
 	});
 });
