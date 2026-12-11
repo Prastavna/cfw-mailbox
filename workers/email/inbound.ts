@@ -1,4 +1,4 @@
-import { normalizeAddress } from "../../shared/address";
+import { domainOf, normalizeAddress } from "../../shared/address";
 import { contentHash } from "../lib/hash";
 import { INLINE_HTML_LIMIT, messageKeys, TEXT_LIMIT } from "../mailbox/keys";
 import { getMailbox, MAX_REFERENCES, type IngestInput } from "../mailbox/MailboxDO";
@@ -54,9 +54,8 @@ export async function handleInbound(message: InboundMessage, env: Env, ctx?: Pic
 	const mailbox = getMailbox(env, mailboxEntry.id);
 	// A bounce report is still stored like any other message; it also updates the
 	// ledger for the message it names. Best-effort: never bounce or drop the report.
-	// Only a system sender can change the ledger, and the mailbox checks the
-	// reported recipient against the original message.
-	const report = parsed.deliveryReport && isNoReplyAddress(parsed.from.address) ? parseDeliveryReport(parsed) : null;
+	// The mailbox also checks the reported recipient against the original message.
+	const report = authenticatedReport(parsed);
 	const recordReport = async () => {
 		if (!report?.originalMessageId) return;
 		try {
@@ -176,6 +175,22 @@ export async function handleInbound(message: InboundMessage, env: Env, ctx?: Pic
 		await env.BUCKET.delete(uploaded).catch(() => {});
 		throw err;
 	}
+}
+
+/**
+ * A delivery report may change a send outcome only when the receiving edge
+ * authenticated its author. The From local part is sender-written, so check
+ * the trusted DMARC verdict and require each reported recipient to belong to
+ * the author's domain, the domain that would have produced the bounce.
+ */
+function authenticatedReport(parsed: ParsedMessage): ReturnType<typeof parseDeliveryReport> {
+	if (!parsed.deliveryReport || !isNoReplyAddress(parsed.from.address)) return null;
+	if (parsed.authResults?.dmarc !== "pass") return null;
+	const report = parseDeliveryReport(parsed);
+	if (!report) return null;
+	const authorDomain = domainOf(parsed.from.address);
+	const sameDomain = report.recipients.every((entry) => !entry.recipient || domainOf(entry.recipient) === authorDomain);
+	return sameDomain ? report : null;
 }
 
 /** Fallback when MIME parsing fails: keep the message, readable via "Show original". */

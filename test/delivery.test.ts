@@ -80,15 +80,25 @@ function urlIn(html: string, prefix: "/c/" | "/t/"): string {
 const trackedLink = (href: string) => `<p>Read <a href="${href}">the notes</a>.</p>`;
 
 /** A minimal RFC 3464 delivery status notification. */
-function dsn(options: { to: string; reportId?: string; originalId: string; status: string; diagnostic?: string; recipient?: string }): string {
+function dsn(options: {
+	to: string;
+	reportId?: string;
+	originalId: string;
+	status: string;
+	diagnostic?: string;
+	recipient?: string;
+	authorDomain?: string;
+	authenticated?: boolean;
+}): string {
 	const recipient = options.recipient ?? "bob@else.test";
 	return [
-		"From: Mail Delivery System <MAILER-DAEMON@example.test>",
+		`From: Mail Delivery System <MAILER-DAEMON@${options.authorDomain ?? "else.test"}>`,
 		`To: ${options.to}`,
 		"Subject: Undelivered Mail Returned to Sender",
 		`Date: ${new Date().toUTCString()}`,
 		"MIME-Version: 1.0",
 		...(options.reportId ? [`Message-ID: <${options.reportId}>`] : []),
+		...(options.authenticated === false ? [] : ["Authentication-Results: mx.cloudflare.net; dmarc=pass"]),
 		'Content-Type: multipart/report; report-type=delivery-status; boundary="report-1"',
 		"",
 		"--report-1",
@@ -375,6 +385,39 @@ describe("bounce reports", () => {
 		expect(after.body!.events.at(-1)).toMatchObject({ type: "soft_bounced", errorCause: "4.2.2" });
 	});
 
+	it("ignores a forged report whose author does not match the reported recipient", async () => {
+		const { mb, api, createDraft, delivery, sentMessage, list } = await setup(0);
+		const draft = await createDraft({ to: [{ name: "Bob", address: "bob@else.test" }], subject: "Still sent" });
+		await send(`${api}/drafts/${draft.id}/send`, {});
+		const message = await sentMessage((await list("SENT"))[0]!.id);
+
+		// Authenticated, but for attacker.test, while it reports bob@else.test.
+		await deliver(
+			mb,
+			dsn({
+				to: mb.address,
+				reportId: "dsn-forged@attacker.test",
+				originalId: "sent-1@cfw.test",
+				status: "5.1.1",
+				authorDomain: "attacker.test",
+			}),
+		);
+		expect((await delivery(message.id)).body!.status).toBe("sent");
+
+		// An unauthenticated report from the right domain is not trusted either.
+		await deliver(
+			mb,
+			dsn({
+				to: mb.address,
+				reportId: "dsn-unauthenticated@else.test",
+				originalId: "sent-1@cfw.test",
+				status: "5.1.1",
+				authenticated: false,
+			}),
+		);
+		expect((await delivery(message.id)).body!.status).toBe("sent");
+	});
+
 	it("ignores a report for a message this mailbox never sent", async () => {
 		const { mb, api, createDraft, delivery } = await setup(0);
 		const draft = await createDraft({ to: [{ name: "Bob", address: "bob@else.test" }], subject: "Other" });
@@ -409,10 +452,11 @@ describe("bounce reports", () => {
 			(_, i) => `Final-Recipient: rfc822; bob@else.test\r\nAction: failed\r\nStatus: 5.1.${i}\r\n`,
 		).join("\r\n");
 		const raw = [
-			"From: Mail Delivery System <MAILER-DAEMON@example.test>",
+			"From: Mail Delivery System <MAILER-DAEMON@else.test>",
 			`To: ${mb.address}`,
 			"Subject: Undelivered Mail Returned to Sender",
 			"Message-ID: <dsn-many@example.test>",
+			"Authentication-Results: mx.cloudflare.net; dmarc=pass",
 			"MIME-Version: 1.0",
 			'Content-Type: multipart/report; report-type=delivery-status; boundary="many"',
 			"",
