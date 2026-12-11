@@ -87,8 +87,9 @@ subscription:
 3. Deploy the Worker. The `queues.consumers` entry must match the queue name.
    A fork that predates the entry must sync before it deploys.
 
-The operator owns the queues and the subscription. The app does not create them,
-because they are deployment state. Each event carries a provider message ID; the
+The deployment owns the queues; the deploy creates them, and the app can create
+the subscriptions with the operator token. Neither is repository state. Each
+event carries a provider message ID; the
 registry's `provider_messages` map turns it into the mailbox and the sent copy,
 and the Worker writes one ledger row. A repeated event is ignored by its dedupe
 key, so redelivery does not double-count. The map keeps a row for 30 days, and
@@ -106,7 +107,8 @@ them for you:
 
 The action creates one subscription per domain in the directory, using the
 domain's Cloudflare zone (the parent zone for a sending subdomain). Running it
-again enables a disabled subscription or adds a missing event. It sends only
+again enables a disabled subscription or adds a missing event. Deleting a domain
+removes its subscription, so no orphan stays in the account. It sends only
 domain names, zone IDs, the queue ID and the subscription body to
 `api.cloudflare.com`; it never sends mail or the token to the browser. Without
 the two secrets the button stays disabled, and the dashboard remains the way to

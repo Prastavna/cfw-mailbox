@@ -2,12 +2,13 @@ import type { SetupCheck, SetupStatus } from "../../shared/api";
 import { adminEmails } from "../auth/access";
 import { getMailbox } from "../mailbox/MailboxDO";
 import { getRegistry } from "../registry/RegistryDO";
-import { EMAIL_EVENTS_QUEUE } from "./events-setup";
+import { EMAIL_EVENTS_QUEUE, emailEventQueueStatus } from "./events-setup";
 
 /**
  * The first-run checklist. It reports configuration and real activity, not
- * secrets. It never calls an outside service: receiving and sending are proven
- * only by mail that actually arrived or left.
+ * secrets. Receiving and sending are proven only by mail that actually arrived
+ * or left. When the operator sets the events token, it also asks the Cloudflare
+ * API whether this deployment's queue exists; it sends no mail data.
  */
 export async function getSetupStatus(env: Env): Promise<SetupStatus> {
 	const registry = getRegistry(env);
@@ -81,14 +82,34 @@ export async function getSetupStatus(env: Env): Promise<SetupStatus> {
 		});
 	}
 
-	// 5. Queues
-	checks.push({
-		id: "queue",
-		title: "Delivery-events queue",
-		detail: `The deploy creates ${EMAIL_EVENTS_QUEUE}. Subscribe sending domains under Delivery events.`,
-		state: "info",
-		href: "/admin",
-	});
+	// 5. Queues. Without the operator token this is informational; with it, the
+	// checklist asks the account whether the queue really exists.
+	const queue = await emailEventQueueStatus(env);
+	if (!queue.configured) {
+		checks.push({
+			id: "queue",
+			title: "Delivery-events queue",
+			detail: `The deploy creates ${EMAIL_EVENTS_QUEUE}. Set EVENTS_SETUP_TOKEN and CLOUDFLARE_ACCOUNT_ID to confirm it here.`,
+			state: "info",
+			href: "/admin",
+		});
+	} else if (queue.found) {
+		checks.push({
+			id: "queue",
+			title: "Delivery-events queue",
+			detail: `${EMAIL_EVENTS_QUEUE} exists in this account. Subscribe sending domains under Delivery events.`,
+			state: "done",
+			href: "/admin",
+		});
+	} else {
+		checks.push({
+			id: "queue",
+			title: "Delivery-events queue",
+			detail: `Could not confirm ${EMAIL_EVENTS_QUEUE}: ${queue.error ?? "not found"}. Run pnpm run setup:queues, then refresh.`,
+			state: "warn",
+			href: "/admin",
+		});
+	}
 
 	// 6. Domains and mailboxes
 	checks.push({
@@ -106,19 +127,20 @@ export async function getSetupStatus(env: Env): Promise<SetupStatus> {
 		href: "/admin",
 	});
 
-	// 7. Real receiving and sending. Check at most 50 mailboxes so the page stays bounded.
-	let received = false;
-	let sent = false;
-	for (const mailbox of mailboxes.slice(0, 50)) {
-		try {
-			const activity = await getMailbox(env, mailbox.id).activity();
-			if (activity.lastReceivedAt) received = true;
-			if (activity.lastSentAt) sent = true;
-		} catch {
-			// A mailbox that cannot answer is not proof that the feature is broken.
-		}
-		if (received && sent) break;
-	}
+	// 7. Real receiving and sending. Ask every mailbox, like the domain health
+	// view, so activity in a later mailbox is not missed. A mailbox that cannot
+	// answer is not proof that the feature is broken.
+	const activity = await Promise.all(
+		mailboxes.map(async (mailbox) => {
+			try {
+				return await getMailbox(env, mailbox.id).activity();
+			} catch {
+				return { lastReceivedAt: null, lastSentAt: null };
+			}
+		}),
+	);
+	const received = activity.some((entry) => entry.lastReceivedAt !== null);
+	const sent = activity.some((entry) => entry.lastSentAt !== null);
 	checks.push({
 		id: "receiving",
 		title: "Receiving mail",

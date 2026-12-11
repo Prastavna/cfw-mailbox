@@ -18,7 +18,7 @@ Every response, including errors, carries `X-Request-Id`. Give an operator that 
 | GET | `/api/webhooks/:id/deliveries?limit=50` | admin or `webhooks:manage`; the newest 100 attempts per endpoint |
 | POST | `/api/webhooks/deliveries/:deliveryId/retry` | admin or `webhooks:manage`; queues and tries it once now |
 | GET (SSE) | `/api/events?mailbox=&since=` | signed in with `mail:read` (repeatable `mailbox`, or every accessible one, at most 20) |
-| GET/POST/DELETE | `/api/admin/domains[/:domain]` | admin |
+| GET/POST/DELETE | `/api/admin/domains[/:domain]` | admin; deleting a domain also removes its delivery-event subscription |
 | GET | `/api/admin/health` | admin: readiness for the directory Durable Object, R2 and the Email Service binding; answers `{ok, version, checks}` |
 | GET | `/api/admin/setup` | admin: the first-run checklist (Access, administrator, encryption, R2, queue, domain, mailbox, receiving, sending and optional features) |
 | GET | `/api/admin/jobs` | admin: bounded counts and newest failures for backups, imports, webhooks and the outbox |

@@ -677,6 +677,7 @@ function Members({ mailbox }: { mailbox: Mailbox }) {
 	const [role, setRole] = useState<MailboxRole>("member");
 	const refresh = () => {
 		queryClient.invalidateQueries({ queryKey: key });
+		queryClient.invalidateQueries({ queryKey: adminKeys.users });
 		queryClient.invalidateQueries({ queryKey: queryKeys.me });
 	};
 
@@ -1382,6 +1383,7 @@ const AUDIT_LABELS: Record<AuditEntry["action"], string> = {
 	"admin.granted": "Added an administrator",
 	"admin.revoked": "Removed an administrator",
 	"events.subscribed": "Subscribed sending domains to delivery events",
+	"events.unsubscribed": "Removed a domain's delivery-event subscription",
 };
 
 interface AuditFilters {

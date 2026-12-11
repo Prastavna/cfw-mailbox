@@ -27,16 +27,16 @@ and closes the integrity gaps found during the release review.
   temporary bounce. Each event names only the provider Message-ID, so the
   registry's `provider_messages` map resolves it to the mailbox and message. The
   map keeps a row for 30 days, and delivery events are pruned after 180 days.
-  The operator creates the queue, the dead-letter queue and the domain
-  subscription ([Deploying](docs/deploying.md#delivery-events)). `pnpm run deploy`
-  creates both queues before it deploys; the Deploy button provisions them too.
-  `pnpm run setup:queues` does it by hand and is safe to re-run.
+  `pnpm run deploy` creates the queue and the dead-letter queue before it
+  deploys, and the Deploy button provisions them too. `pnpm run setup:queues`
+  does it by hand and is safe to re-run
+  ([Deploying](docs/deploying.md#delivery-events)).
 - **Automatic event subscriptions.** When `EVENTS_SETUP_TOKEN` (Queues Write and
   Zone Read) and `CLOUDFLARE_ACCOUNT_ID` are set, **Manage mailboxes → Delivery
   events** creates one Email Service subscription per sending domain. It finds
   the parent zone for a sending subdomain, enables a disabled subscription and
-  adds missing events. Without the secrets the button stays disabled and the
-  dashboard remains the fallback.
+  adds missing events. Deleting a domain removes its subscription. Without the
+  secrets the button stays disabled and the dashboard remains the fallback.
 - **Raw sent copy.** A sent message now keeps a rebuilt raw MIME copy for
   **Show original** and raw download. Email Service does not return the message
   it built, so the Worker rebuilds it from what it sent. Sent mail from an
@@ -59,7 +59,8 @@ and closes the integrity gaps found during the release review.
 - **People directory.** `/admin` gains a **People** section. It lists everyone
   with a mailbox role, an administrator entry, an API token or personal
   settings. An administrator can grant or revoke administrator access there. An
-  `ADMIN_EMAILS` entry carries a label and no revoke button.
+  `ADMIN_EMAILS` entry carries a label and no revoke button. The list refreshes
+  when a mailbox member changes.
 - **Owner member management.** A mailbox owner adds, changes and removes members
   in Settings → **People with access**. The last owner cannot be removed or
   demoted; the API answers `409`.
@@ -142,8 +143,9 @@ and closes the integrity gaps found during the release review.
   sends. It never scans an unbounded number of mailboxes.
 - **First-run setup checklist.** `/admin` opens with a checklist for Access, the
   administrator list, the encryption key, R2, the queue, the first domain and
-  mailbox, and real receiving and sending. It reports only configuration and
-  activity, never a secret.
+  mailbox, and real receiving and sending. When the events token is set it asks
+  the account whether the queue exists, and it checks every mailbox for activity.
+  It reports only configuration and activity, never a secret.
 - **Request IDs and structured errors.** Every API response carries
   `X-Request-Id`. An error writes one JSON line with the method, path, status and
   request ID, never the mail body or a secret.

@@ -124,6 +124,7 @@ export const AUDIT_ACTIONS = [
 	"admin.granted",
 	"admin.revoked",
 	"events.subscribed",
+	"events.unsubscribed",
 ] as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];

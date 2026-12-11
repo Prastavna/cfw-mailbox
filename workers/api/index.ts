@@ -80,7 +80,7 @@ import { HttpError } from "../lib/http";
 import { logRequestError } from "../lib/log";
 import { type AppEnv, audit, parseBody, parseOptionalBody, rateLimit } from "./common";
 import { eventRoutes } from "./events";
-import { emailEventSetupStatus, subscribeEmailEvents } from "./events-setup";
+import { emailEventSetupStatus, removeEmailEventSubscription, subscribeEmailEvents } from "./events-setup";
 import { getSetupStatus } from "./setup";
 import { adminJobs } from "./jobs";
 import { webhookRoutes } from "./webhooks";
@@ -882,6 +882,13 @@ admin.post("/domains", async (c) => {
 admin.delete("/domains/:domain", async (c) => {
 	const domain = c.req.param("domain");
 	unwrap(await getRegistry(c.env).removeDomain(domain));
+	// Best effort: a stale provider subscription must not block the removal.
+	try {
+		const cleanup = await removeEmailEventSubscription(c.env, domain);
+		if (cleanup.removed) await audit(c, "events.unsubscribed", domain);
+	} catch (err) {
+		console.warn("Email event subscription cleanup failed", domain, String(err));
+	}
 	await audit(c, "domain.removed", domain);
 	return c.body(null, 204);
 });

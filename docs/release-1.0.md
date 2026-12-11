@@ -47,7 +47,9 @@ only the checks below.
   sent mail.
 - **First-run checklist.** `/admin` opens with a Setup section for Access, the
   administrator list, encryption, R2, the queue, the first domain and mailbox,
-  and real receiving and sending. It reports configuration and activity only.
+  and real receiving and sending. With the events token it confirms the queue in
+  the account, and it checks every mailbox for activity. It reports
+  configuration and activity only.
 - **Administrators and people.** Registry admins (migration v14) with
   `ADMIN_EMAILS` as the bootstrap, the admin **People** list, owner member
   management, the last-owner guard and mailbox display-name editing.

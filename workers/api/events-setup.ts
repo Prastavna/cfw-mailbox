@@ -96,6 +96,54 @@ function body(domain: string, zoneId: string, queueId: string) {
 	};
 }
 
+/**
+ * Whether this deployment's queue is reachable with the operator token. The
+ * setup checklist uses it; without the token it reports `configured: false`
+ * and makes no request.
+ */
+export async function emailEventQueueStatus(
+	env: Env,
+): Promise<{ configured: boolean; found: boolean; error: string | null }> {
+	if (!token(env) || !accountId(env)) return { configured: false, found: false, error: null };
+	try {
+		await resolveQueueId(env);
+		return { configured: true, found: true, error: null };
+	} catch (err) {
+		return { configured: true, found: false, error: err instanceof Error ? err.message : String(err) };
+	}
+}
+
+/**
+ * Removes this deployment's subscription for a domain, so deleting a domain
+ * does not leave an orphan in the account. Best effort: the caller decides
+ * whether a failure matters.
+ */
+export async function removeEmailEventSubscription(
+	env: Env,
+	domain: string,
+): Promise<{ removed: boolean; detail: string }> {
+	const apiToken = token(env);
+	const account = accountId(env);
+	if (!apiToken || !account) return { removed: false, detail: "Automatic setup is off." };
+	const queueId = await resolveQueueId(env);
+	const existing = await listSubscriptions(env);
+	const matches = existing.filter(
+		(subscription) =>
+			subscription.source?.type === "email.sending" &&
+			subscription.source.domain?.toLowerCase() === domain.toLowerCase() &&
+			subscription.destination?.queue_id === queueId,
+	);
+	for (const subscription of matches) {
+		await cloudflareRequest(apiToken, `/accounts/${account}/event_subscriptions/subscriptions/${subscription.id}`, {
+			method: "DELETE",
+		});
+	}
+	return {
+		removed: matches.length > 0,
+		detail: matches.length ? `Removed ${matches.length} subscription${matches.length === 1 ? "" : "s"}.` : "No subscription to remove.",
+	};
+}
+
 /** What the admin page shows before an operator clicks Subscribe. */
 export async function emailEventSetupStatus(env: Env): Promise<EmailEventSetupStatus> {
 	const apiToken = token(env);
