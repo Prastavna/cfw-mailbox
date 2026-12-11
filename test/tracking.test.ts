@@ -390,6 +390,9 @@ describe("migration", () => {
 			sql.exec("ALTER TABLE messages DROP COLUMN content_hash");
 			// v31 added per-user writing identities.
 			sql.exec("DROP TABLE IF EXISTS user_identity");
+			// v33 added the Screener origin marker.
+			sql.exec("DROP INDEX IF EXISTS idx_messages_thread_screened");
+			sql.exec("ALTER TABLE messages DROP COLUMN screened_at");
 			sql.exec("DELETE FROM _migrations WHERE version >= 10");
 			runMigrations(state.storage, MAILBOX_MIGRATIONS);
 
