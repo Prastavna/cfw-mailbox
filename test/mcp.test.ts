@@ -1,6 +1,6 @@
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { Mailbox } from "../shared/api";
+import type { Mailbox, ThreadDetail, ThreadPage } from "../shared/api";
 import { handleInbound } from "../workers/email/inbound";
 import { transport } from "../workers/email/outbound";
 import { handleMcp } from "../workers/mcp";
@@ -80,6 +80,37 @@ async function tokenWith(scopes: string[], mailboxIds?: string[]): Promise<{ aut
 }
 
 describe("MCP", () => {
+	it("writes audit rows for the actions the browser API records", async () => {
+		const mb = await makeMailbox();
+		await initialize();
+		const label = await tool("create_label", { mailboxId: mb.id, name: "From MCP" });
+		expect(label.isError).toBe(false);
+		const filter = await tool("create_filter", { mailboxId: mb.id, query: "from:mcp-audit@example.test", actions: { star: true } });
+		expect(filter.isError).toBe(false);
+
+		await deliver(mb, { subject: "Audit me", text: "Hello" });
+		const inbox = await (
+			await exports.default.fetch(new Request(`http://localhost/api/mailboxes/${mb.id}/threads?label=INBOX`))
+		).json<ThreadPage>();
+		const thread = await (
+			await exports.default.fetch(new Request(`http://localhost/api/mailboxes/${mb.id}/threads/${inbox.threads[0]!.id}`))
+		).json<ThreadDetail>();
+		const raw = await tool("get_raw_message", { mailboxId: mb.id, messageId: thread.messages[0]!.id });
+		expect(raw.isError).toBe(false);
+
+		const rows = await getRegistry(env).listAudit(500);
+		expect(rows.find((row) => row.action === "label.created" && row.target === label.value.id)).toMatchObject({
+			actor: env.DEV_USER_EMAIL,
+			detail: expect.objectContaining({ route: "mcp", mailboxId: mb.id }),
+		});
+		expect(rows.find((row) => row.action === "filter.created" && row.target === filter.value.filter.id)).toMatchObject({
+			detail: expect.objectContaining({ route: "mcp", mailboxId: mb.id }),
+		});
+		expect(rows.find((row) => row.action === "mail.downloaded" && row.target === thread.messages[0]!.id)).toMatchObject({
+			detail: expect.objectContaining({ route: "mcp", kind: "raw" }),
+		});
+	});
+
 	it("initializes and lists the user's mailboxes", async () => {
 		await initialize();
 		const { message } = await call({ jsonrpc: "2.0", id: 2, method: "tools/list" });

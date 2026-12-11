@@ -251,6 +251,8 @@ export const auditLog = sqliteTable(
 		target: text("target").notNull(),
 		/** JSON, with small non-secret facts such as a role or a catch-all target. */
 		detail: text("detail"),
+		/** Which budget this row is pruned from: refusals, activity, then directory. */
+		category: text("category").notNull().default("directory"),
 		createdAt: integer("created_at").notNull(),
 	},
 	(t) => [index("idx_audit_created").on(t.createdAt)],
@@ -563,6 +565,16 @@ export const REGISTRY_MIGRATIONS: readonly Migration[] = [
 			-- Which event kinds this browser wants. An empty object means all are on,
 			-- so subscriptions written before this migration keep working.
 			ALTER TABLE push_subscriptions ADD COLUMN preferences TEXT NOT NULL DEFAULT '{}';
+		`,
+	},
+	{
+		version: 16,
+		name: "audit row categories",
+		sql: `
+			-- Refusals, member activity and directory changes share the log but not
+			-- one budget: pruning drops refusals first and directory changes last.
+			ALTER TABLE audit_log ADD COLUMN category TEXT NOT NULL DEFAULT 'directory';
+			CREATE INDEX idx_audit_category_created ON audit_log(category, created_at);
 		`,
 	},
 ];

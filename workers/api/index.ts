@@ -78,7 +78,7 @@ import { extensionRoutes } from "../../extensions/routes";
 import { getTrackingSettings } from "../../extensions/tracking/routes";
 import { HttpError } from "../lib/http";
 import { logRequestError } from "../lib/log";
-import { type AppEnv, audit, parseBody, parseOptionalBody, rateLimit } from "./common";
+import { type AppEnv, audit, auditRouteClass, parseBody, parseOptionalBody, rateLimit } from "./common";
 import { eventRoutes } from "./events";
 import { emailEventSetupStatus, removeEmailEventSubscription, subscribeEmailEvents } from "./events-setup";
 import { getSetupStatus } from "./setup";
@@ -544,7 +544,9 @@ api.onError(async (err, c) => {
 		const identity = c.get("identity");
 		const mutating = c.req.method !== "GET" && c.req.method !== "HEAD";
 		if (identity && (mutating || status === 403)) {
-			await audit(c, status === 403 ? "admin.denied" : "admin.failed", path, {
+			// The target is the route class, not the raw path: a caller must not be
+			// able to write arbitrary text into the shared audit history.
+			await audit(c, status === 403 ? "admin.denied" : "admin.failed", auditRouteClass(path), {
 				method: c.req.method,
 				status,
 				error: err instanceof Error ? err.message.slice(0, 300) : String(err).slice(0, 300),

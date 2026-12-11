@@ -55,28 +55,58 @@ export async function rateLimit(limiter: RateLimit | undefined, key: string) {
 	if (!success) throw new HttpError(429, "Too many requests. Wait a minute and try again.");
 }
 
+/** Who performed an audited action: a person, a token, or a machine entrypoint. */
+export interface AuditActor {
+	email: string;
+	kind: "user" | "token" | "machine";
+	tokenId?: string | null;
+}
+
 /**
- * Records an administrative change. A failed write is logged and never fails
- * the action itself: the audit trail is useful, not a gate.
+ * Records an administrative change from any entrypoint that holds an actor.
+ *
+ * It does not need a Hono context, so MCP tools and the import route write the
+ * same rows as the browser API. A failed write is logged and never fails the
+ * action itself: the audit trail is useful, not a gate.
  */
-export async function audit(
-	c: Context<AppEnv>,
+export async function auditAction(
+	env: Env,
+	actor: AuditActor,
 	action: AuditAction,
 	target: string,
 	detail?: Record<string, unknown> | null,
 ): Promise<void> {
-	const identity = c.get("identity");
 	try {
-		await getRegistry(c.env).recordAudit({
+		await getRegistry(env).recordAudit({
 			action,
-			actor: identity.email,
-			actorKind: identity.kind,
-			actorToken: identity.kind === "token" ? identity.tokenId : null,
+			actor: actor.email,
+			actorKind: actor.kind,
+			actorToken: actor.kind === "token" ? (actor.tokenId ?? null) : null,
 			target,
 			detail,
 		});
 	} catch (err) {
 		console.warn("Audit write failed", action, target, String(err));
 	}
+}
+
+/** Records an administrative change made by the current browser request. */
+export async function audit(
+	c: Context<AppEnv>,
+	action: AuditAction,
+	target: string,
+	detail?: Record<string, unknown> | null,
+): Promise<void> {
+	await auditAction(c.env, c.get("identity"), action, target, detail);
+}
+
+/**
+ * The fixed route class an administrative refusal is filed under. The raw path
+ * is left out of the target so a caller cannot write arbitrary text into the
+ * shared audit history.
+ */
+export function auditRouteClass(path: string): string {
+	const match = /^\/api\/(admin|tokens|webhooks)(?:\/|$)/.exec(path);
+	return match ? `/api/${match[1]}` : "/api";
 }
 

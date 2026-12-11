@@ -134,7 +134,7 @@ export interface AuditEntry {
 	action: AuditAction;
 	/** The signed-in person, or the person an API token acts for. */
 	actor: string;
-	actorKind: "user" | "token";
+	actorKind: "user" | "token" | "machine";
 	/** The token's ID when `actorKind` is "token". */
 	actorToken: string | null;
 	/** A domain, mailbox ID, alias address or other thing the action named. */

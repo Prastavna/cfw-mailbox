@@ -81,6 +81,34 @@ import { splitSubaddress } from "../email/subaddress";
 
 /** How many audit entries are kept; older rows are pruned on write. */
 const AUDIT_LOG_LIMIT = 5000;
+/** One refusal row per actor and route class per this window. */
+const AUDIT_REFUSAL_WINDOW_MS = 60_000;
+
+type AuditCategory = "refusal" | "activity" | "directory";
+
+/** Actions a member makes in their own mailboxes; the rest change the directory. */
+const ACTIVITY_AUDIT_ACTIONS = new Set<AuditAction>([
+	"label.created",
+	"label.updated",
+	"label.deleted",
+	"thread.assigned",
+	"filter.created",
+	"filter.updated",
+	"filter.reordered",
+	"filter.deleted",
+	"import.created",
+	"import.started",
+	"import.cancelled",
+	"mail.exported",
+	"mail.downloaded",
+	"webhook.tested",
+	"webhook.delivery_retried",
+]);
+
+function auditCategory(action: AuditAction): AuditCategory {
+	if (action === "admin.denied" || action === "admin.failed") return "refusal";
+	return ACTIVITY_AUDIT_ACTIONS.has(action) ? "activity" : "directory";
+}
 /** A pending webhook backlog beyond this is marked failed, never silently dropped. */
 const WEBHOOK_PENDING_LIMIT = 1000;
 /** Provider Message-ID mappings are kept long enough for delivery events to arrive. */
@@ -162,31 +190,61 @@ export class RegistryDO extends DurableObject<Env> {
 	async recordAudit(input: {
 		action: AuditAction;
 		actor: string;
-		actorKind: "user" | "token";
+		actorKind: "user" | "token" | "machine";
 		actorToken?: string | null;
 		target: string;
 		detail?: Record<string, unknown> | null;
 	}): Promise<void> {
 		const now = Date.now();
+		const actor = normalizeAddress(input.actor);
+		const target = input.target.slice(0, 320);
+		const category = auditCategory(input.action);
+		// A refused request is caller-triggered. Keep one row per actor and route
+		// class per window so a signed-in stranger cannot flood the history.
+		if (category === "refusal") {
+			const recent = this.db
+				.select({ id: auditLog.id })
+				.from(auditLog)
+				.where(
+					and(
+						eq(auditLog.category, "refusal"),
+						eq(auditLog.actor, actor),
+						eq(auditLog.target, target),
+						gte(auditLog.createdAt, now - AUDIT_REFUSAL_WINDOW_MS),
+					),
+				)
+				.limit(1)
+				.all();
+			if (recent.length) return;
+		}
 		this.db
 			.insert(auditLog)
 			.values({
 				id: crypto.randomUUID(),
 				action: input.action,
-				actor: normalizeAddress(input.actor),
+				actor,
 				actorKind: input.actorKind,
 				actorToken: input.actorToken ?? null,
-				target: input.target.slice(0, 320),
+				target,
 				detail: input.detail && Object.keys(input.detail).length ? this.serializeAuditDetail(input.detail) : null,
+				category,
 				createdAt: now,
 			})
 			.run();
 		const count = this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM audit_log").one().n;
 		if (count > AUDIT_LOG_LIMIT + 500) {
-			this.ctx.storage.sql.exec(
-				"DELETE FROM audit_log WHERE id IN (SELECT id FROM audit_log ORDER BY created_at ASC, id ASC LIMIT ?)",
-				count - AUDIT_LOG_LIMIT,
-			);
+			// Refusals go first, member activity second, directory changes last, so
+			// neither kind of caller-triggered row can displace a directory entry.
+			let excess = count - AUDIT_LOG_LIMIT;
+			for (const category of ["refusal", "activity", "directory"] as const) {
+				if (excess <= 0) break;
+				const deleted = this.ctx.storage.sql.exec(
+					"DELETE FROM audit_log WHERE id IN (SELECT id FROM audit_log WHERE category = ? ORDER BY created_at ASC, id ASC LIMIT ?)",
+					category,
+					excess,
+				).rowsWritten;
+				excess -= deleted;
+			}
 		}
 	}
 

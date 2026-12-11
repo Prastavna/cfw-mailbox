@@ -8,6 +8,7 @@ import { HttpError } from "../lib/http";
 import { getMailbox, type ImportInput } from "../mailbox/MailboxDO";
 import { INLINE_HTML_LIMIT, messageKeys, TEXT_LIMIT } from "../mailbox/keys";
 import { getRegistry } from "../registry/RegistryDO";
+import { auditAction } from "./common";
 
 /**
  * One-off import endpoint for the agentic-inbox migration. It is mounted outside
@@ -94,6 +95,9 @@ importApi.onError((err, c) => {
 	return c.json({ error: "Internal error" }, 500);
 });
 
+/** A stable actor for the machine entrypoint, so its directory changes are attributable. */
+const IMPORT_ACTOR = { email: "import@internal.invalid", kind: "machine" as const };
+
 importApi.post("/mailbox", async (c) => {
 	const body = await c.req.json<{ address?: string; displayName?: string }>();
 	const address = (body.address ?? "").trim();
@@ -103,6 +107,7 @@ importApi.post("/mailbox", async (c) => {
 	const domain = domainOf(address);
 	const added = await registry.addDomain(domain);
 	if (!added.ok && added.code !== "conflict") throw new HttpError(400, added.message);
+	if (added.ok) await auditAction(c.env, IMPORT_ACTOR, "domain.added", added.value.domain, { route: "import" });
 
 	const existing = await registry.resolveAddress(address);
 	if (existing) return c.json(existing);
@@ -112,6 +117,11 @@ importApi.post("/mailbox", async (c) => {
 		displayName: (body.displayName ?? "").trim().slice(0, 100) || address.split("@")[0]!,
 	});
 	if (!created.ok) throw new HttpError(created.code === "conflict" ? 409 : 400, created.message);
+	await auditAction(c.env, IMPORT_ACTOR, "mailbox.created", created.value.id, {
+		address: created.value.address,
+		domain: created.value.domain,
+		route: "import",
+	});
 	return c.json(created.value, 201);
 });
 

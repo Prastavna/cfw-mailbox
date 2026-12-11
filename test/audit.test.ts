@@ -2,6 +2,7 @@ import { env, exports } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import type { AuditEntry } from "../shared/api";
+import { api } from "../workers/api";
 import { getRegistry } from "../workers/registry/RegistryDO";
 import { makeMailbox } from "./helpers";
 
@@ -27,7 +28,7 @@ describe("audit coverage and filters", () => {
 		expect(all.some((entry) => entry.action === "filter.created" && entry.target !== "")).toBe(true);
 		expect(all.some((entry) => entry.action === "mail.exported" && entry.target === mailbox.id)).toBe(true);
 		const failed = all.find((entry) => entry.action === "admin.failed");
-		expect(failed).toMatchObject({ target: "/api/admin/domains", detail: expect.objectContaining({ method: "POST", status: 400 }) });
+		expect(failed).toMatchObject({ target: "/api/admin", detail: expect.objectContaining({ method: "POST", status: 400 }) });
 
 		const labelsOnly = await get<AuditEntry[]>(`/api/admin/audit?action=label.created&target=${label.id}`);
 		expect(labelsOnly).toHaveLength(1);
@@ -46,6 +47,41 @@ describe("audit coverage and filters", () => {
 		const json = await call(`/api/admin/audit/export?action=label.created&format=json`);
 		expect(json.status).toBe(200);
 		expect((await json.json<AuditEntry[]>()).every((entry) => entry.action === "label.created")).toBe(true);
+	});
+
+	it("collapses a refusal flood to one row per actor and route class", async () => {
+		const stranger = `stranger-${crypto.randomUUID().slice(0, 8)}@example.test`;
+		const as = (path: string) =>
+			api.fetch(new Request(`${BASE}${path}`), { ...env, DEV_USER_EMAIL: stranger } as Env);
+		for (let i = 0; i < 5; i++) {
+			expect((await as("/api/admin/domains")).status).toBe(403);
+			expect((await as(`/api/admin/mailboxes/probe-${i}`)).status).toBe(403);
+		}
+		const rows = await getRegistry(env).listAudit(1000);
+		const denials = rows.filter((row) => row.action === "admin.denied" && row.actor === stranger);
+		expect(denials).toHaveLength(1);
+		expect(denials[0]!.target).toBe("/api/admin");
+	});
+
+	it("prunes refusals before directory changes", async () => {
+		await runInDurableObject(getRegistry(env), (_instance, state) => {
+			// A flood of old refusal rows, as a caller-triggered loop would write.
+			state.storage.sql.exec(
+				`WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM seq WHERE x < 6000)
+				 INSERT INTO audit_log (id, action, actor, actor_kind, actor_token, target, detail, category, created_at)
+				 SELECT 'flood-' || x, 'admin.denied', 'flood@example.test', 'user', NULL, '/api/admin', NULL, 'refusal', x
+				 FROM seq`,
+			);
+		});
+		await getRegistry(env).recordAudit({
+			action: "domain.added",
+			actor: "admin@example.test",
+			actorKind: "user",
+			target: "survivor.test",
+		});
+		const rows = await getRegistry(env).listAudit(5000);
+		expect(rows.some((row) => row.action === "domain.added" && row.target === "survivor.test")).toBe(true);
+		expect(rows.filter((row) => row.action === "admin.denied").length).toBeLessThanOrEqual(5000);
 	});
 
 	it("always stores valid JSON and keeps reading past a malformed legacy row", async () => {

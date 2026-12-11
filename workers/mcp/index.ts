@@ -12,7 +12,7 @@ import { getMailbox } from "../mailbox/MailboxDO";
 import { parseIdempotencyKey, runIdempotent } from "../mailbox/idempotency";
 import { messageKeys } from "../mailbox/keys";
 import { getRegistry } from "../registry/RegistryDO";
-import { rateLimit } from "../api/common";
+import { auditAction, rateLimit } from "../api/common";
 
 /**
  * The MCP endpoint at `/mcp`: read, search, draft and send mail from Claude
@@ -341,6 +341,12 @@ function buildServer(env: Env, principal: Principal): McpServer {
 				if (!object) throw new Error(`Attachment "${attachmentId}" has no stored data`);
 				const bytes = new Uint8Array(await object.arrayBuffer());
 				if (bytes.byteLength > MAX_MCP_BODY_BYTES) throw tooLarge(`Attachment "${meta.filename}"`);
+				await auditAction(env, principal, "mail.downloaded", messageId, {
+					mailboxId,
+					kind: "attachment",
+					filename: meta.filename,
+					route: "mcp",
+				});
 				const isText = meta.mimeType.toLowerCase().startsWith("text/");
 				return {
 					id: meta.id,
@@ -369,6 +375,7 @@ function buildServer(env: Env, principal: Principal): McpServer {
 					const object = await env.BUCKET.get(item.rawKey);
 					if (object) {
 						if (object.size > MAX_MCP_BODY_BYTES) throw tooLarge(`Message "${messageId}"`);
+						await auditAction(env, principal, "mail.downloaded", messageId, { mailboxId, kind: "raw", route: "mcp" });
 						return {
 							messageId: item.id,
 							source: "raw",
@@ -380,6 +387,7 @@ function buildServer(env: Env, principal: Principal): McpServer {
 				}
 				const bytes = new Uint8Array(await new Response(await exportMessageBytes(env.BUCKET, item)).arrayBuffer());
 				if (bytes.byteLength > MAX_MCP_BODY_BYTES) throw tooLarge(`Message "${messageId}"`);
+				await auditAction(env, principal, "mail.downloaded", messageId, { mailboxId, kind: "eml", route: "mcp" });
 				return {
 					messageId: item.id,
 					source: "rebuilt",
@@ -420,7 +428,14 @@ function buildServer(env: Env, principal: Principal): McpServer {
 		async ({ mailboxId, name, color }) =>
 			run(async () => {
 				const { stub } = await access(env, principal, mailboxId, "organize");
-				return must(await stub.createLabel(name, color ?? null));
+				const created = must(await stub.createLabel(name, color ?? null));
+				await auditAction(env, principal, "label.created", created.id, {
+					mailboxId,
+					name: created.name,
+					color: created.color,
+					route: "mcp",
+				});
+				return created;
 			}),
 	);
 
@@ -784,7 +799,15 @@ function buildServer(env: Env, principal: Principal): McpServer {
 				if (isAgent(principal) && actions.forwardTo && !hasScope(principal, "mailboxes:manage")) {
 					throw new Error("Forwarding mail out of the mailbox needs the mailboxes:manage scope");
 				}
-				return must(await stub.createFilter(query, actions, applyToExisting, principal.email));
+				const result = must(await stub.createFilter(query, actions, applyToExisting, principal.email));
+				await auditAction(env, principal, "filter.created", result.filter.id, {
+					mailboxId,
+					query: result.filter.query.slice(0, 300),
+					assignedTo: result.filter.actions.assignTo,
+					applied: result.applied,
+					route: "mcp",
+				});
+				return result;
 			}),
 	);
 

@@ -1,9 +1,11 @@
 import { env } from "cloudflare:workers";
 import { createExecutionContext, runDurableObjectAlarm } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import type { Mailbox } from "../shared/api";
 import { importApi } from "../workers/api/import";
 import { tokensMatch } from "../workers/lib/crypto";
 import { getMailbox } from "../workers/mailbox/MailboxDO";
+import { getRegistry } from "../workers/registry/RegistryDO";
 import { makeMailbox } from "./helpers";
 
 const TOKEN = "a".repeat(16) + crypto.randomUUID().replace(/-/g, "");
@@ -46,6 +48,18 @@ describe("import endpoint", () => {
 
 	it("accepts the right token", async () => {
 		expect((await importCall("/stats", TOKEN, TOKEN)).status).toBe(200);
+	});
+
+	it("records the domain and mailbox it creates", async () => {
+		const domain = `imp${crypto.randomUUID().slice(0, 8)}.test`;
+		const res = await importCall("/mailbox", TOKEN, TOKEN, { address: `drop@${domain}`, displayName: "Drop" });
+		expect(res.status).toBe(201);
+		const mailbox = await res.json<Mailbox>();
+		const rows = await getRegistry(env).listAudit(200);
+		expect(rows.find((row) => row.action === "domain.added" && row.target === domain)).toMatchObject({ actorKind: "machine" });
+		expect(rows.find((row) => row.action === "mailbox.created" && row.target === mailbox.id)).toMatchObject({
+			actorKind: "machine",
+		});
 	});
 
 	it("gives imported Trash and Spam a fresh 30 days instead of purging old mail at once", async () => {
