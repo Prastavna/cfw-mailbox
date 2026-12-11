@@ -20,6 +20,9 @@ worker-configuration.d.ts
 /test-results/
 /playwright-report/
 
+# Coverage
+/coverage/
+
 # AI
 .agents
 skills-lock.json
