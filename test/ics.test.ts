@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { dateKey } from "../shared/calendar";
+import type { CalendarEvent } from "../shared/extensions";
 import {
+	buildCalendarFile,
 	buildInviteReply,
 	calendarEventFromInvite,
 	isCalendarAttachment,
+	MAX_OCCURRENCES,
 	parseCalendarInvite,
+	parseCalendarInvites,
+	parseRecurrenceRule,
 } from "../shared/ics";
 
 const crlf = (lines: string[]) => `${lines.join("\r\n")}\r\n`;
@@ -203,5 +208,216 @@ describe("calendar invitations", () => {
 		const reply = buildInviteReply(invite, { name: "Alex", address: "alex@example.test" }, "tentative");
 		expect(reply).toContain("DTSTART;VALUE=DATE:20261224\r\n");
 		expect(reply).not.toContain("DTSTART:20261224T");
+	});
+});
+
+describe("calendar files with several events", () => {
+	it("reads every VEVENT, not only the first", () => {
+		const invites = parseCalendarInvites(
+			crlf([
+				"BEGIN:VCALENDAR",
+				"METHOD:REQUEST",
+				"BEGIN:VEVENT",
+				"UID:one@example.test",
+				"SUMMARY:First",
+				"DTSTART:20261201T090000",
+				"END:VEVENT",
+				"BEGIN:VEVENT",
+				"UID:two@example.test",
+				"SUMMARY:Second",
+				"DTSTART;VALUE=DATE:20261202",
+				"END:VEVENT",
+				"END:VCALENDAR",
+			]),
+		);
+		expect(invites.map((invite) => invite.title)).toEqual(["First", "Second"]);
+		expect(invites.map((invite) => invite.method)).toEqual(["REQUEST", "REQUEST"]);
+	});
+
+	it("expands a daily COUNT from its first occurrence", () => {
+		const invite = parseCalendarInvite(
+			crlf([
+				"BEGIN:VCALENDAR",
+				"BEGIN:VEVENT",
+				"SUMMARY:Daily stand-up",
+				"DTSTART:20261201T090000",
+				"RRULE:FREQ=DAILY;COUNT=3",
+				"END:VEVENT",
+				"END:VCALENDAR",
+			]),
+		)!;
+		expect(invite.recurrence).toMatchObject({ freq: "DAILY", interval: 1, count: 3 });
+		expect(invite.occurrences.map((occurrence) => dateKey(occurrence.start))).toEqual(["2026-12-01", "2026-12-02", "2026-12-03"]);
+		expect(invite.occurrences.every((occurrence) => occurrence.start.getHours() === 9)).toBe(true);
+	});
+
+	it("expands weekly BYDAY in date order", () => {
+		const invite = parseCalendarInvite(
+			crlf([
+				"BEGIN:VCALENDAR",
+				"BEGIN:VEVENT",
+				"SUMMARY:Office days",
+				"DTSTART:20261207T090000",
+				"RRULE:FREQ=WEEKLY;BYDAY=MO,WE;COUNT=4",
+				"END:VEVENT",
+				"END:VCALENDAR",
+			]),
+		)!;
+		expect(invite.occurrences.map((occurrence) => dateKey(occurrence.start))).toEqual(["2026-12-07", "2026-12-09", "2026-12-14", "2026-12-16"]);
+	});
+
+	it("keeps a TZID series on its own wall clock across a DST change", () => {
+		const invite = parseCalendarInvite(
+			crlf([
+				"BEGIN:VCALENDAR",
+				"BEGIN:VEVENT",
+				"SUMMARY:New York morning",
+				"DTSTART;TZID=America/New_York:20260307T090000",
+				"RRULE:FREQ=DAILY;COUNT=3",
+				"END:VEVENT",
+				"END:VCALENDAR",
+			]),
+		)!;
+		// 09:00 is EST (UTC-5) on 7 March and EDT (UTC-4) from 8 March.
+		expect(invite.occurrences.map((occurrence) => occurrence.start.toISOString())).toEqual([
+			"2026-03-07T14:00:00.000Z",
+			"2026-03-08T13:00:00.000Z",
+			"2026-03-09T13:00:00.000Z",
+		]);
+	});
+
+	it("expands a monthly rule and skips a day that month does not have", () => {
+		const monthly = parseCalendarInvite(
+			crlf([
+				"BEGIN:VCALENDAR",
+				"BEGIN:VEVENT",
+				"SUMMARY:Monthly review",
+				"DTSTART:20260115T140000",
+				"RRULE:FREQ=MONTHLY;COUNT=3",
+				"END:VEVENT",
+				"END:VCALENDAR",
+			]),
+		)!;
+		expect(monthly.occurrences.map((occurrence) => dateKey(occurrence.start))).toEqual(["2026-01-15", "2026-02-15", "2026-03-15"]);
+
+		const endOfMonth = parseCalendarInvite(
+			crlf([
+				"BEGIN:VCALENDAR",
+				"BEGIN:VEVENT",
+				"SUMMARY:Month end",
+				"DTSTART:20260131T140000",
+				"RRULE:FREQ=MONTHLY;COUNT=3",
+				"END:VEVENT",
+				"END:VCALENDAR",
+			]),
+		)!;
+		expect(endOfMonth.occurrences.map((occurrence) => dateKey(occurrence.start))).toEqual(["2026-01-31", "2026-03-31", "2026-05-31"]);
+	});
+
+	it("expands a yearly rule with an interval", () => {
+		const invite = parseCalendarInvite(
+			crlf([
+				"BEGIN:VCALENDAR",
+				"BEGIN:VEVENT",
+				"SUMMARY:Biennial",
+				"DTSTART:20260101T120000",
+				"RRULE:FREQ=YEARLY;INTERVAL=2;COUNT=3",
+				"END:VEVENT",
+				"END:VCALENDAR",
+			]),
+		)!;
+		expect(invite.occurrences.map((occurrence) => dateKey(occurrence.start))).toEqual(["2026-01-01", "2028-01-01", "2030-01-01"]);
+	});
+
+	it("stops at UNTIL, at COUNT and at the safe limit", () => {
+		const until = parseCalendarInvite(
+			crlf([
+				"BEGIN:VCALENDAR",
+				"BEGIN:VEVENT",
+				"SUMMARY:Until the third",
+				"DTSTART:20261201T090000",
+				"RRULE:FREQ=DAILY;UNTIL=20261203",
+				"END:VEVENT",
+				"END:VCALENDAR",
+			]),
+		)!;
+		expect(until.occurrences.map((occurrence) => dateKey(occurrence.start))).toEqual(["2026-12-01", "2026-12-02", "2026-12-03"]);
+
+		const capped = parseCalendarInvite(
+			crlf([
+				"BEGIN:VCALENDAR",
+				"BEGIN:VEVENT",
+				"SUMMARY:Long series",
+				"DTSTART:20261201T090000",
+				"RRULE:FREQ=DAILY;COUNT=500",
+				"END:VEVENT",
+				"END:VCALENDAR",
+			]),
+		)!;
+		expect(capped.occurrences).toHaveLength(MAX_OCCURRENCES);
+	});
+
+	it("does not loop on a malformed rule", () => {
+		const invite = parseCalendarInvite(
+			crlf([
+				"BEGIN:VCALENDAR",
+				"BEGIN:VEVENT",
+				"SUMMARY:Broken rule",
+				"DTSTART:20261201T090000",
+				"RRULE:FREQ=DAILY;INTERVAL=0",
+				"END:VEVENT",
+				"END:VCALENDAR",
+			]),
+		)!;
+		expect(parseRecurrenceRule("FREQ=FORTNIGHTLY")).toBeNull();
+		expect(parseRecurrenceRule("FREQ=DAILY;BYDAY=XX")).toBeNull();
+		expect(invite.recurring).toBe(true);
+		expect(invite.recurrence).toBeNull();
+		expect(invite.occurrences).toHaveLength(1);
+	});
+
+	it("marks a cancelled exception in the series as cancelled", () => {
+		const invites = parseCalendarInvites(
+			crlf([
+				"BEGIN:VCALENDAR",
+				"BEGIN:VEVENT",
+				"UID:cadence@example.test",
+				"SUMMARY:Cadence",
+				"DTSTART:20261207T090000",
+				"RRULE:FREQ=WEEKLY;COUNT=4",
+				"END:VEVENT",
+				"BEGIN:VEVENT",
+				"UID:cadence@example.test",
+				"RECURRENCE-ID:20261214T090000",
+				"STATUS:CANCELLED",
+				"SUMMARY:Cadence",
+				"DTSTART:20261214T090000",
+				"END:VEVENT",
+				"END:VCALENDAR",
+			]),
+		);
+		const master = invites[0]!;
+		expect(master.occurrences.map((occurrence) => occurrence.cancelled)).toEqual([false, true, false, false]);
+		expect(invites[1]).toMatchObject({ status: "CANCELLED" });
+		expect(invites[1]!.recurrenceId?.toISOString()).toBe(master.occurrences[1]!.start.toISOString());
+	});
+
+	it("writes saved events to a calendar file that reads back", () => {
+		const events: CalendarEvent[] = [
+			{ id: "timed-1", date: "2026-12-01", time: "09:30", title: "Stand-up, daily", note: "Line one\nLine two", createdAt: Date.UTC(2026, 11, 1) },
+			{ id: "all-day-1", date: "2026-12-24", time: null, title: "Holiday", note: "", createdAt: Date.UTC(2026, 11, 1), uid: "holiday@example.test" },
+		];
+		const file = buildCalendarFile(events);
+		expect(file.startsWith("BEGIN:VCALENDAR\r\n")).toBe(true);
+		expect(file).toContain("DTSTART:20261201T093000\r\n");
+		expect(file).toContain("DTSTART;VALUE=DATE:20261224\r\n");
+		expect(file).toContain("SUMMARY:Stand-up\\, daily\r\n");
+		expect(file).toContain("DESCRIPTION:Line one\\nLine two\r\n");
+
+		const back = parseCalendarInvites(file);
+		expect(back).toHaveLength(2);
+		expect(back[0]).toMatchObject({ uid: "timed-1@cfw-mailbox", title: "Stand-up, daily", description: "Line one\nLine two" });
+		expect(back[1]).toMatchObject({ uid: "holiday@example.test", title: "Holiday", allDay: true });
+		expect(back.map((invite) => dateKey(invite.start))).toEqual(["2026-12-01", "2026-12-24"]);
 	});
 });

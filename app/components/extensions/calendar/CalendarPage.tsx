@@ -1,5 +1,5 @@
-import { CalendarDays, ChevronLeft, ChevronRight, Pencil, Plus, Trash2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { CalendarDays, ChevronLeft, ChevronRight, Download, Pencil, Plus, Trash2, Upload } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import { toast } from "sonner";
 import { dateKey, eventsOn, formatEventTime, fromDateKey, isSameDay, monthGrid } from "../../../../shared/calendar";
@@ -10,7 +10,8 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "~/components/ui/input";
 import { Label } from "~/components/ui/label";
 import { Skeleton } from "~/components/ui/skeleton";
-import { useCalendar, useSaveCalendar } from "~/lib/extensions";
+import { apiFileUrl } from "~/lib/api";
+import { useCalendar, useImportCalendar, useSaveCalendar } from "~/lib/extensions";
 import type { MailboxContext } from "~/lib/mailbox-context";
 import { cn } from "~/lib/utils";
 
@@ -25,6 +26,9 @@ function requestedDate(value: string | null): Date | null {
 export function CalendarPage({ mailbox }: MailboxContext) {
 	const { data, isPending, isError } = useCalendar();
 	const save = useSaveCalendar();
+	const importCalendar = useImportCalendar();
+	const fileInput = useRef<HTMLInputElement>(null);
+	const exportUrl = apiFileUrl("/extensions/calendar/export.ics");
 	const [params] = useSearchParams();
 	const dateParam = params.get("date");
 	const now = new Date();
@@ -78,6 +82,14 @@ export function CalendarPage({ mailbox }: MailboxContext) {
 		await store(events.filter((e) => e.id !== event.id));
 		toast("Event deleted.");
 	};
+	const runImport = async (file: File) => {
+		try {
+			await importCalendar.mutateAsync(file);
+			toast("Calendar imported.");
+		} catch (err) {
+			toast.error(`Couldn't import the calendar: ${(err as Error).message}`);
+		}
+	};
 
 	const monthLabel = month.toLocaleDateString(undefined, { month: "long", year: "numeric" });
 
@@ -94,6 +106,26 @@ export function CalendarPage({ mailbox }: MailboxContext) {
 				<Button variant="ghost" size="icon-sm" className="rounded-full" onClick={() => goToMonth(1)} aria-label="Next month">
 					<ChevronRight />
 				</Button>
+				<Button variant="outline" size="sm" className="rounded-full" onClick={() => fileInput.current?.click()} disabled={importCalendar.isPending}>
+					<Upload aria-hidden /> {importCalendar.isPending ? "Importing…" : "Import"}
+				</Button>
+				<Button variant="outline" size="sm" className="rounded-full" asChild>
+					<a href={exportUrl} download aria-label="Export calendar as an iCalendar file">
+						<Download aria-hidden /> Export
+					</a>
+				</Button>
+				<input
+					ref={fileInput}
+					type="file"
+					accept=".ics,text/calendar"
+					className="hidden"
+					aria-label="iCalendar file to import"
+					onChange={(e) => {
+						const file = e.target.files?.[0];
+						e.target.value = "";
+						if (file) void runImport(file);
+					}}
+				/>
 				<Button onClick={() => setEditing({ date: selected })} disabled={events.length >= CALENDAR_LIMITS.events}>
 					<Plus aria-hidden /> New event
 				</Button>

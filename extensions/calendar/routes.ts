@@ -2,6 +2,14 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { dateKey, fromDateKey } from "../../shared/calendar";
 import { CALENDAR_LIMITS, type CalendarEvent, type CalendarSettings, type CalendarSettingsUpdate } from "../../shared/extensions";
+import {
+	buildCalendarFile,
+	type CalendarInvite,
+	calendarEventFromInvite,
+	calendarEventUid,
+	inviteUid,
+	parseCalendarInvites,
+} from "../../shared/ics";
 import { type AppEnv, parseBody } from "../../workers/api/common";
 import { HttpError } from "../../workers/lib/http";
 import { getRegistry } from "../../workers/registry/RegistryDO";
@@ -29,6 +37,10 @@ const SettingsBody = z.object({
 	enabled: z.boolean().optional(),
 	sidebar: z.boolean().optional(),
 	events: z.array(EventBody).max(CALENDAR_LIMITS.events, `You can keep ${CALENDAR_LIMITS.events} events`).optional(),
+});
+
+const ImportBody = z.object({
+	ics: z.string().min(1, "That file is empty").max(1_000_000, "That calendar file is too big"),
 });
 
 interface StoredCalendar {
@@ -60,6 +72,29 @@ export async function saveCalendarSettings(env: Env, email: string, update: Cale
 	return { enabled, sidebar, events };
 }
 
+/**
+ * Adds imported events to a calendar, replacing an event with the same UID and
+ * stopping at the calendar's limit. A recurring invitation keeps its first
+ * occurrence only; the calendar model has no place for a repeat rule.
+ */
+export function mergeCalendarEvents(existing: readonly CalendarEvent[], invites: readonly CalendarInvite[]): CalendarEvent[] {
+	const events = [...existing];
+	const indexes = new Map(events.map((event, index) => [calendarEventUid(event), index]));
+	for (const invite of invites) {
+		if (invite.method === "CANCEL" || invite.status === "CANCELLED" || invite.recurrenceId) continue;
+		const uid = inviteUid(invite);
+		const event = calendarEventFromInvite(invite, { uid });
+		const index = indexes.get(uid);
+		if (index !== undefined) {
+			events[index] = { ...event, id: events[index]!.id, createdAt: events[index]!.createdAt };
+		} else if (events.length < CALENDAR_LIMITS.events) {
+			indexes.set(uid, events.length);
+			events.push(event);
+		}
+	}
+	return events;
+}
+
 export const calendarRoutes = new Hono<AppEnv>();
 
 calendarRoutes.get("/", async (c) => c.json<CalendarSettings>(await getCalendarSettings(c.env, c.get("identity").email)));
@@ -69,4 +104,22 @@ calendarRoutes.put("/", async (c) => {
 	// Clients stamp an event when they create it; older clients get the current time.
 	const events = update.events?.map((e) => ({ ...e, createdAt: e.createdAt ?? Date.now() }));
 	return c.json<CalendarSettings>(await saveCalendarSettings(c.env, c.get("identity").email, { ...update, events }));
+});
+
+calendarRoutes.get("/export.ics", async (c) => {
+	const calendar = await getCalendarSettings(c.env, c.get("identity").email);
+	return c.body(buildCalendarFile(calendar.events), 200, {
+		"Content-Type": "text/calendar; charset=utf-8",
+		"Content-Disposition": 'attachment; filename="calendar.ics"',
+		"Cache-Control": "no-store",
+	});
+});
+
+calendarRoutes.post("/import.ics", async (c) => {
+	const { ics } = await parseBody(c.req.raw, ImportBody);
+	const email = c.get("identity").email;
+	const invites = parseCalendarInvites(ics);
+	if (!invites.length) throw new HttpError(400, "That file has no calendar events");
+	const current = await getCalendarSettings(c.env, email);
+	return c.json<CalendarSettings>(await saveCalendarSettings(c.env, email, { events: mergeCalendarEvents(current.events, invites) }));
 });

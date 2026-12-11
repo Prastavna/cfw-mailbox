@@ -189,6 +189,21 @@ export function useSaveCalendar() {
 	});
 }
 
+/** Imports an iCalendar file, merging events by UID. */
+export function useImportCalendar() {
+	const queryClient = useQueryClient();
+	return useMutation({
+		mutationFn: async (file: File) => {
+			if (file.size > 900 * 1024) throw new Error("That file is too big. Import at most about 900 KB at a time.");
+			return apiFetch<CalendarSettings>("/extensions/calendar/import.ics", { method: "POST", body: JSON.stringify({ ics: await file.text() }) });
+		},
+		onSuccess: (saved) => {
+			queryClient.setQueryData(extensionKeys.calendar, saved);
+			queryClient.invalidateQueries({ queryKey: extensionKeys.all, exact: true });
+		},
+	});
+}
+
 export function useAiSettings(enabled = true) {
 	return useQuery({ queryKey: extensionKeys.ai, queryFn: () => apiFetch<AiSettings>("/extensions/ai"), enabled });
 }
