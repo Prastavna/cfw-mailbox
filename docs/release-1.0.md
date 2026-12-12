@@ -169,6 +169,10 @@ deployment with invented mail.
 9. Record the date, the release, the result and any gap.
 10. Delete the drill data.
 
+Use an external message for the one you delete in step 5. A message you send to
+yourself has the same Message-ID in Sent and Inbox, so deleting one copy and
+restoring skips it as a duplicate: the other copy still holds that Message-ID.
+
 Success means: no lost mail, no duplicate mail, labels and settings restored,
 and the operator can explain every difference.
 

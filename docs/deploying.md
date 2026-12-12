@@ -11,7 +11,7 @@
 1. `npx wrangler r2 bucket create cfw-mailbox`, then `pnpm run deploy`.
 2. **Protect it with Access.** Enable [one-click Access](https://developers.cloudflare.com/changelog/post/2025-10-03-one-click-access-for-workers/) on the Worker, then set the secrets `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` (`npx wrangler secret put ACCESS_AUD`, or in the dashboard) from the values it shows. Until both are set, the API refuses every request.
 3. Set the secret `ADMIN_EMAILS` to the people who bootstrap administration (comma-separated), and `ENCRYPTION_KEY` to a long random string (`openssl rand -base64 32`). It encrypts the AI provider keys people save and seals the webhook signing secrets; without it the AI Assistant only offers Workers AI and webhooks can't be created. Changing it later makes saved keys and webhook secrets unreadable, and people are asked to enter them again (rotate each webhook's secret). Administrators are global: they manage every domain, mailbox and member. `ADMIN_EMAILS` is the bootstrap and the app cannot revoke it; an existing administrator can grant or revoke additional administrators in `/admin` → **People**. A mailbox owner can manage that mailbox's members in Settings, and an administrator can rename a mailbox in *Manage mailboxes*.
-4. Optional: to use the [MCP endpoint](mcp.md) from a command-line AI client, create an API token in **Advanced → API tokens** and give clients the bearer token. The legacy `MCP_TOKEN` (with `MCP_USER_EMAIL`) still works for older clients, but API tokens are preferred because they carry scopes and mailboxes. Leave both unset to disable token access.
+4. Optional: to use the [MCP endpoint](mcp.md) from a command-line AI client, create an API token in **Advanced → API tokens** and give clients the bearer token. If Access protects the app, the client also needs an Access service token and a **Service Auth** policy for it, because Access checks the request first. The legacy `MCP_TOKEN` (with `MCP_USER_EMAIL`) still works for older clients, but API tokens are preferred because they carry scopes and mailboxes. Leave both unset to disable token access.
 5. Optional: to offer Open Tracking, set `TRACKING_SECRET` (any long random string) and follow [Open tracking and Access](#open-tracking-and-access) below.
 6. Only if you're migrating from agentic-inbox: set `IMPORT_TOKEN` to at least 32 random characters (`openssl rand -hex 32`). It enables `/internal/import`, which can create mailboxes and write mail into any of them. Leave it unset otherwise, and delete it once the migration is done.
 7. For each domain, enable **Email Routing** and add a catch-all rule that sends to this Worker. Mail to addresses that have no mailbox is rejected. If you give a domain a **catch-all mailbox** in *Manage mailboxes*, unknown addresses on it are delivered there instead; add the aliases you need on the same page.
@@ -144,6 +144,11 @@ The automated end-to-end suite runs on Chromium. Firefox and Safari are
 supported for reading, writing and the rest of the interface, but the release
 checks do not drive them.
 
+Behind Cloudflare Access, Android may offer **Add to Home screen → Create
+shortcut** instead of a standalone install. The WebAPK minting service cannot
+reach a protected start page. The shortcut opens the same app, and
+notifications and offline mail still work.
+
 ## Limits
 
 | What | Limit |
@@ -153,7 +158,7 @@ checks do not drive them.
 | Import part | 10 MB per PUT, 10,000 parts; the browser sends 8 MB parts |
 | Outgoing message | 50 recipients, 32 attachments, 25 MB (Email Service) |
 | API requests | 600 a minute per user |
-| Sends, uploads, exports | 30 a minute per user |
+| Sends, uploads, exports and MCP send tools | 30 a minute per user |
 | AI Assistant requests | 20 a minute per user |
 | Open Tracking pixel and link-click fetches | 120 a minute per IP |
 | JSON request body | 1 MiB (a draft's HTML is capped at 300 KB) |
