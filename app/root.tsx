@@ -38,6 +38,18 @@ export function Layout({ children }: { children: React.ReactNode }) {
 				<meta name="apple-mobile-web-app-status-bar-style" content="default" />
 				{/* Applies the stored theme (and its browser chrome colour) before first paint. */}
 				<script nonce={nonce} dangerouslySetInnerHTML={{ __html: themeInitScript() }} />
+				{/*
+					A strict CSP has no `unsafe-eval`. Zod's JIT probe calls
+					`new Function("")`; the throw is caught, but Firefox reports the
+					attempt as a CSP violation. Zod keeps its config on this shared
+					global, so disable the JIT before any module runs.
+				*/}
+				<script
+					nonce={nonce}
+					dangerouslySetInnerHTML={{
+						__html: 'globalThis.__zod_globalConfig=Object.assign(globalThis.__zod_globalConfig||{},{jitless:true});',
+					}}
+				/>
 				<Meta />
 				<Links nonce={nonce} />
 			</head>
