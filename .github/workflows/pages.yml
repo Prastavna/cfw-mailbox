@@ -30,7 +30,7 @@ jobs:
       - run: pnpm run build:demo
         env:
           DEMO_BASE: /${{ github.event.repository.name }}/
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: build/client
 
