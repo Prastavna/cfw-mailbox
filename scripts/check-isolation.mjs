@@ -46,7 +46,9 @@ if (extraRemotes.length) fail(`extra git remotes: ${extraRemotes.join(", ")} (th
 
 const foreignRefs = git("for-each-ref", "--format=%(refname)", "refs/remotes")
 	.split("\n")
-	.filter((ref) => ref && !ref.startsWith("refs/remotes/origin/"));
+	.filter((ref) => ref && !ref.startsWith("refs/remotes/origin/"))
+	// actions/checkout creates this ref for a pull request; it is not a remote.
+	.filter((ref) => !/^refs\/remotes\/pull\/\d+\/(merge|head)$/.test(ref));
 if (foreignRefs.length) fail(`refs from another repository: ${foreignRefs.join(", ")}`);
 
 // 2. The production domain is set in the Cloudflare account, not pinned here.
