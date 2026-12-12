@@ -43,8 +43,17 @@ export default function AccountPage() {
 								</Link>
 							</Button>
 						)}
-						<Button variant="outline" onClick={() => void signOut()}>
-							<LogOut className="size-4" aria-hidden /> Sign out
+						<Button variant="outline" asChild>
+							<a
+								href="/cdn-cgi/access/logout"
+								onClick={(event) => {
+									// Clear saved mail and push first, then leave through Access.
+									event.preventDefault();
+									void signOut();
+								}}
+							>
+								<LogOut className="size-4" aria-hidden /> Sign out
+							</a>
 						</Button>
 					</div>
 					<p className="mt-3 text-xs text-muted-foreground">

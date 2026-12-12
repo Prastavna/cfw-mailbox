@@ -15,7 +15,6 @@ test("admin creates a domain and mailbox, then edits aliases, members, health, b
 			.getByRole("listitem")
 			.filter({ has: page.getByText("Domain", { exact: true }) });
 		const countDomains = async () => Number((await setupDomainRow.innerText()).match(/(\d+)\s+domains?/)?.[1] ?? 0);
-		const domainsBefore = await countDomains();
 		const domainsSection = page.locator("section").filter({ has: page.getByRole("heading", { name: "Domains", exact: true }) });
 		const mailboxesSection = page.locator("section").filter({ has: page.getByRole("heading", { name: "Mailboxes", exact: true }) });
 
@@ -24,8 +23,15 @@ test("admin creates a domain and mailbox, then edits aliases, members, health, b
 		await domainsSection.getByRole("button", { name: "Add", exact: true }).click();
 		await expect(toast(page, `Added ${domain}.`)).toBeVisible();
 		// The checklist counts the new domain, either after its own refresh or on demand.
+		// Other workers add and remove domains, so compare it with the directory rather
+		// than with a number read earlier.
 		await setupSection.getByRole("button", { name: /Refresh/ }).click();
-		await expect.poll(countDomains).toBe(domainsBefore + 1);
+		await expect
+			.poll(async () => {
+				const listed = await (await request.get("/api/admin/domains")).json<{ domain: string }[]>();
+				return listed.some((entry) => entry.domain === domain) && (await countDomains()) === listed.length;
+			})
+			.toBe(true);
 		const domainRow = domainsSection.getByRole("listitem").filter({ hasText: domain });
 		await expect(domainRow).toBeVisible();
 		for (const label of ["Mailboxes:", "Receiving:", "Sending:", "Catch-all:", "Aliases:"]) {
