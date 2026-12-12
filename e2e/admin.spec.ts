@@ -28,7 +28,7 @@ test("admin creates a domain and mailbox, then edits aliases, members, health, b
 		await setupSection.getByRole("button", { name: /Refresh/ }).click();
 		await expect
 			.poll(async () => {
-				const listed = await (await request.get("/api/admin/domains")).json<{ domain: string }[]>();
+				const listed = (await (await request.get("/api/admin/domains")).json()) as { domain: string }[];
 				return listed.some((entry) => entry.domain === domain) && (await countDomains()) === listed.length;
 			})
 			.toBe(true);
