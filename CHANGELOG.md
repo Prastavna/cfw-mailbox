@@ -96,6 +96,40 @@ and closes the integrity gaps found during the release review.
 - **Each mailbox has a soft R2 budget.** Settings shows message bytes against
   50 GB and warns when the share is high. Nothing is refused at that size. The
   hard stop remains the Durable Object database limit.
+- **Administrator checks wait for the answer.** Token revocation now awaits the
+  admin guard, so a revocation cannot race a request that still acts as an
+  administrator.
+- **Webhooks follow the creator's current role.** A webhook created by a person
+  who later loses access to a mailbox stops delivering that mailbox's events.
+- **Event streams close with access.** `/api/events` re-checks live sockets on a
+  timer, closes revoked tokens, and leases at most 3 streams per identity.
+- **Authorless forwarding is denied.** A filter cannot forward mail out when the
+  sender cannot be authenticated, and legacy rules that did so stop.
+- **MCP and import actions are audited.** The activity log records MCP tool
+  calls and import changes, and collapses a refusal flood to one row per actor
+  and route class.
+- **A delivery report needs the author's domain.** A report changes a send only
+  when DMARC passes and the reported recipient is on the author's domain.
+- **Vacation replies need authentication.** A reply goes only to a
+  DMARC-authenticated header `From`, never to the envelope sender.
+- **Contradictory authentication fails closed.** A message whose auth verdicts
+  disagree is treated as a failure.
+- **A missing stored hash is unknown.** Dedupe no longer treats a missing hash
+  as a match.
+- **The Screener trusts authentication, not the address.** Self-addresses,
+  aliases, local mailboxes and `no-reply` senders no longer bypass it without a
+  DMARC pass. Delivery reports still skip it. Mixed threads stay visible.
+- **Repeat clicks collapse.** A second click on the same link does not add a
+  row, and the click ledger is capped.
+- **Calendar parsing is bounded.** TZID resolution and the invite reader have
+  limits, so a crafted `.ics` cannot exhaust the Worker.
+- **Sign-out clears this device.** Sign-out deletes saved offline mail, the
+  cached owner and the Web Push subscription, and cached mail is pruned by
+  owner.
+- **AI chat history is bounded.** A forwarded chat carries at most 24,000
+  characters of history and makes at most 4 model calls.
+- **MCP sends charge the send budget.** Every send tool call counts against
+  `HEAVY_LIMITER`, so a JSON-RPC batch cannot bypass it.
 
 ### Interface
 
@@ -165,7 +199,7 @@ and closes the integrity gaps found during the release review.
 
 ### Note
 
-- Mailbox migrations run through **v31**, and the registry through **v15**.
+- Mailbox migrations run through **v33**, and the registry through **v17**.
   Upgrading applies them on first use; there is no manual step.
 - Queue setup is optional. Without it the app still records its own sends,
   inbound reports, opens, clicks and attachment downloads, but it does not hear
