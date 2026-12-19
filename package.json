@@ -83,7 +83,7 @@
 		"@playwright/test": "1.65.2",
 		"@react-router/dev": "^8.5.3",
 		"@tailwindcss/vite": "^4.3.5",
-		"@types/node": "^22",
+		"@types/node": "^26",
 		"@types/react": "^19.3.3",
 		"@types/react-dom": "^19.2.7",
 		"@vitest/coverage-v8": "4.1.12",
