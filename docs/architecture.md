@@ -2,16 +2,48 @@
 
 ## How receiving works
 
-1. Email Routing calls the Worker's `email()` handler. Unknown recipients and messages over 25 MiB are rejected.
-2. The Worker parses the message with `postal-mime` and puts the raw `.eml`, the attachments and any HTML body over 256 KB into R2 under `mailboxes/<id>/messages/<messageId>/`.
-3. The mailbox Durable Object stores the message in one transaction. A redelivery is skipped when both the Message-ID and the content hash match, so a distinct message that reuses a Message-ID is still stored. It finds the thread (by `In-Reply-To`/`References`, then by a reply arriving before its parent, then by a `Re:` subject within 30 days), labels it `INBOX` + `UNREAD`, runs your filters, and notifies connected browsers. The vacation responder answers afterwards, if it's on. Before filtering, it also checks the sender: blocked addresses and domains, and messages whose `Authentication-Results` fail (DMARC failed, or SPF failed with no DKIM), are filed as `SPAM` and recorded in `spam_signals` for the warning banner. Only the `Authentication-Results` header whose authserv-id matches Cloudflare's (`mx.cloudflare.net`) counts, because a sender can write its own header. When the Screener is on, a first-contact message is filed as `SCREENER` instead of `INBOX` at the same point, before filters.
-4. The raw `.eml` is written to R2 before anything else. If that fails, the error is rethrown and Email Routing reports a temporary failure, so the sender retries. If storing fails after it, the attachment and HTML uploads are removed and the message goes to the `cfw-mailbox-inbound-repair` queue, and the delivery is accepted. The queue consumer files it through the same code path (`ingestRaw`), with backoff; Message-ID and content-hash deduplication make a redelivery or replay harmless. When retries run out, the dead-letter consumer parks the job in the registry's `inbound_repairs` table, and Admin → Operations lists it with **Replay** and **Discard**. Unknown recipients and a full mailbox are still refused during the SMTP session. Without the `INBOUND_REPAIR` producer binding, a failed store removes the raw copy too and rethrows, leaving the retry to the sender.
+1. Email Routing calls the Worker's `email()` handler. Unknown recipients and
+   messages over 25 MiB are rejected.
+2. The Worker writes the raw `.eml` to R2, then parses it with `postal-mime`.
+   Attachments and HTML bodies over 256 KB go to R2 before the message is filed.
+3. The mailbox Durable Object stores the message in one transaction. A
+   redelivery is skipped when both the Message-ID and the content hash match,
+   so a distinct message that reuses a Message-ID is still stored. It finds the
+   thread (by `In-Reply-To`/`References`, then by a reply arriving before its
+   parent, then by a `Re:` subject within 30 days), labels it `INBOX` + `UNREAD`,
+   runs your filters, and notifies connected browsers. The vacation responder
+   answers afterwards, if it's on. Before filtering, it also checks the sender:
+   blocked addresses and domains, and messages whose `Authentication-Results`
+   fail (DMARC failed, or SPF failed with no DKIM), are filed as `SPAM` and
+   recorded in `spam_signals` for the warning banner. Only the
+   `Authentication-Results` header whose authserv-id matches Cloudflare's
+   (`mx.cloudflare.net`) counts, because a sender can write its own header.
+   When the Screener is on, a first-contact message is filed as `SCREENER`
+   instead of `INBOX` at the same point, before filters.
+4. If filing fails after the raw upload, the Worker accepts the delivery only
+   if it successfully enqueues a repair job. The queue retries the same filing
+   path with backoff. Once retries are exhausted, administrators can
+   **Replay** or **Discard** the message in Admin → Operations. If the raw
+   upload or enqueue fails, or the repair queue is not bound, the Worker
+   throws. Email Routing documents a temporary SMTP `4xx` for exceptions.
+   A mailbox found to be full during live delivery is still refused.
 
-To try it locally while `pnpm dev` runs, post a raw message to the local email endpoint:
+If the Worker is forcibly terminated (for example, at its CPU limit), cleanup
+does not run. Termination after writing the raw `.eml` but before enqueuing the
+repair job can leave an orphan in R2 with no automatic replay. Cloudflare does
+not document a temporary SMTP `4xx` guarantee for forced termination; before
+a job is enqueued, recovery still depends on how Email Routing handles the
+failure and whether the sender retries.
+
+To try it locally while `pnpm dev` runs, post a raw message to the local email
+endpoint:
 
 ```bash
-curl -X POST "localhost:5173/cdn-cgi/handler/email?from=alice@sender.test&to=hello@example.com" \
-  --data-binary $'From: alice@sender.test\r\nTo: hello@example.com\r\nSubject: Hi\r\n\r\nHello!\r\n'
+endpoint=localhost:5173/cdn-cgi/handler/email
+message=$'From: alice@sender.test\r\nTo: hello@example.com\r\n'
+message+=$'Subject: Hi\r\n\r\nHello!\r\n'
+curl -X POST "$endpoint?from=alice@sender.test&to=hello@example.com" \
+  --data-binary "$message"
 ```
 
 ## Plus addressing and reply webhooks

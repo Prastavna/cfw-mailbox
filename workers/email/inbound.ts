@@ -202,8 +202,11 @@ export async function ingestRaw(
 	const id = envelope.id;
 	const keys = messageKeys(mailboxEntry.id, id);
 	const attachments = parsed.attachments.map((a) => ({ ...a, id: crypto.randomUUID() }));
-	const htmlInR2 = parsed.html !== null && parsed.html.length > INLINE_HTML_LIMIT;
-	const uploaded = [...(htmlInR2 ? [keys.html] : []), ...attachments.map((a) => keys.attachment(a.id))];
+	const html = parsed.html;
+	// Concurrent attempts share the raw key, but each owns the derived blobs it
+	// uploads. A losing attempt must never clean up the stored attempt's HTML.
+	const htmlKey = html !== null && html.length > INLINE_HTML_LIMIT ? `${keys.html}.${crypto.randomUUID()}` : null;
+	const uploaded = [...(htmlKey ? [htmlKey] : []), ...attachments.map((a) => keys.attachment(a.id))];
 
 	const input: IngestInput = {
 		id,
@@ -223,8 +226,8 @@ export async function ingestRaw(
 		receivedAt,
 		// HTML-only mail gets a derived text version, for search and the plain-text fallback.
 		text: (parsed.text ?? (parsed.html ? htmlToText(parsed.html) : null))?.slice(0, TEXT_LIMIT) || null,
-		html: htmlInR2 ? null : parsed.html,
-		htmlKey: htmlInR2 ? keys.html : null,
+		html: htmlKey ? null : html,
+		htmlKey,
 		rawKey: keys.raw,
 		size: bytes.byteLength,
 		authResults: parsed.authResults,
@@ -235,14 +238,17 @@ export async function ingestRaw(
 		deliveryReport: parsed.deliveryReport,
 	};
 
+	const writes = [
+		...(htmlKey ? [env.BUCKET.put(htmlKey, html!, { httpMetadata: { contentType: "text/html; charset=utf-8" } })] : []),
+		...attachments.map((a) => env.BUCKET.put(keys.attachment(a.id), a.content, { httpMetadata: { contentType: a.mimeType } })),
+	];
 	let result: IngestResult;
 	try {
-		await Promise.all([
-			htmlInR2 ? env.BUCKET.put(keys.html, parsed.html!, { httpMetadata: { contentType: "text/html; charset=utf-8" } }) : null,
-			...attachments.map((a) => env.BUCKET.put(keys.attachment(a.id), a.content, { httpMetadata: { contentType: a.mimeType } })),
-		]);
+		await Promise.all(writes);
 		result = await mailbox.ingest(input);
 	} catch (err) {
+		// A sibling upload can still be in flight after the first failure.
+		await Promise.allSettled(writes);
 		if (uploaded.length) await env.BUCKET.delete(uploaded).catch(() => {});
 		throw err;
 	}
@@ -253,7 +259,9 @@ export async function ingestRaw(
 	if (result.status === "duplicate") {
 		if (uploaded.length) await env.BUCKET.delete(uploaded);
 		await handOff(id);
-		return { outcome: "duplicate", rawUnused: true };
+		// A concurrent consumer can win between the precheck and the transaction
+		// using this exact job ID and raw key.
+		return { outcome: "duplicate", rawUnused: !(await mailbox.hasMessageRow(id)) };
 	}
 
 	// The message is stored now: nothing below may fail the delivery or delete its files.

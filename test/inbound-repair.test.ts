@@ -1,11 +1,8 @@
 import { env, exports } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
-import type { AdminJobs, InboundReplayResult, Mailbox } from "../shared/api";
-import { handleInbound } from "../workers/email/inbound";
-import {
-	handleInboundRepairBatch,
-	handleInboundRepairDeadLetters,
-} from "../workers/email/repair";
+import type { AdminJobs, InboundReplayResult, Mailbox, ThreadDetail, ThreadPage } from "../shared/api";
+import { handleInbound, INLINE_HTML_LIMIT } from "../workers/email/inbound";
+import { handleInboundRepairBatch, handleInboundRepairDeadLetters } from "../workers/email/repair";
 import { INBOUND_REPAIR_DLQ, INBOUND_REPAIR_QUEUE, type InboundRepairJob } from "../workers/email/repair-job";
 import { getMailbox } from "../workers/mailbox/MailboxDO";
 import { getRegistry } from "../workers/registry/RegistryDO";
@@ -99,6 +96,71 @@ describe("inbound repair", () => {
 		expect(await env.BUCKET.head(job.rawKey)).not.toBeNull();
 		const stored = (await objects(mb)).filter((key) => key.endsWith("/raw.eml"));
 		expect(stored).toEqual([job.rawKey]);
+	});
+
+	it("preserves the filed message when two consumers process the same repair concurrently", async () => {
+		const mb = await makeMailbox();
+		const messageId = "repair-race@x.test";
+		const html = `<div>${"word ".repeat(Math.ceil(INLINE_HTML_LIMIT / 5))}</div>`;
+		const raw = eml({
+			to: mb.address,
+			messageId,
+			html,
+			attachments: [{ filename: "a.png", mimeType: "image/png", content: PNG }],
+		});
+		const job = await acceptWithRepair(mb, messageId, raw);
+		expect(await objects(mb)).toEqual([job.rawKey]);
+
+		// Hold the first attempt after its duplicate precheck until the second
+		// reaches the same point. All actual reads and writes still use R2.
+		let releaseUploads!: () => void;
+		const bothUploading = new Promise<void>((resolve) => {
+			releaseUploads = resolve;
+		});
+		let attachmentUploads = 0;
+		const bucket = {
+			get: env.BUCKET.get.bind(env.BUCKET),
+			delete: env.BUCKET.delete.bind(env.BUCKET),
+			async put(key: string, value: string | Uint8Array, options?: R2PutOptions) {
+				if (key.includes("/attachments/")) {
+					if (++attachmentUploads === 2) releaseUploads();
+					await bothUploading;
+				}
+				return env.BUCKET.put(key, value, options);
+			},
+		} as R2Bucket;
+		const first = batch(INBOUND_REPAIR_QUEUE, [job]);
+		const second = batch(INBOUND_REPAIR_QUEUE, [job]);
+		const deliveryEnv = { ...env, BUCKET: bucket };
+		await Promise.all([
+			handleInboundRepairBatch(first.batch, deliveryEnv),
+			handleInboundRepairBatch(second.batch, deliveryEnv),
+		]);
+		for (const delivery of [first, second]) {
+			expect(delivery.messages[0]!.ack).toHaveBeenCalledOnce();
+			expect(delivery.messages[0]!.retry).not.toHaveBeenCalled();
+		}
+
+		const mailboxPath = `/api/mailboxes/${mb.id}`;
+		const page = await call(`${mailboxPath}/threads?label=INBOX`);
+		expect(page.status).toBe(200);
+		const { threads } = await page.json<ThreadPage>();
+		expect(threads).toHaveLength(1);
+		const response = await call(`${mailboxPath}/threads/${threads[0]!.id}`);
+		expect(response.status).toBe(200);
+		const detail = await response.json<ThreadDetail>();
+		expect(detail.messages).toHaveLength(1);
+		const [filed] = detail.messages;
+		expect(filed!.html?.trim()).toBe(html);
+		expect(filed!.attachments).toHaveLength(1);
+		const messagePath = `${mailboxPath}/messages/${filed!.id}`;
+		const source = await call(`${messagePath}/raw`);
+		expect(source.status).toBe(200);
+		expect(await source.text()).toBe(raw);
+		const downloaded = await call(`${messagePath}/attachments/${filed!.attachments[0]!.id}`);
+		expect(downloaded.status).toBe(200);
+		expect(new Uint8Array(await downloaded.arrayBuffer())).toEqual(PNG);
+		expect(await objects(mb)).toHaveLength(3); // Raw, HTML and attachment of the winning attempt.
 	});
 
 	it("drops the extra raw copy when Email Routing redelivers a message the repair already filed", async () => {
