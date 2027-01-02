@@ -265,7 +265,7 @@ describe("bodies and attachments", () => {
 		const [t] = (await threads(mb)).threads;
 		const [m] = (await thread(mb, t!.id)).messages;
 		expect(m!.html?.trim()).toBe(big);
-		expect(await env.BUCKET.head(`mailboxes/${mb.id}/messages/${m!.id}/body.html`)).not.toBeNull();
+		expect(await objectCount(mb)).toBe(2); // Raw source and the out-of-line HTML body.
 	});
 });
 
